@@ -112,6 +112,7 @@ In a connection string, a `bool` key accepts `true`, `false` (in any case), `1`,
 | ReadValueConverter | `IReadValueConverter` | `null` | — | Custom transform applied to values returned by the data reader; see [Custom read value conversion](#read-value-conversion) |
 | JsonReadMode | `JsonReadMode` | `Binary` | `JsonReadMode` | How JSON data is returned: `Binary` (returns `JsonObject`) or `String` (returns raw JSON string) |
 | JsonWriteMode | `JsonWriteMode` | `String` | `JsonWriteMode` | How JSON data is sent: `String` (serializes via `JsonSerializer`, accepts all inputs) or `Binary` (registered POCOs only with type hints) |
+| JsonNullPathMode | `JsonNullPathMode` | `Include` | `JsonNullPathMode` | Whether a typed JSON path whose value is null is in the returned `JsonObject`: `Include` (the path holds a JSON null, as the server renders it) or `Omit` (the path is left out). Does not apply to `JsonReadMode.String`. See [Typed paths and nulls](#type-map-reading-json-nulls) |
 | MapReadMode | `MapReadMode` | `Dictionary` | `MapReadMode` | How `Map(K, V)` data is returned: `Dictionary` (returns `Dictionary<K, V>`; a repeated key keeps only its last value) or `KeyValuePairs` (returns `List<KeyValuePair<K, V>>`, keeping every pair). See [Map type](#type-map-reading-map) |
 | AllowDuplicateJsonKeys | `bool` | `false` | `AllowDuplicateJsonKeys` | How to read a `JSON` row whose overlapping paths both hold a value. `false` throws, because keeping either value means dropping the other; `true` keeps whichever the row carries last. See [Overlapping paths](#type-map-reading-json) |
 
@@ -1804,7 +1805,7 @@ query — use it on a connection that is not allowed to set one.
 A path declared in the column type is a **typed path**; any other path in the document is a
 **dynamic path**. The two differ when a value is null.
 
-A typed path always appears in the `JsonObject`. Declared `Nullable(T)` or `Dynamic`, it comes back
+By default, a typed path always appears in the `JsonObject`. Declared `Nullable(T)` or `Dynamic`, it comes back
 as a JSON null both when the stored value is null and when the document has no such path — the two
 cases are indistinguishable:
 
@@ -1820,14 +1821,40 @@ gives `{"x":""}` and `JSON(x Int64)` gives `{"x":0}`.
 A dynamic path whose value is null is dropped from the object entirely, so `ContainsKey` returns
 false for it. Reading `{"x":null}` from a plain `JSON` column gives `{}`.
 
-Nested typed paths build their parents, so `JSON(a.b Nullable(Int64))` yields `{"a":{"b":null}}`
-even for an empty document.
+By default, nested typed paths build their parents, so `JSON(a.b Nullable(Int64))` yields
+`{"a":{"b":null}}` even for an empty document.
 
 <Note>
-This is what the server itself renders, so `Binary` and `String` modes now agree. Before 1.4.0 a
+This is what the server itself renders, so by default `Binary` and `String` modes agree. Before 1.4.0 a
 typed path holding null was dropped from the `JsonObject`, which made `{"x":null}` read back as
 `{}` — and for a nested path such as `JSON(a.b Nullable(Int64))` the whole `a` subtree disappeared.
 </Note>
+
+Set `JsonNullPathMode` to `Omit` to get that earlier shape back. A typed path whose value is null is
+then left out, as a dynamic path whose value is null is, and a parent object that has nothing else
+under it is left out too. Reading `JSON(sub.a Nullable(Int64))`:
+
+| Stored row | `Include` (default) | `Omit` |
+|-----|---------------------|--------|
+| `{"sub": {"a": 1, "b": 2}}` | `{"sub":{"a":1,"b":2}}` | `{"sub":{"a":1,"b":2}}` |
+| `{"sub": null}` | `{"sub":{"a":null}}` | `{}` |
+| `{}` | `{"sub":{"a":null}}` | `{}` |
+| `{"sub": {"b": 5}}` | `{"sub":{"a":null,"b":5}}` | `{"sub":{"b":5}}` |
+
+```csharp
+var settings = new ClickHouseClientSettings("Host=localhost")
+{
+    JsonNullPathMode = JsonNullPathMode.Omit
+};
+
+// Or via connection string
+// "Host=localhost;JsonNullPathMode=Omit"
+```
+
+The setting applies to `JsonReadMode.Binary` and `JsonReadMode.None`. `JsonReadMode.String` returns
+the server's JSON text, which always contains the typed null. `Omit` leaves out a null path only: a
+null inside a container does not change, so `Array(Nullable(Int32))` still reads as `[1,null,3]`, and
+`Map(String, Nullable(T))` keeps its null values.
 
 ##### Strings inside a JSON column {#type-map-reading-json-strings}
 
