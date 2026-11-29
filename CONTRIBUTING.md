@@ -9,7 +9,9 @@ Please share your ideas, contribute to the codebase, and help us maintain up-to-
 
 You will need:
 
-- **.NET SDK 9.0+** (the project also targets .NET 6.0, 8.0, .NET Standard 2.1, and .NET Framework 4.6.2/4.8)
+- **.NET SDK 11.0+** (the projects target .NET 6.0, 8.0, 9.0, 10.0 and 11.0)
+- The .NET runtime of each framework that you run tests on. The .NET 11 SDK contains only the .NET 11
+  runtime; the commands below use `net9.0`.
 
 You can verify your .NET installation:
 

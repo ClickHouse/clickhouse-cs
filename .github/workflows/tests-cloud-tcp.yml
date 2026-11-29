@@ -67,6 +67,7 @@ jobs:
         with:
           dotnet-version: |
             10.x
+            11.x
 
       - name: Test
         run: dotnet test ClickHouse.Driver.Tcp.Tests/ClickHouse.Driver.Tcp.Tests.csproj
