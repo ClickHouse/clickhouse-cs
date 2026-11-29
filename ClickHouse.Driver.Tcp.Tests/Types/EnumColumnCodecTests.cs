@@ -1,9 +1,10 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using ClickHouse.Driver.Tcp.Tests.Utilities;
 using ClickHouse.Driver.Tcp.Types;
 using ClickHouse.Driver.Tcp.Types.Codecs;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 
 namespace ClickHouse.Driver.Tcp.Tests.Types;
 
@@ -180,6 +181,200 @@ public class EnumColumnCodecTests
             Assert.That(thrown.Message, Does.Contain("'m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9' and 2 more"));
             Assert.That(thrown.Message, Does.Not.Contain("'m10'"));
             Assert.That(thrown.ParamName, Is.EqualTo("label"));
+        });
+    }
+
+    [TestCase((sbyte)0)]
+    [TestCase((sbyte)5)]
+    public void WriteColumn_OrdinalNotDeclared_Throws(sbyte ordinal)
+    {
+        const string type = "Enum8('a' = 1)";
+
+        IColumnCodec codec = Enum8ColumnCodec.Create(TypeParser.Parse(type));
+        var column = new ArrayColumn<sbyte>("v", type, new[] { ordinal });
+
+        ArgumentException thrown = Assert.ThrowsAsync<ArgumentException>(
+            () => CodecTestHarness.WriteSliceAsync(codec, column, 0, 1));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                thrown.Message,
+                Does.Contain($"'{ordinal}' is not an ordinal of '{type}'").And.Contain("Its ordinals are: 1"));
+            Assert.That(thrown.ParamName, Is.EqualTo("ordinal"));
+        });
+    }
+
+    [Test]
+    public void WriteColumn_Enum16OrdinalNotDeclared_Throws()
+    {
+        const string type = "Enum16('a' = 1000)";
+
+        IColumnCodec codec = Enum16ColumnCodec.Create(TypeParser.Parse(type));
+        var column = new ArrayColumn<short>("v", type, new short[] { 300 });
+
+        ArgumentException thrown = Assert.ThrowsAsync<ArgumentException>(
+            () => CodecTestHarness.WriteSliceAsync(codec, column, 0, 1));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                thrown.Message,
+                Does.Contain("'300' is not an ordinal of 'Enum16('a' = 1000)'").And.Contain("Its ordinals are: 1000"));
+            Assert.That(thrown.ParamName, Is.EqualTo("ordinal"));
+        });
+    }
+
+    [Test]
+    public async Task WriteColumn_Enum8DeclaredNegativeOrdinals_RoundTrips()
+    {
+        const string type = "Enum8('low' = -1, 'high' = 127)";
+
+        IColumnCodec codec = Enum8ColumnCodec.Create(TypeParser.Parse(type));
+        var column = new ArrayColumn<sbyte>("v", type, new sbyte[] { -1, 127 });
+
+        using IColumn result = await CodecTestHarness.RoundTripAsync(codec, column, type, column.RowCount);
+
+        Assert.That(((IColumn<sbyte>)result).Values.ToArray(), Is.EqualTo(new sbyte[] { -1, 127 }));
+    }
+
+    [Test]
+    public async Task WriteColumn_Enum16DeclaredNegativeOrdinal_RoundTrips()
+    {
+        const string type = "Enum16('low' = -1000, 'high' = 1000)";
+
+        IColumnCodec codec = Enum16ColumnCodec.Create(TypeParser.Parse(type));
+        var column = new ArrayColumn<short>("v", type, new short[] { -1000, 1000 });
+
+        using IColumn result = await CodecTestHarness.RoundTripAsync(codec, column, type, column.RowCount);
+
+        Assert.That(((IColumn<short>)result).Values.ToArray(), Is.EqualTo(new short[] { -1000, 1000 }));
+    }
+
+    [Test]
+    public async Task WriteColumn_DeclaredZeroOrdinal_RoundTrips()
+    {
+        const string type = "Enum8('zero' = 0, 'one' = 1)";
+
+        IColumnCodec codec = Enum8ColumnCodec.Create(TypeParser.Parse(type));
+        var column = new ArrayColumn<sbyte>("v", type, new sbyte[] { 0, 1 });
+
+        using IColumn result = await CodecTestHarness.RoundTripAsync(codec, column, type, column.RowCount);
+
+        Assert.That(((IColumn<sbyte>)result).Values.ToArray(), Is.EqualTo(new sbyte[] { 0, 1 }));
+    }
+
+    [Test]
+    public void WriteColumn_DenseNullableEnumWithUndeclaredOrdinal_Throws()
+    {
+        const string type = "Nullable(Enum8('a' = 1))";
+
+        IColumnCodec codec = ColumnCodecRegistry.Default.Resolve(type, ResolveContext.ForWrite);
+        var inner = PrimitiveColumn<sbyte>.FromValues("v", "Enum8('a' = 1)", new sbyte[] { 1, 0 });
+        var column = new NullableValueColumn<sbyte>("v", type, inner, new byte[] { 0, 0 }, pooledMap: false);
+
+        ArgumentException thrown = Assert.ThrowsAsync<ArgumentException>(
+            () => CodecTestHarness.WriteSliceAsync(codec, column, 0, 2));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                thrown.Message,
+                Does.Contain("'0' is not an ordinal of 'Enum8('a' = 1)'").And.Contain("Its ordinals are: 1"));
+            Assert.That(thrown.ParamName, Is.EqualTo("ordinal"));
+        });
+    }
+
+    [Test]
+    public void WriteColumn_DenseNullableEnumNullRowWithUndeclaredPlaceholder_Throws()
+    {
+        const string type = "Nullable(Enum8('a' = 1))";
+
+        IColumnCodec codec = ColumnCodecRegistry.Default.Resolve(type, ResolveContext.ForWrite);
+        var inner = PrimitiveColumn<sbyte>.FromValues("v", "Enum8('a' = 1)", new sbyte[] { 0 });
+        var column = new NullableValueColumn<sbyte>("v", type, inner, new byte[] { 1 }, pooledMap: false);
+
+        ArgumentException thrown = Assert.ThrowsAsync<ArgumentException>(
+            () => CodecTestHarness.WriteSliceAsync(codec, column, 0, 1));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                thrown.Message,
+                Does.Contain("'0' is not an ordinal of 'Enum8('a' = 1)'").And.Contain("Its ordinals are: 1"));
+            Assert.That(thrown.ParamName, Is.EqualTo("ordinal"));
+        });
+    }
+
+    [Test]
+    public async Task WriteColumn_DenseNullableEnumWithNull_RoundTrips()
+    {
+        const string type = "Nullable(Enum8('a' = 1))";
+
+        IColumnCodec codec = ColumnCodecRegistry.Default.Resolve(type, ResolveContext.ForWrite);
+        var inner = PrimitiveColumn<sbyte>.FromValues("v", "Enum8('a' = 1)", new sbyte[] { 1, 1 });
+        var column = new NullableValueColumn<sbyte>("v", type, inner, new byte[] { 0, 1 }, pooledMap: false);
+
+        using IColumn result = await CodecTestHarness.RoundTripAsync(codec, column, type, column.RowCount);
+        var values = (IColumn<sbyte?>)result;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(values[0], Is.EqualTo((sbyte)1));
+            Assert.That(values[1], Is.Null);
+        });
+    }
+
+    [Test]
+    public void WriteColumn_ArrayWithUndeclaredOrdinal_Throws()
+    {
+        const string type = "Array(Enum8('a' = 1))";
+
+        IColumnCodec codec = ColumnCodecRegistry.Default.Resolve(type, ResolveContext.ForWrite);
+        var column = new ArrayColumn<sbyte[]>("v", type, new[] { new sbyte[] { 1, 0 } });
+
+        ArgumentException thrown = Assert.ThrowsAsync<ArgumentException>(
+            () => CodecTestHarness.WriteSliceAsync(codec, column, 0, 1));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                thrown.Message,
+                Does.Contain("'0' is not an ordinal of 'Enum8('a' = 1)'").And.Contain("Its ordinals are: 1"));
+            Assert.That(thrown.ParamName, Is.EqualTo("ordinal"));
+        });
+    }
+
+    [Test]
+    public async Task WriteColumn_SliceExcludesUndeclaredOrdinal_WritesTheDeclaredRow()
+    {
+        const string type = "Enum8('a' = 1)";
+
+        IColumnCodec codec = Enum8ColumnCodec.Create(TypeParser.Parse(type));
+        var column = new ArrayColumn<sbyte>("v", type, new sbyte[] { 1, 0 });
+
+        byte[] bytes = await CodecTestHarness.WriteSliceAsync(codec, column, 0, 1);
+
+        Assert.That(bytes, Is.EqualTo(new byte[] { 1 }));
+    }
+
+    [Test]
+    public void WriteColumn_SliceContainingUndeclaredOrdinal_Throws()
+    {
+        const string type = "Enum8('a' = 1)";
+
+        IColumnCodec codec = Enum8ColumnCodec.Create(TypeParser.Parse(type));
+        var column = new ArrayColumn<sbyte>("v", type, new sbyte[] { 1, 0 });
+
+        ArgumentException thrown = Assert.ThrowsAsync<ArgumentException>(
+            () => CodecTestHarness.WriteSliceAsync(codec, column, 0, 2));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                thrown.Message,
+                Does.Contain("'0' is not an ordinal of 'Enum8('a' = 1)'").And.Contain("Its ordinals are: 1"));
+            Assert.That(thrown.ParamName, Is.EqualTo("ordinal"));
         });
     }
 }
