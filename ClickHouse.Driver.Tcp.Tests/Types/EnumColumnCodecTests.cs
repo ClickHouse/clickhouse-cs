@@ -346,28 +346,28 @@ public class EnumColumnCodecTests
     }
 
     [Test]
-    public async Task WriteColumn_SliceExcludesUndeclaredOrdinal_WritesTheDeclaredRow()
+    public async Task WriteColumn_SpanSliceAfterUndeclaredOrdinal_WritesOnlyTheRequestedRow()
     {
         const string type = "Enum8('a' = 1)";
 
         IColumnCodec codec = Enum8ColumnCodec.Create(TypeParser.Parse(type));
-        var column = new ArrayColumn<sbyte>("v", type, new sbyte[] { 1, 0 });
+        var column = new ArrayColumn<sbyte>("v", type, new sbyte[] { 0, 1, 0 });
 
-        byte[] bytes = await CodecTestHarness.WriteSliceAsync(codec, column, 0, 1);
+        byte[] bytes = await CodecTestHarness.WriteSliceAsync(codec, column, 1, 1);
 
         Assert.That(bytes, Is.EqualTo(new byte[] { 1 }));
     }
 
     [Test]
-    public void WriteColumn_SliceContainingUndeclaredOrdinal_Throws()
+    public void WriteColumn_SpanSliceAtUndeclaredOrdinal_Throws()
     {
         const string type = "Enum8('a' = 1)";
 
         IColumnCodec codec = Enum8ColumnCodec.Create(TypeParser.Parse(type));
-        var column = new ArrayColumn<sbyte>("v", type, new sbyte[] { 1, 0 });
+        var column = new ArrayColumn<sbyte>("v", type, new sbyte[] { 0, 1, 0 });
 
         ArgumentException thrown = Assert.ThrowsAsync<ArgumentException>(
-            () => CodecTestHarness.WriteSliceAsync(codec, column, 0, 2));
+            () => CodecTestHarness.WriteSliceAsync(codec, column, 1, 2));
 
         Assert.Multiple(() =>
         {
@@ -376,5 +376,40 @@ public class EnumColumnCodecTests
                 Does.Contain("'0' is not an ordinal of 'Enum8('a' = 1)'").And.Contain("Its ordinals are: 1"));
             Assert.That(thrown.ParamName, Is.EqualTo("ordinal"));
         });
+    }
+
+    [Test]
+    public async Task WriteColumn_ScatteredSliceAfterUndeclaredOrdinal_WritesOnlyTheRequestedRow()
+    {
+        const string type = "Enum8('a' = 1)";
+
+        IColumnCodec codec = Enum8ColumnCodec.Create(TypeParser.Parse(type));
+        var source = new ArrayColumn<sbyte[]>(
+            "v",
+            type,
+            new[] { new sbyte[] { 0 }, new sbyte[] { 1 }, new sbyte[] { 0 } });
+        var column = new ConcatColumn<sbyte>(type, source, sliceStart: 0, new[] { 0, 1, 2, 3 }, total: 3);
+
+        byte[] bytes = await CodecTestHarness.WriteSliceAsync(codec, column, 1, 1);
+
+        Assert.That(bytes, Is.EqualTo(new byte[] { 1 }));
+    }
+
+    [Test]
+    public void WriteColumn_ScatteredSliceAtUndeclaredOrdinal_Throws()
+    {
+        const string type = "Enum8('a' = 1)";
+
+        IColumnCodec codec = Enum8ColumnCodec.Create(TypeParser.Parse(type));
+        var source = new ArrayColumn<sbyte[]>(
+            "v",
+            type,
+            new[] { new sbyte[] { 0 }, new sbyte[] { 1 }, new sbyte[] { 0 } });
+        var column = new ConcatColumn<sbyte>(type, source, sliceStart: 0, new[] { 0, 1, 2, 3 }, total: 3);
+
+        ArgumentException thrown = Assert.ThrowsAsync<ArgumentException>(
+            () => CodecTestHarness.WriteSliceAsync(codec, column, 1, 2));
+
+        Assert.That(thrown.ParamName, Is.EqualTo("ordinal"));
     }
 }
