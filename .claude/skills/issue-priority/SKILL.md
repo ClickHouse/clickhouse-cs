@@ -135,9 +135,6 @@ Apply them in this order:
    as the latest release. The native TCP client is in the package from
    `1.5.0`: a TCP defect is not a regression before a second release has the
    TCP client.
-3. **Customer request in Linear.** The issue links (`linear.app`) a Linear
-   issue for a customer request: up one level, but never to `Urgent` (`High`
-   stays `High`).
 
 ## 5. Confidence
 
