@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using ClickHouse.Driver.Formats;
 using NUnit.Framework;
 
@@ -438,22 +440,36 @@ public class ExceptionTagAwareStreamTests
 
     /// <summary>
     /// Returns at most <c>chunkSize</c> bytes per read, as a chunked HTTP body does at a chunk boundary. When
-    /// <c>breakAtEnd</c> is set, a read at the end throws the IOException that a body broken by the server gives.
+    /// <c>breakAtEnd</c> is set, a read at the end throws the IOException that a body broken by the server gives. When
+    /// <c>asyncOnly</c> is set, a sync read throws, so that a test of ReadAsync fails if it falls back to Read.
     /// </summary>
     private sealed class ChunkedStream : MemoryStream
     {
         private readonly int chunkSize;
         private readonly bool breakAtEnd;
+        private readonly bool asyncOnly;
 
-        public ChunkedStream(byte[] data, int chunkSize, bool breakAtEnd = false)
+        public ChunkedStream(byte[] data, int chunkSize, bool breakAtEnd = false, bool asyncOnly = false)
             : base(data, writable: false)
         {
             this.chunkSize = chunkSize;
             this.breakAtEnd = breakAtEnd;
+            this.asyncOnly = asyncOnly;
         }
 
         // MemoryStream.Read(Span) of a derived class calls Read(byte[], int, int), so only that overload limits the size.
         public override int Read(byte[] buffer, int offset, int count)
+            => asyncOnly ? throw new InvalidOperationException("sync read") : ReadChunk(buffer, offset, count);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var chunk = new byte[buffer.Length];
+            int read = ReadChunk(chunk, 0, chunk.Length);
+            chunk.AsSpan(0, read).CopyTo(buffer.Span);
+            return new ValueTask<int>(read);
+        }
+
+        private int ReadChunk(byte[] buffer, int offset, int count)
         {
             int read = base.Read(buffer, offset, Math.Min(count, chunkSize));
             if (read == 0 && count > 0 && breakAtEnd)
@@ -462,15 +478,16 @@ public class ExceptionTagAwareStreamTests
         }
     }
 
-    // Reads the stream to its end in reads of readSize bytes. Returns the bytes read and the exception that ended them.
-    private static (byte[] Data, Exception Error) ReadToEnd(Stream stream, int readSize)
+    // Reads the stream to its end in reads of readSize bytes, with Read or ReadAsync. Returns the bytes read and the exception
+    // that ended them.
+    private static (byte[] Data, Exception Error) ReadToEnd(Stream stream, int readSize, bool async = false)
     {
         using var data = new MemoryStream();
         var buffer = new byte[readSize];
         try
         {
             int read;
-            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+            while ((read = async ? stream.ReadAsync(buffer.AsMemory()).AsTask().GetAwaiter().GetResult() : stream.Read(buffer, 0, buffer.Length)) > 0)
                 data.Write(buffer, 0, read);
             return (data.ToArray(), null);
         }
@@ -495,18 +512,21 @@ public class ExceptionTagAwareStreamTests
             foreach (var chunkSize in new[] { 1, 2, 3, 15, marker - 1, marker, marker + 1, 1024 })
             {
                 foreach (var readSize in new[] { 1, marker - 1, marker, 4096 })
-                    yield return new TestCaseData(tag, chunkSize, readSize);
+                {
+                    yield return new TestCaseData(tag, chunkSize, readSize, false);
+                    yield return new TestCaseData(tag, chunkSize, readSize, true);
+                }
             }
         }
     }
 
     [TestCaseSource(nameof(ServerBlockAfterDataCases))]
-    public void Read_ServerBlockAfterData_ReturnsOnlyTheDataThenThrowsServerException(string tag, int chunkSize, int readSize)
+    public void Read_ServerBlockAfterData_ReturnsOnlyTheDataThenThrowsServerException(string tag, int chunkSize, int readSize, bool async)
     {
         var data = Encoding.UTF8.GetBytes("some rows before\r");
-        using var stream = new ExceptionTagAwareStream(new ChunkedStream(Concat(data, ServerBlock(ServerMessage, tag)), chunkSize), tag);
+        using var stream = new ExceptionTagAwareStream(new ChunkedStream(Concat(data, ServerBlock(ServerMessage, tag)), chunkSize, asyncOnly: async), tag);
 
-        var (read, error) = ReadToEnd(stream, readSize);
+        var (read, error) = ReadToEnd(stream, readSize, async);
 
         Assert.That(read, Is.EqualTo(data));
         Assert.That(error, Is.TypeOf<ClickHouseServerException>());
@@ -530,14 +550,15 @@ public class ExceptionTagAwareStreamTests
         Assert.Throws<ClickHouseServerException>(() => _ = stream.Read(new byte[4096], 0, 4096));
     }
 
-    [Test]
-    public void Read_BodyBrokenWithoutABlock_ThrowsIOException()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Read_BodyBrokenWithoutABlock_ThrowsIOException(bool async)
     {
         // The '\r' at the end can be the start of the marker, so it is held back when the body breaks.
         using var stream = new ExceptionTagAwareStream(
-            new ChunkedStream(Encoding.UTF8.GetBytes("rows\r"), 4096, breakAtEnd: true), TestToken);
+            new ChunkedStream(Encoding.UTF8.GetBytes("rows\r"), 4096, breakAtEnd: true, asyncOnly: async), TestToken);
 
-        var (read, error) = ReadToEnd(stream, 4096);
+        var (read, error) = ReadToEnd(stream, 4096, async);
 
         Assert.That(read, Is.EqualTo(Encoding.UTF8.GetBytes("rows")));
         Assert.That(error, Is.TypeOf<IOException>());

@@ -1,6 +1,10 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Net.Http;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace ClickHouse.Driver.Formats;
 
@@ -12,6 +16,8 @@ namespace ClickHouse.Driver.Formats;
 /// </summary>
 internal sealed class ExceptionTagAwareStream : Stream
 {
+    internal const string HeaderName = "X-ClickHouse-Exception-Tag";
+
     private const string ExceptionPrefix = "__exception__";
     private const int BufferCapacity = 4096; // 4KB ring buffer
     private const int MaxSeparatorLength = 2; // "\r\n"
@@ -22,6 +28,10 @@ internal sealed class ExceptionTagAwareStream : Stream
 
     // For reads into a buffer too small for ReadData: bytes are read into a buffer of this size first.
     private const int StagingBufferSize = 256;
+
+    // Results of Scan that are not a number of data bytes.
+    private const int ReadMore = -1;
+    private const int BlockFound = -2;
 
     private readonly Stream innerStream;
     private readonly bool leaveOpen;
@@ -48,6 +58,9 @@ internal sealed class ExceptionTagAwareStream : Stream
 
     // The server's error, after the opening marker was found. Every read after the data before the block throws it.
     private ClickHouseServerException blockException;
+
+    // Where the opening marker starts in the bytes of the last read, when Scan returns BlockFound.
+    private int blockStart;
 
     /// <param name="innerStream">The stream reads are pulled from and recorded off.</param>
     /// <param name="exceptionTag">The per-query token the server brackets a mid-stream exception with.</param>
@@ -80,6 +93,12 @@ internal sealed class ExceptionTagAwareStream : Stream
         set => innerStream.Position = value;
     }
 
+    /// <summary>
+    /// Returns the value of the X-ClickHouse-Exception-Tag header, or <see langword="null"/> when the response has none.
+    /// </summary>
+    internal static string GetExceptionTag(HttpResponseMessage response)
+        => response.Headers.TryGetValues(HeaderName, out var values) ? values.FirstOrDefault() : null;
+
     public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
 
     /// <summary>
@@ -93,30 +112,59 @@ internal sealed class ExceptionTagAwareStream : Stream
     /// <exception cref="ClickHouseServerException">The block starts here, or a read before found it.</exception>
     public override int Read(Span<byte> buffer)
     {
-        if (buffer.IsEmpty)
-            return 0;
-
-        if (stagedStart < stagedEnd)
-            return CopyStaged(buffer);
-
-        if (blockException != null)
-            throw blockException;
+        if (TryReadWithoutInnerStream(buffer, out int count))
+            return count;
 
         if (buffer.Length > heldBack.Length)
             return ReadData(buffer);
 
-        // ReadData needs room for the held-back bytes and at least one more. Reset first: when ReadData throws,
-        // staged holds bytes of the block, not data.
-        staged ??= new byte[Math.Max(StagingBufferSize, heldBack.Length + 1)];
-        stagedStart = stagedEnd = 0;
-        stagedEnd = ReadData(staged);
-        return stagedEnd == 0 ? 0 : CopyStaged(buffer);
+        stagedEnd = ReadData(StartStaging());
+        return CopyStaged(buffer);
+    }
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    /// <inheritdoc cref="Read(Span{byte})"/>
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (TryReadWithoutInnerStream(buffer.Span, out int count))
+            return count;
+
+        if (buffer.Length > heldBack.Length)
+            return await ReadDataAsync(buffer, cancellationToken).ConfigureAwait(false);
+
+        stagedEnd = await ReadDataAsync(StartStaging(), cancellationToken).ConfigureAwait(false);
+        return CopyStaged(buffer.Span);
     }
 
     public override int ReadByte()
     {
         Span<byte> one = stackalloc byte[1];
         return Read(one) == 1 ? one[0] : -1;
+    }
+
+    // A read that needs no bytes from the inner stream: an empty buffer, data bytes that are staged, or the server's
+    // error after the data before the block.
+    private bool TryReadWithoutInnerStream(Span<byte> buffer, out int count)
+    {
+        count = CopyStaged(buffer);
+        if (count > 0 || buffer.IsEmpty)
+            return true;
+
+        if (blockException != null)
+            throw blockException;
+
+        return false;
+    }
+
+    // For a read into a buffer that has no room for the held-back bytes and at least one more. Reset first: when
+    // ReadData throws, staged holds bytes of the block, not data.
+    private byte[] StartStaging()
+    {
+        staged ??= new byte[Math.Max(StagingBufferSize, heldBack.Length + 1)];
+        stagedStart = stagedEnd = 0;
+        return staged;
     }
 
     private int CopyStaged(Span<byte> buffer)
@@ -133,35 +181,67 @@ internal sealed class ExceptionTagAwareStream : Stream
     {
         while (true)
         {
-            int held = heldBackLength;
-            heldBack.AsSpan(0, held).CopyTo(buffer);
-
+            int held = CopyHeldBack(buffer);
             int read = innerStream.Read(buffer.Slice(held));
-            heldBackLength = 0; // After the read: when it throws, the held-back bytes stay for a later read.
-            if (read == 0)
-                return held; // The body ended: the held-back bytes were data.
-
-            RecordBytes(buffer.Slice(held, read));
             var received = buffer.Slice(0, held + read);
-
-            // The 16-character random tag makes a match in the data practically impossible.
-            int blockStart = received.IndexOf(openingMarkerBytes);
-            if (blockStart >= 0)
-            {
-                blockException = ReadExceptionBlock(received.Slice(blockStart));
-                if (blockStart == 0)
-                    throw blockException;
-                return blockStart;
-            }
-
-            int partial = PartialMarkerLength(received);
-            received.Slice(received.Length - partial).CopyTo(heldBack);
-            heldBackLength = partial;
-            if (partial < received.Length)
-                return received.Length - partial;
-
-            // Every byte received can be the start of the marker: read more.
+            int dataLength = Scan(received, read);
+            if (dataLength == BlockFound)
+                return EndData(ReadExceptionBlock(received.Slice(blockStart)));
+            if (dataLength != ReadMore)
+                return dataLength;
         }
+    }
+
+    private async ValueTask<int> ReadDataAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            int held = CopyHeldBack(buffer.Span);
+            int read = await innerStream.ReadAsync(buffer.Slice(held), cancellationToken).ConfigureAwait(false);
+            var received = buffer.Slice(0, held + read);
+            int dataLength = Scan(received.Span, read);
+            if (dataLength == BlockFound)
+                return EndData(await ReadExceptionBlockAsync(received.Slice(blockStart), cancellationToken).ConfigureAwait(false));
+            if (dataLength != ReadMore)
+                return dataLength;
+        }
+    }
+
+    private int CopyHeldBack(Span<byte> buffer)
+    {
+        heldBack.AsSpan(0, heldBackLength).CopyTo(buffer);
+        return heldBackLength;
+    }
+
+    // received is the held-back bytes and the last `read` bytes from the inner stream. Returns how many bytes at its start
+    // are data, ReadMore when every byte can be the start of the marker, or BlockFound (then blockStart is set).
+    private int Scan(Span<byte> received, int read)
+    {
+        int held = received.Length - read;
+        heldBackLength = 0; // After the read: when it throws, the held-back bytes stay for a later read.
+        if (read == 0)
+            return held; // The body ended: the held-back bytes were data.
+
+        RecordBytes(received.Slice(held));
+
+        // The 16-character random tag makes a match in the data practically impossible.
+        blockStart = received.IndexOf(openingMarkerBytes);
+        if (blockStart >= 0)
+            return BlockFound;
+
+        int partial = PartialMarkerLength(received);
+        received.Slice(received.Length - partial).CopyTo(heldBack);
+        heldBackLength = partial;
+        return partial < received.Length ? received.Length - partial : ReadMore;
+    }
+
+    // Returns the data bytes before the block, or throws when there are none.
+    private int EndData(ClickHouseServerException exception)
+    {
+        blockException = exception;
+        if (blockStart == 0)
+            throw exception;
+        return blockStart;
     }
 
     // The length of the longest start of the opening marker that the bytes end with (shorter than the marker).
@@ -188,27 +268,57 @@ internal sealed class ExceptionTagAwareStream : Stream
     // the bytes start with the opening marker.
     private ClickHouseServerException ReadExceptionBlock(ReadOnlySpan<byte> received)
     {
-        var block = new byte[MaxExceptionBlockSize];
-        int length = Math.Min(received.Length, block.Length);
-        received.Slice(0, length).CopyTo(block);
+        var block = StartBlock(received, out int length);
         try
         {
             int read;
             while (length < block.Length && (read = innerStream.Read(block, length, block.Length - length)) > 0)
-            {
-                RecordBytes(block.AsSpan(length, read));
-                length += read;
-            }
+                length += RecordBlockBytes(block, length, read);
         }
         catch (Exception)
         {
             // The server breaks the body after the block, and a decompressor can report that in its own way (not
-            // always as an IOException). The server's error is the one to report: what was read is all there is.
+            // always as an IOException). The server's error is the one to report: what was read is all there is. This
+            // includes a cancelled read: the query has failed, and every later read must throw its error.
         }
 
-        return TryParseMidStreamException(block.AsSpan(0, length).ToArray())
-            ?? ClickHouseServerException.FromMidStreamException("Unknown error (could not parse exception message)");
+        return ParseBlock(block, length);
     }
+
+    private async ValueTask<ClickHouseServerException> ReadExceptionBlockAsync(ReadOnlyMemory<byte> received, CancellationToken cancellationToken)
+    {
+        var block = StartBlock(received.Span, out int length);
+        try
+        {
+            int read;
+            while (length < block.Length && (read = await innerStream.ReadAsync(block.AsMemory(length), cancellationToken).ConfigureAwait(false)) > 0)
+                length += RecordBlockBytes(block, length, read);
+        }
+        catch (Exception)
+        {
+            // See ReadExceptionBlock.
+        }
+
+        return ParseBlock(block, length);
+    }
+
+    private static byte[] StartBlock(ReadOnlySpan<byte> received, out int length)
+    {
+        var block = new byte[MaxExceptionBlockSize];
+        length = Math.Min(received.Length, block.Length);
+        received.Slice(0, length).CopyTo(block);
+        return block;
+    }
+
+    private int RecordBlockBytes(byte[] block, int offset, int count)
+    {
+        RecordBytes(block.AsSpan(offset, count));
+        return count;
+    }
+
+    private ClickHouseServerException ParseBlock(byte[] block, int length)
+        => TryParseMidStreamException(block.AsSpan(0, length).ToArray())
+            ?? ClickHouseServerException.FromMidStreamException("Unknown error (could not parse exception message)");
 
     private void RecordBytes(ReadOnlySpan<byte> source)
     {
