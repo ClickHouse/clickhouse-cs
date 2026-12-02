@@ -136,6 +136,8 @@ var sessionId = Guid.NewGuid().ToString();
 var settings = new ClickHouseClientSettings
 {
     Host = "<your-service>.clickhouse.cloud",
+    Protocol = "https",
+    Port = 8443,
     UseSession = true,
     SessionId = sessionId,
     CustomHeaders = new Dictionary<string, string> { ["X-ClickHouse-Replica-Tag"] = sessionId },
