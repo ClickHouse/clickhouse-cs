@@ -64,12 +64,32 @@ public class ServerErrorResponseTests : AbstractConnectionTestFixture
             }
         })).SetName("ExecuteReaderAsync_ErrorAfterMegabytesOfCompressedRows_ThrowsTheServerCodeAndMessage");
 
+        // The text of the message, and the throwIf in it, contain "Code: 395." again.
+        yield return new TestCaseData(true, 395, (Func<ClickHouseClient, string, Task>)(async (client, _) =>
+        {
+            using var reader = await client.ExecuteReaderAsync(
+                "SELECT toInt32(number) AS n, throwIf(number = 200000, 'boom Code: 395. user detail') AS e FROM system.numbers LIMIT 400000",
+                options: new QueryOptions { CustomSettings = RowsFirst() });
+            while (reader.Read())
+            {
+            }
+        })).SetName("ExecuteReaderAsync_ErrorAfterCompressedRowsWithTheCodeInTheMessage_ThrowsTheServerCodeAndMessage");
+
         yield return new TestCaseData(true, 395, (Func<ClickHouseClient, string, Task>)(async (client, _) =>
         {
             using var result = await client.ExecuteRawResultAsync(
                 FailingSelect + " FORMAT CSV",
                 new QueryOptions { CustomSettings = RowsFirst(), AcceptEncoding = "gzip" });
         })).SetName("ExecuteRawResultAsync_ErrorAfterCompressedRows_ThrowsTheServerCodeAndMessage");
+
+        // The body starts with the bytes FE FF of the first row, which look like a UTF-16 byte order mark, and it is less
+        // than 1 MiB.
+        yield return new TestCaseData(true, 395, (Func<ClickHouseClient, string, Task>)(async (client, _) =>
+        {
+            using var result = await client.ExecuteRawResultAsync(
+                "SELECT toInt16(-2 + throwIf(number = 200000, 'boom')) AS x FROM numbers(400000) FORMAT RowBinary",
+                new QueryOptions { CustomSettings = RowsFirst(), AcceptEncoding = "gzip" });
+        })).SetName("ExecuteRawResultAsync_ErrorAfterCompressedRowsThatLookLikeAByteOrderMark_ThrowsTheServerCodeAndMessage");
 
         yield return new TestCaseData(true, 395, (Func<ClickHouseClient, string, Task>)(async (client, table) =>
         {
@@ -184,10 +204,20 @@ public class ServerErrorMessageTests
 {
     private const string Message = "Code: 395. DB::Exception: boom\n";
 
+    // As server 26.11 writes it for throwIf(number = 200000, 'boom Code: 395. user detail').
+    private const string RepeatedCodeMessage =
+        "Code: 395. DB::Exception: boom Code: 395. user detail: while executing 'FUNCTION throwIf(equals(__table1.number, 200000_UInt32) :: 4, "
+        + "'boom Code: 395. user detail'_String :: 2) -> throwIf(equals(__table1.number, 200000_UInt32), 'boom Code: 395. user detail'_String) UInt8 : 0'. "
+        + "(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.11.7.10 (official build))\n";
+
     [TestCase("Code: 57. DB::Exception: There was an error on [h:9000]: Code: 57. DB::Exception: Table t exists.\n", 57, ExpectedResult = "Code: 57. DB::Exception: There was an error on [h:9000]: Code: 57. DB::Exception: Table t exists.\n", TestName = "GetServerErrorMessage_OnlyAMessage_ReturnsAllOfIt")]
     [TestCase("\u0002\u0001n\u0001e\u0005Int32\u0005UInt8\u0000\u0000\u0000\u0000\u0000" + Message, 395, ExpectedResult = Message, TestName = "GetServerErrorMessage_RowsThenMessage_ReturnsTheMessage")]
     [TestCase("\u0001rowsCode: 57. DB::Exception: There was an error on [h:9000]: Code: 57. DB::Exception: Table t exists.\n", 57, ExpectedResult = "Code: 57. DB::Exception: There was an error on [h:9000]: Code: 57. DB::Exception: Table t exists.\n", TestName = "GetServerErrorMessage_RowsThenNestedMessage_ReturnsTheWholeMessage")]
     [TestCase("\u0001Code: 395. in a row\n" + Message, 395, ExpectedResult = Message, TestName = "GetServerErrorMessage_RowsWithTheCodeThenMessage_ReturnsTheMessage")]
+    [TestCase("\u0001rows" + RepeatedCodeMessage, 395, ExpectedResult = RepeatedCodeMessage, TestName = "GetServerErrorMessage_RowsThenMessageWithTheCodeInItsText_ReturnsTheWholeMessage")]
+    [TestCase("\u0001rowsCode: 999. Coordination::Exception: Coordination error: Connection loss. (KEEPER_EXCEPTION)\n", 999, ExpectedResult = "Code: 999. Coordination::Exception: Coordination error: Connection loss. (KEEPER_EXCEPTION)\n", TestName = "GetServerErrorMessage_RowsThenMessageOfAnotherExceptionClass_ReturnsTheMessage")]
+    [TestCase("\u0001rowsCode: 1. DB::Exception. (UNSUPPORTED_METHOD)\n", 1, ExpectedResult = "Code: 1. DB::Exception. (UNSUPPORTED_METHOD)\n", TestName = "GetServerErrorMessage_RowsThenMessageWithNoText_ReturnsTheMessage")]
+    [TestCase("\u0001rowsCode: 395. DB::Exception:. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)\n", 395, ExpectedResult = "Code: 395. DB::Exception:. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)\n", TestName = "GetServerErrorMessage_RowsThenMessageWithTheTextRemoved_ReturnsTheMessage")]
     [TestCase("\u0001rowsPoco::Exception. Code: 1000, e.code() = 0, Timeout\n", 1000, ExpectedResult = "\u0001rowsPoco::Exception. Code: 1000, e.code() = 0, Timeout\n", TestName = "GetServerErrorMessage_PocoException_ReturnsTheBody")]
     [TestCase("<html>502 Bad Gateway</html>", 395, ExpectedResult = "<html>502 Bad Gateway</html>", TestName = "GetServerErrorMessage_NoMessageStart_ReturnsTheBody")]
     public string GetServerErrorMessage_Body_ReturnsTheServerMessage(string body, int code)
