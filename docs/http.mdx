@@ -1505,25 +1505,25 @@ value, it returns `false` and sets `value` to zero.
 #### Errors after the first rows {#ado-net-reader-mid-stream-errors}
 
 A query can fail after the server has started to send rows, for example when a function throws on a
-later row. The server then writes an exception block into the response body. When the response has
-the `X-ClickHouse-Exception-Tag` header, `Read()` throws a `ClickHouseServerException` with the
-server's error code and message:
+later row or when the query exceeds `max_execution_time`. The server then writes an exception block
+into the response body. When the response has the `X-ClickHouse-Exception-Tag` header, `Read()`
+throws a `ClickHouseServerException` with the server's error code and message:
 
-- At each row boundary, the reader compares the next bytes with the start of the block, as the
-  server writes it. When they match, `Read()` throws before it decodes a row from the block.
+- The reader looks for the start of the block, as the server writes it, in the bytes that it
+  receives. It decodes rows only from the bytes before the block, and then throws. This applies
+  also when the block starts inside a row: the reader does not return that row.
 - When the response ends with the block, `Read()` throws. This also applies when a proxy or a load
   balancer ends the response cleanly, so a failed query is not reported as a complete result.
 
 Limits:
 
-- If the block does not start at a row boundary, or is not written the way the server writes it,
-  `Read()` can return rows decoded from the bytes of the block before it throws. These rows are not
-  data of the result.
-- When the reader finds the block only at the end of the response, it parses it from the last 4 KiB
-  received. A longer block can lose the server's error code and message.
-- While the bytes of a row received so far are the same as the start of the block, `Read()` waits
-  for more bytes, or for the end of the response, before it returns that row. For example, a
-  `UInt8` value `13` (`\r`, the first byte of the block) that is the last byte received so far is
+- If the block is not written the way the server writes it, `Read()` can return rows decoded from
+  the bytes of the block before it throws. These rows are not data of the result. The reader then
+  parses the block from the last 4 KiB received. For a longer block, `Read()` can throw a
+  `ClickHouseServerException` without the server's error code and message, or the transport error.
+- When the last bytes received so far are the same as the start of the block, the reader waits for
+  more bytes, or for the end of the response, before it decodes them. For example, a value that ends
+  with `\r` or `\r\n` (the first bytes of the block), as the last bytes received so far, is
   returned only when the server sends more data or ends the response.
 
 [POCO reads](#poco-read) use the same checks.
