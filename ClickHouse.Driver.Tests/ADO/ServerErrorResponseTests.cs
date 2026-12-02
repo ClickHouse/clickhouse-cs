@@ -27,11 +27,16 @@ public class ServerErrorResponseTests : AbstractConnectionTestFixture
         ["wait_end_of_query"] = 0,
     };
 
-    // The server sends the status line (200) with the first progress header, before the INSERT fails.
+    // The server sends the status line (200) with the first progress header, before the INSERT fails. With the interval 0,
+    // the server sends a progress header for each progress event (about two for each block). Thus the number of headers
+    // does not depend on the speed of the server. The INSERTs below fail after 20 blocks: about 9 KB of headers, less
+    // than the 64 KB limit of HttpClient. The server default (async_insert) can make an insert of the request body
+    // asynchronous. An asynchronous insert sends no progress headers, so the tests set async_insert = 0.
     private static Dictionary<string, object> ProgressHeaders() => new()
     {
         ["send_progress_in_http_headers"] = 1,
-        ["http_headers_progress_interval_ms"] = 1,
+        ["http_headers_progress_interval_ms"] = 0,
+        ["async_insert"] = 0,
         ["max_block_size"] = 10000,
         ["max_insert_block_size"] = 10000,
         ["min_insert_block_size_rows"] = 10000,
@@ -70,14 +75,14 @@ public class ServerErrorResponseTests : AbstractConnectionTestFixture
         {
             await client.ExecuteNonQueryAsync($"CREATE TABLE {table} (n UInt64) ENGINE = MergeTree ORDER BY n");
             await client.ExecuteNonQueryAsync(
-                $"INSERT INTO {table} SELECT throwIf(number = 3000000, 'boom') + number FROM numbers(5000000)",
+                $"INSERT INTO {table} SELECT throwIf(number = 200000, 'boom') + number FROM numbers(400000)",
                 options: new QueryOptions { CustomSettings = ProgressHeaders() });
         })).SetName("ExecuteNonQueryAsync_InsertFailsAfterProgressHeaders_ThrowsTheServerCodeAndMessage");
 
         yield return new TestCaseData(true, 469, (Func<ClickHouseClient, string, Task>)(async (client, table) =>
         {
-            const int rows = 3_000_000;
-            await client.ExecuteNonQueryAsync($"CREATE TABLE {table} (n UInt64, CONSTRAINT c CHECK n < 2900000) ENGINE = MergeTree ORDER BY n");
+            const int rows = 300_000;
+            await client.ExecuteNonQueryAsync($"CREATE TABLE {table} (n UInt64, CONSTRAINT c CHECK n < 200000) ENGINE = MergeTree ORDER BY n");
             await client.InsertBinaryAsync(
                 table,
                 new[] { "n" },
