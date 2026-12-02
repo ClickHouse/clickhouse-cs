@@ -184,6 +184,30 @@ public class EnumColumnCodecTests
         });
     }
 
+    [Test]
+    public void NoSuchOrdinal_TypeWithManyMembers_ListsTenAndCountsTheRest()
+    {
+        var members = new EnumMemberTable(
+            "Enum16(...)",
+            Enumerable.Range(0, 12)
+                .Select(i => new KeyValuePair<string, long>($"m{i}", i))
+                .ToArray());
+
+        ArgumentException thrown = members.NoSuchOrdinal(99, "ordinal");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                thrown.Message,
+                Does.Contain("Its ordinals are: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 and 2 more"));
+
+            Assert.That(thrown.Message, Does.Not.Contain("10, 11"));
+
+            Assert.That(thrown.ParamName, Is.EqualTo("ordinal"));
+        });
+    }
+
+
     [TestCase((sbyte)0)]
     [TestCase((sbyte)5)]
     public void WriteColumn_OrdinalNotDeclared_Throws(sbyte ordinal)
