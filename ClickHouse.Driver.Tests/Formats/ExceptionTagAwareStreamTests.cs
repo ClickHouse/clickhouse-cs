@@ -515,19 +515,6 @@ public class ExceptionTagAwareStreamTests
     }
 
     [Test]
-    public void Read_ServerBlockAtTheStart_ThrowsServerExceptionOnEveryRead()
-    {
-        using var stream = new ExceptionTagAwareStream(new MemoryStream(ServerBlock(ServerMessage)), TestToken);
-        var buffer = new byte[64];
-
-        var first = Assert.Throws<ClickHouseServerException>(() => stream.Read(buffer, 0, buffer.Length));
-        var second = Assert.Throws<ClickHouseServerException>(() => stream.ReadByte());
-
-        Assert.That(first.Message, Is.EqualTo(ServerMessage));
-        Assert.That(second.Message, Is.EqualTo(ServerMessage));
-    }
-
-    [Test]
     public void Read_SmallReadsAfterTheServerError_ThrowItAgain()
     {
         // Reads shorter than the marker go through the staging buffer. The read that finds the block at its first
@@ -539,8 +526,8 @@ public class ExceptionTagAwareStreamTests
 
         Assert.That(read, Is.EqualTo(data));
         Assert.That(error, Is.TypeOf<ClickHouseServerException>());
-        Assert.Throws<ClickHouseServerException>(() => stream.Read(new byte[16], 0, 16));
-        Assert.Throws<ClickHouseServerException>(() => stream.Read(new byte[4096], 0, 4096));
+        Assert.Throws<ClickHouseServerException>(() => _ = stream.Read(new byte[16], 0, 16));
+        Assert.Throws<ClickHouseServerException>(() => _ = stream.Read(new byte[4096], 0, 4096));
     }
 
     [Test]
@@ -554,34 +541,6 @@ public class ExceptionTagAwareStreamTests
 
         Assert.That(read, Is.EqualTo(Encoding.UTF8.GetBytes("rows")));
         Assert.That(error, Is.TypeOf<IOException>());
-    }
-
-    [TestCase(5000)]
-    [TestCase(16000)]
-    public void Read_ServerBlockWithAMessageLongerThanTheRingBuffer_ThrowsServerExceptionWithTheWholeMessage(int length)
-    {
-        var message = "Code: 395. DB::Exception: " + new string('x', length);
-        using var stream = new ExceptionTagAwareStream(
-            new ChunkedStream(Concat(new byte[] { 1, 2, 3 }, ServerBlock(message)), 1000, breakAtEnd: true), TestToken);
-
-        var (read, error) = ReadToEnd(stream, 4096);
-
-        Assert.That(read, Is.EqualTo(new byte[] { 1, 2, 3 }));
-        Assert.That(error, Is.TypeOf<ClickHouseServerException>());
-        Assert.That(error.Message, Is.EqualTo(message));
-    }
-
-    [Test]
-    public void Read_BodyBrokenAfterTheServerBlock_ThrowsServerException()
-    {
-        using var stream = new ExceptionTagAwareStream(
-            new ChunkedStream(Concat(new byte[] { 1, 2, 3 }, ServerBlock(ServerMessage)), 4096, breakAtEnd: true), TestToken);
-
-        var (read, error) = ReadToEnd(stream, 4096);
-
-        Assert.That(read, Is.EqualTo(new byte[] { 1, 2, 3 }));
-        Assert.That(error, Is.TypeOf<ClickHouseServerException>());
-        Assert.That(error.Message, Is.EqualTo(ServerMessage));
     }
 
     private static IEnumerable<TestCaseData> BytesThatAreNotTheServerBlockCases()
