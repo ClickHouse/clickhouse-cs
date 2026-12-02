@@ -618,10 +618,6 @@ await foreach (var reading in client.QueryAsync<SensorReading>(
 }
 ```
 
-When the query fails after the server has started to send rows, `QueryAsync<T>` throws a
-`ClickHouseServerException`, with the limits described in
-[Errors after the first rows](#ado-net-reader-mid-stream-errors).
-
 ##### Registration {#poco-read-registration}
 
 `RegisterPocoType<T>()` sets up both the insert and read mappings and validates both up front. `RegisterBinaryInsertType<T>()` is unchanged and remains insert-only for backwards compatibility.
@@ -1501,32 +1497,6 @@ if (reader.TryGetEnumOrdinal(ordinal, out int value))
 It returns `true` for an `Enum8` or `Enum16` value, including `Nullable` and `SimpleAggregateFunction`
 columns. The signed wire ordinal can be negative or larger than a byte. For a NULL or non-enum
 value, it returns `false` and sets `value` to zero.
-
-#### Errors after the first rows {#ado-net-reader-mid-stream-errors}
-
-A query can fail after the server has started to send rows, for example when a function throws on a
-later row or when the query exceeds `max_execution_time`. The server then writes an exception block
-into the response body. When the response has the `X-ClickHouse-Exception-Tag` header, `Read()`
-throws a `ClickHouseServerException` with the server's error code and message:
-
-- The reader looks for the start of the block, as the server writes it, in the bytes that it
-  receives. It decodes rows only from the bytes before the block, and then throws. This applies
-  also when the block starts inside a row: the reader does not return that row.
-- When the response ends with the block, `Read()` throws. This also applies when a proxy or a load
-  balancer ends the response cleanly, so a failed query is not reported as a complete result.
-
-Limits:
-
-- If the block is not written the way the server writes it, `Read()` can return rows decoded from
-  the bytes of the block before it throws. These rows are not data of the result. The reader then
-  parses the block from the last 4 KiB received. For a longer block, `Read()` can throw a
-  `ClickHouseServerException` without the server's error code and message, or the transport error.
-- When the last bytes received so far are the same as the start of the block, the reader waits for
-  more bytes, or for the end of the response, before it decodes them. For example, a value that ends
-  with `\r` or `\r\n` (the first bytes of the block), as the last bytes received so far, is
-  returned only when the server sends more data or ends the response.
-
-[POCO reads](#poco-read) use the same checks.
 
 ## Best practices {#best-practices}
 
