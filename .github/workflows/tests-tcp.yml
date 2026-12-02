@@ -75,6 +75,7 @@ jobs:
       matrix:
         version:
           - "latest"
+          - "26.11"
           - "26.10"
           - "26.9"
           - "26.8"
