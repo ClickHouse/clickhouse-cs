@@ -26,7 +26,6 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
 {
     private const int DefaultBufferSize = ClickHouseDefaults.ReadBufferSize;
     private const string ExceptionTagHeader = "X-ClickHouse-Exception-Tag";
-    private const int MaxExceptionBlockSize = 16 * 1024; // The server's MAX_EXCEPTION_SIZE
 
     private readonly HttpResponseMessage httpResponse; // Used to dispose at the end of reader
     private readonly ExtendedBinaryReader reader;
@@ -99,15 +98,17 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
             // Reference-equal means the body needed no decoding, so there is no extra stream to own.
             decompressingStream = ReferenceEquals(plaintext, rawStream) ? null : plaintext;
 
-            // Conditionally record recent bytes for mid-stream exception detection. This sits *below*
-            // the buffering stream on purpose: there it observes one read per buffer refill instead of
-            // one per scalar the reader decodes, which is the difference between recording a few bytes
-            // millions of times and recording a 64 KiB block a few times. The ring buffer then holds the
-            // last bytes received rather than the last bytes consumed — equivalent for this purpose,
-            // because TryExtractMidStreamException is only consulted once the body has ended (cleanly, or
-            // with an IOException), by which point the transport is drained and the server's trailing
-            // marker has been recorded. A block that starts at a row boundary is detected in the read
-            // buffer instead (see HasNextRow).
+            // For a tagged response, look for the server's in-band exception block in the bytes received:
+            // ExceptionTagAwareStream returns only the bytes before its opening marker and then throws the
+            // server error, so no byte of the block is decoded as row data, wherever the block starts. It also
+            // records the last bytes received for the lenient checks at the end of the body. This sits *below*
+            // the buffering stream on purpose: there it observes one read per buffer refill instead of one
+            // per scalar the reader decodes, which is the difference between searching a few bytes millions
+            // of times and searching a 64 KiB block a few times. The ring buffer then holds the last bytes
+            // received rather than the last bytes consumed — equivalent for this purpose, because
+            // TryExtractMidStreamException is only consulted once the body has ended (cleanly, or with an
+            // IOException), by which point the transport is drained and the server's trailing marker has been
+            // recorded.
             // It must stay *above* the decompressor, though: the server writes its exception marker into
             // the response body, so the marker only exists in the decoded plaintext.
             // leaveOpen: true because the stream below is owned by either httpResponse (uncompressed) or
@@ -125,10 +126,6 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
             // PeekableStreamWrapper chain does not propagate Dispose to inner streams).
             // Its Read may return fewer bytes than requested; the ExtendedBinaryReader below loops to
             // satisfy exact-count reads.
-            // For a tagged response the buffer must be able to hold the opening marker of the exception
-            // block, which HasNextRow looks for in it.
-            if (exceptionStream != null)
-                readBufferSize = Math.Max(readBufferSize, exceptionStream.OpeningMarkerLength);
             buffered = new PooledReadBufferStream(bufferedInner, readBufferSize, leaveOpen: true);
 
             reader = new ExtendedBinaryReader(buffered);
@@ -723,8 +720,9 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         // A mid-stream server failure truncates the HTTP body; reading past the truncation surfaces
         // as an IOException — EndOfStreamException for a buffered body, but HttpIOException
         // ("response ended prematurely") for a live streamed response. Both derive from IOException.
-        // When the server tagged the response (exceptionTagStream != null) the in-band exception block
-        // is captured in the ring buffer, so convert it to the real server error; otherwise re-throw.
+        // When the server tagged the response (exceptionTagStream != null), the stream has already thrown for a block
+        // in the server's framing. A block written another way can still be in the ring buffer: convert it to the
+        // server error; otherwise re-throw.
         catch (IOException) when (exceptionTagStream != null)
         {
             var serverEx = exceptionTagStream.TryExtractMidStreamException();
@@ -736,30 +734,27 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
 
     /// <summary>
     /// Peeks at the first byte of the next row. Returns false at the end of the body. When the server tagged the
-    /// response, throws the server's in-band exception if its block starts here or ends the body, so that the block
-    /// is not decoded as rows and a body that ends with it is not reported as a complete result.
+    /// response, throws the server's in-band exception if the body ends with its block, so that a body that ends with
+    /// it is not reported as a complete result.
     /// </summary>
+    /// <remarks>
+    /// A block in the server's framing is found before this, in the bytes received (ExceptionTagAwareStream.Read), so
+    /// that none of its bytes is decoded as row data.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool HasNextRow()
     {
-        var next = reader.PeekChar();
-        if (next == -1)
-        {
-            if (exceptionTagStream != null)
-                ThrowIfBodyEndsWithExceptionBlock();
-            return false;
-        }
+        if (reader.PeekChar() != -1)
+            return true;
 
-        // The block opens with "\r\n" (see ExceptionTagAwareStream.MatchOpeningMarker). Both bytes are tested here,
-        // so that a row that only starts with '\r' costs no call. -1: the second byte is not buffered yet.
-        if (next == '\r' && exceptionTagStream != null && pooledReadBuffer.NextBufferedByte is '\n' or -1)
-            ThrowIfExceptionBlockStartsHere((byte)next);
-        return true;
+        if (exceptionTagStream != null)
+            ThrowIfBodyEndsWithExceptionBlock();
+        return false;
     }
 
     // The server breaks the body after the exception block, but something between it and the client (for example a
-    // proxy that re-frames the response) can end it cleanly. And a block that does not start at a row boundary is
-    // decoded as rows until the body ends.
+    // proxy that re-frames the response) can end it cleanly. A block that the stream does not find (written without the
+    // server's exact framing) is decoded as rows until the body ends.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ThrowIfBodyEndsWithExceptionBlock()
     {
@@ -770,49 +765,6 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         // the opening marker out of the ring buffer.
         throw exceptionTagStream.TryExtractMidStreamException()
             ?? ClickHouseServerException.FromMidStreamException("Unknown error (could not parse exception message)");
-    }
-
-    // first is the byte PeekChar took from pooledReadBuffer, so the bytes still buffered there are the ones after it.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void ThrowIfExceptionBlockStartsHere(byte first)
-    {
-        var buffered = pooledReadBuffer.Peek(0);
-        var match = exceptionTagStream.MatchOpeningMarker(first, buffered);
-
-        // The buffered bytes end inside the marker: read more, but only while the bytes still match it. So a row
-        // whose bytes received so far look like the start of the marker is returned only when the next bytes arrive.
-        while (match == ExceptionTagAwareStream.MarkerMatch.Partial)
-        {
-            var more = pooledReadBuffer.Peek(buffered.Length + 1);
-            if (more.Length == buffered.Length)
-                return; // End of the body (the buffer holds the whole marker, see FromHttpResponseAsync)
-            buffered = more;
-            match = exceptionTagStream.MatchOpeningMarker(first, buffered);
-        }
-
-        if (match == ExceptionTagAwareStream.MarkerMatch.Full)
-            throw ReadExceptionBlock();
-    }
-
-    // Reads the rest of the body, which is the exception block, and parses it. The server writes at most
-    // MaxExceptionBlockSize bytes, then ends the body without its terminating chunk. Never returns null: the bytes
-    // read start with the opening marker.
-    private ClickHouseServerException ReadExceptionBlock()
-    {
-        using var block = new MemoryStream();
-        var chunk = new byte[1024];
-        try
-        {
-            int read;
-            while (block.Length < MaxExceptionBlockSize && (read = reader.BaseStream.Read(chunk.AsSpan())) > 0)
-                block.Write(chunk, 0, read);
-        }
-        catch (IOException)
-        {
-            // The body was broken after the block; what was read is all there is.
-        }
-
-        return exceptionTagStream.TryParseMidStreamException(block.ToArray());
     }
 
     // Runs at most once per reader, so it is kept out of Read() to leave that method small enough for the
