@@ -561,6 +561,42 @@ public class ExceptionTagAwareStreamTests
     }
 
     [Test]
+    public void Read_ZeroBytes_ReturnsZeroAndReadsNothingFromTheInnerStream()
+    {
+        var data = Encoding.UTF8.GetBytes("rows");
+        var inner = new MemoryStream(data);
+        using var stream = new ExceptionTagAwareStream(inner, TestToken);
+
+        Assert.That(stream.Read(Array.Empty<byte>(), 0, 0), Is.Zero);
+        Assert.That(inner.Position, Is.Zero);
+
+        var (read, error) = ReadToEnd(stream, 4096);
+
+        Assert.That(error, Is.Null);
+        Assert.That(read, Is.EqualTo(data));
+    }
+
+    [Test]
+    public void Read_BodyGoesOnPastTheMaximumBlockSize_StopsReadingAndThrowsServerException()
+    {
+        // The server writes at most 16 KiB for the block and then breaks the body. When the body goes on after that, the
+        // stream must stop reading it, but only after more bytes than the server can write for the block.
+        var data = Encoding.UTF8.GetBytes("rows");
+        var block = Encoding.UTF8.GetBytes($"\r\n__exception__\r\n{TestToken}\r\n{ServerMessage}{new string('x', 32 * 1024)}");
+        var inner = new MemoryStream(Concat(data, block));
+        using var stream = new ExceptionTagAwareStream(inner, TestToken);
+
+        var (read, error) = ReadToEnd(stream, 4096);
+
+        Assert.That(read, Is.EqualTo(data));
+        Assert.That(error, Is.TypeOf<ClickHouseServerException>());
+        Assert.That(((ClickHouseServerException)error).ErrorCode, Is.EqualTo(395));
+        Assert.That(error.Message, Does.StartWith(ServerMessage + "x"));
+        Assert.That(error.Message.Length, Is.GreaterThanOrEqualTo(16 * 1024));
+        Assert.That(inner.Position, Is.LessThan(inner.Length));
+    }
+
+    [Test]
     public void Read_SmallReadsAfterTheServerError_ThrowItAgain()
     {
         // Reads shorter than the marker go through the staging buffer. The read that finds the block at its first
