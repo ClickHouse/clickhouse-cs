@@ -120,7 +120,7 @@ jobs:
         SM_HOST: ${{ secrets.SM_HOST }}
         SM_TLS_SKIP_VERIFY: false
         DIGICERT_KEY_ALIAS: ${{ secrets.DIGICERT_KEY_ALIAS }}
-        SM_LOG_LEVEL: TRACE
+        SM_LOG_LEVEL: INFO
       run: >
         & "C:\Program Files\DigiCert\DigiCert Keylocker Tools\smctl.exe" windows certsync
 
@@ -133,18 +133,89 @@ jobs:
         SM_HOST: ${{ secrets.SM_HOST }}
         SM_TLS_SKIP_VERIFY: false
         DIGICERT_KEY_ALIAS: ${{ secrets.DIGICERT_KEY_ALIAS }}
-        SM_LOG_LEVEL: TRACE
+        SM_LOG_LEVEL: INFO
       run: |
+        $smctl = "C:\Program Files\DigiCert\DigiCert Keylocker Tools\smctl.exe"
         Get-ChildItem -Path "${{ github.workspace }}\package" -Filter "*.nupkg" | ForEach-Object {
           Write-Host "Signing $($_.FullName)"
-          & "C:\Program Files\DigiCert\DigiCert Keylocker Tools\smctl.exe" sign `
-            --fingerprint ${{ secrets.DIGICERT_FINGERPRINT }} `
-            --input $_.FullName
+          $out = & $smctl sign --fingerprint ${{ secrets.DIGICERT_FINGERPRINT }} --input $_.FullName 2>&1 | Out-String
+          Write-Host $out
+          # smctl can print FAILED and still exit with code 0.
+          if ($LASTEXITCODE -ne 0 -or $out -match 'FAILED') {
+            throw "smctl sign failed for $($_.Name) (exit code $LASTEXITCODE)"
+          }
+        }
+
+    - name: Diagnose the signing failure
+      if: failure()
+      env:
+        SM_API_KEY: ${{ secrets.SM_API_KEY }}
+        PKCS11_CONFIG: "${{ github.workspace }}\\run\\pkcs11properties.cfg"
+        SM_CLIENT_CERT_FILE: "${{ github.workspace }}\\run\\Certificate_pkcs12.p12"
+        SM_CLIENT_CERT_PASSWORD: ${{ secrets.SM_CLIENT_CERT_PASSWORD }}
+        SM_HOST: ${{ secrets.SM_HOST }}
+        SM_TLS_SKIP_VERIFY: false
+        DIGICERT_KEY_ALIAS: ${{ secrets.DIGICERT_KEY_ALIAS }}
+        DIGICERT_FINGERPRINT: ${{ secrets.DIGICERT_FINGERPRINT }}
+        SM_LOG_LEVEL: INFO
+      run: |
+        $smctl = "C:\Program Files\DigiCert\DigiCert Keylocker Tools\smctl.exe"
+        Write-Host "=== smctl healthcheck"
+        & $smctl healthcheck
+        Write-Host "=== smctl keypair ls"
+        & $smctl keypair ls
+
+        Write-Host "=== Certificate in CurrentUser\My"
+        $sha256 = $null
+        $cert = Get-ChildItem Cert:\CurrentUser\My | Where-Object Thumbprint -eq $env:DIGICERT_FINGERPRINT | Select-Object -First 1
+        if (-not $cert) {
+          Write-Host "No certificate has this fingerprint. The store contains:"
+          Get-ChildItem Cert:\CurrentUser\My | Format-List Subject, Thumbprint, NotAfter
+        } else {
+          $cert | Format-List Subject, Issuer, Thumbprint, NotBefore, NotAfter, HasPrivateKey
+          Write-Host "Key algorithm: $($cert.PublicKey.Oid.FriendlyName)"
+          $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+          if ($rsa) { Write-Host "RSA key size: $($rsa.KeySize)" }
+          Write-Host "EKU: $($cert.EnhancedKeyUsageList -join ', ')"
+          $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+          Write-Host "Chain builds: $($chain.Build($cert))"
+          $chain.ChainElements | ForEach-Object { Write-Host "  element: $($_.Certificate.Subject)" }
+          $chain.ChainStatus | ForEach-Object { Write-Host "  status: $($_.Status) $($_.StatusInformation)" }
+          $sha256 = $cert.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+        }
+        Write-Host "=== certutil (includes a signature test with the KSP key)"
+        certutil -user -store My $env:DIGICERT_FINGERPRINT
+
+        Write-Host "=== Tools"
+        dotnet --version
+        dotnet --list-sdks
+        where.exe nuget
+
+        $pkg = (Get-ChildItem "${{ github.workspace }}\package\*.nupkg" | Select-Object -First 1).FullName
+        Write-Host "=== dotnet nuget sign, SHA-1 fingerprint"
+        dotnet nuget sign $pkg --certificate-fingerprint $env:DIGICERT_FINGERPRINT --timestamper http://timestamp.digicert.com --output "$env:RUNNER_TEMP\sign-sha1" --verbosity detailed
+        if ($sha256) {
+          Write-Host "=== dotnet nuget sign, SHA-256 fingerprint"
+          dotnet nuget sign $pkg --certificate-fingerprint $sha256 --timestamper http://timestamp.digicert.com --output "$env:RUNNER_TEMP\sign-sha256" --verbosity detailed
         }
 
     - name: Verify signatures
       run: |
         dotnet nuget verify --all "${{ github.workspace }}\package\*.nupkg"
+
+    - name: Print signing logs
+      if: always()
+      run: |
+        $logDir = "$env:USERPROFILE\.signingmanager\logs"
+        Write-Host "Log directory: $logDir"
+        if (Test-Path $logDir) {
+          Get-ChildItem -Path $logDir -File | ForEach-Object {
+            Write-Host "=== $($_.Name) ==="
+            Get-Content $_.FullName
+          }
+        } else {
+          Write-Host "Log directory does not exist"
+        }
 
     - name: Upload signed package
       uses: actions/upload-artifact@v7
@@ -156,6 +227,7 @@ jobs:
   # NuGet.org matches it against a policy naming this owner, repository and workflow file, and
   # returns an API key that is valid for one hour. No long-lived key is stored in the repository.
   push_nuget_org:
+    if: false # Disabled on the signing debug branch.
     runs-on: windows-latest
     needs: [sign]
     name: Upload to NuGet.org
@@ -187,6 +259,7 @@ jobs:
       run: dotnet nuget push ClickHouse.Driver.*.nupkg --skip-duplicate --api-key $env:NUGET_API_KEY --source https://api.nuget.org/v3/index.json
 
   github_release:
+    if: false # Disabled on the signing debug branch.
     runs-on: ubuntu-latest
     needs: [sign]
     name: Create GitHub release
