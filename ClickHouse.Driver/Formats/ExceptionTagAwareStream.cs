@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Text;
 
 namespace ClickHouse.Driver.Formats;
@@ -46,8 +47,16 @@ internal sealed class ExceptionTagAwareStream : Stream
     private int stagedStart;
     private int stagedEnd;
 
+    // The error of an inner read that failed while bytes were held back. The held-back bytes are returned first, and
+    // every read after them throws it.
+    private ExceptionDispatchInfo pendingReadError;
+
     // The server's error, after the opening marker was found. Every read after the data before the block throws it.
     private ClickHouseServerException blockException;
+
+    // After the first throw of blockException: its stack trace, which every later throw keeps.
+    private bool blockExceptionThrown;
+    private ExceptionDispatchInfo blockExceptionInfo;
 
     /// <param name="innerStream">The stream reads are pulled from and recorded off.</param>
     /// <param name="exceptionTag">The per-query token the server brackets a mid-stream exception with.</param>
@@ -88,7 +97,9 @@ internal sealed class ExceptionTagAwareStream : Stream
     /// </summary>
     /// <remarks>
     /// A read can return fewer bytes than the inner stream gave: the last bytes received are held back while they are
-    /// the start of the opening marker, until the next bytes or the end of the body show what they are.
+    /// the start of the opening marker, until the next bytes or the end of the body show what they are. When a read of
+    /// the inner stream fails while bytes are held back (not by disposal or cancellation), this read returns them, and
+    /// every later read throws the error.
     /// </remarks>
     /// <exception cref="ClickHouseServerException">The block starts here, or a read before found it.</exception>
     public override int Read(Span<byte> buffer)
@@ -99,8 +110,10 @@ internal sealed class ExceptionTagAwareStream : Stream
         if (stagedStart < stagedEnd)
             return CopyStaged(buffer);
 
+        pendingReadError?.Throw();
+
         if (blockException != null)
-            throw blockException;
+            ThrowBlockException();
 
         if (buffer.Length > heldBack.Length)
             return ReadData(buffer);
@@ -127,6 +140,20 @@ internal sealed class ExceptionTagAwareStream : Stream
         return count;
     }
 
+    // A plain throw of the same object again would replace the stack trace of the first throw. A later throw restores
+    // that trace first, so the object then has the trace of the first throw, followed by the frames of the later one.
+    private void ThrowBlockException()
+    {
+        if (blockExceptionThrown)
+            (blockExceptionInfo ??= ExceptionDispatchInfo.Capture(blockException)).Throw();
+
+        blockExceptionThrown = true;
+        throw blockException;
+    }
+
+    // Disposal and cancellation stop the reads. They are not a failure of the body, so they pass through at once.
+    private static bool IsDisposalOrCancellation(Exception ex) => ex is ObjectDisposedException or OperationCanceledException;
+
     // Fills buffer, which is longer than heldBack, with the held-back bytes and the bytes that the inner stream gives,
     // and returns how many of them are data. Returns 0 only at the end of the body.
     private int ReadData(Span<byte> buffer)
@@ -136,8 +163,21 @@ internal sealed class ExceptionTagAwareStream : Stream
             int held = heldBackLength;
             heldBack.AsSpan(0, held).CopyTo(buffer);
 
-            int read = innerStream.Read(buffer.Slice(held));
-            heldBackLength = 0; // After the read: when it throws, the held-back bytes stay for a later read.
+            int read;
+            try
+            {
+                read = innerStream.Read(buffer.Slice(held));
+            }
+            catch (Exception ex) when (held > 0 && !IsDisposalOrCancellation(ex))
+            {
+                // The held-back bytes were received, and the failed read cannot show that the marker continues: they
+                // are data. Return them first, and throw the error on the next read.
+                pendingReadError = ExceptionDispatchInfo.Capture(ex);
+                heldBackLength = 0;
+                return held;
+            }
+
+            heldBackLength = 0; // After the read: on disposal or cancellation, the held-back bytes stay for a later read.
             if (read == 0)
                 return held; // The body ended: the held-back bytes were data.
 
@@ -150,7 +190,7 @@ internal sealed class ExceptionTagAwareStream : Stream
             {
                 blockException = ReadExceptionBlock(received.Slice(blockStart));
                 if (blockStart == 0)
-                    throw blockException;
+                    ThrowBlockException();
                 return blockStart;
             }
 
@@ -200,15 +240,25 @@ internal sealed class ExceptionTagAwareStream : Stream
                 length += read;
             }
         }
+        catch (Exception ex) when (IsDisposalOrCancellation(ex))
+        {
+            // The stop passes through. The block has started, so a later read must not return its other bytes as data:
+            // it throws the server's error.
+            blockException = ParseBlock(block, length);
+            throw;
+        }
         catch (Exception)
         {
             // The server breaks the body after the block, and a decompressor can report that in its own way (not
             // always as an IOException). The server's error is the one to report: what was read is all there is.
         }
 
-        return TryParseMidStreamException(block.AsSpan(0, length).ToArray())
-            ?? ClickHouseServerException.FromMidStreamException("Unknown error (could not parse exception message)");
+        return ParseBlock(block, length);
     }
+
+    private ClickHouseServerException ParseBlock(byte[] block, int length)
+        => TryParseMidStreamException(block.AsSpan(0, length).ToArray())
+            ?? ClickHouseServerException.FromMidStreamException("Unknown error (could not parse exception message)");
 
     private void RecordBytes(ReadOnlySpan<byte> source)
     {
