@@ -440,31 +440,45 @@ public class ExceptionTagAwareStreamTests
 
     /// <summary>
     /// Returns at most <c>chunkSize</c> bytes per read, as a chunked HTTP body does at a chunk boundary. When
-    /// <c>breakAtEnd</c> is set, a read at the end throws the IOException that a body broken by the server gives. When
-    /// <c>asyncOnly</c> is set, a sync read throws, so that a test of ReadAsync fails if it falls back to Read.
+    /// <c>endError</c> is given, a read at the end throws it, as a read of a broken body, a disposed stream or a canceled
+    /// read does; ReadAsync gives it later, as a network stream does. When <c>asyncOnly</c> is set, a sync read fails the
+    /// test (see FailOnSyncRead).
     /// </summary>
     private sealed class ChunkedStream : MemoryStream
     {
         private readonly int chunkSize;
-        private readonly bool breakAtEnd;
+        private readonly Exception endError;
         private readonly bool asyncOnly;
 
-        public ChunkedStream(byte[] data, int chunkSize, bool breakAtEnd = false, bool asyncOnly = false)
+        public ChunkedStream(byte[] data, int chunkSize, Exception endError = null, bool asyncOnly = false)
             : base(data, writable: false)
         {
             this.chunkSize = chunkSize;
-            this.breakAtEnd = breakAtEnd;
+            this.endError = endError;
             this.asyncOnly = asyncOnly;
         }
 
         // MemoryStream.Read(Span) of a derived class calls Read(byte[], int, int), so only that overload limits the size.
         public override int Read(byte[] buffer, int offset, int count)
-            => asyncOnly ? throw new InvalidOperationException("sync read") : ReadChunk(buffer, offset, count);
+        {
+            if (asyncOnly)
+                FailOnSyncRead();
+            return ReadChunk(buffer, offset, count);
+        }
 
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             var chunk = new byte[buffer.Length];
-            int read = ReadChunk(chunk, 0, chunk.Length);
+            int read;
+            try
+            {
+                read = ReadChunk(chunk, 0, chunk.Length);
+            }
+            catch (Exception ex)
+            {
+                return FailLaterAsync(ex);
+            }
+
             chunk.AsSpan(0, read).CopyTo(buffer.Span);
             return new ValueTask<int>(read);
         }
@@ -472,10 +486,22 @@ public class ExceptionTagAwareStreamTests
         private int ReadChunk(byte[] buffer, int offset, int count)
         {
             int read = base.Read(buffer, offset, Math.Min(count, chunkSize));
-            if (read == 0 && count > 0 && breakAtEnd)
-                throw new IOException("The response ended prematurely.");
+            if (read == 0 && count > 0 && endError != null)
+                throw endError;
             return read;
         }
+    }
+
+    // For an inner stream of a ReadAsync test. NUnit records the failure before it throws, so the test fails also when the
+    // stream under test catches the exception (as it does for a failed read). Not inside Assert.Throws or Assert.Catch:
+    // they run the code in an isolated context, which drops the failure.
+    private static void FailOnSyncRead() => Assert.Fail("The stream under test read the inner stream with a sync read.");
+
+    // A read that fails after it has started, as a read of a network stream does: the task completes later, with the error.
+    private static async ValueTask<int> FailLaterAsync(Exception error)
+    {
+        await Task.Yield();
+        throw error;
     }
 
     // Reads the stream to its end in reads of readSize bytes, with Read or ReadAsync. Returns the bytes read and the exception
@@ -552,16 +578,169 @@ public class ExceptionTagAwareStreamTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public void Read_BodyBrokenWithoutABlock_ThrowsIOException(bool async)
+    public void Read_AfterTheServerError_KeepsTheStackTraceOfTheFirstThrow(bool async)
     {
-        // The '\r' at the end can be the start of the marker, so it is held back when the body breaks.
-        using var stream = new ExceptionTagAwareStream(
-            new ChunkedStream(Encoding.UTF8.GetBytes("rows\r"), 4096, breakAtEnd: true, asyncOnly: async), TestToken);
+        using var stream = new ExceptionTagAwareStream(new ChunkedStream(ServerBlock(ServerMessage), 4096, asyncOnly: async), TestToken);
+        var (_, first) = ReadToEnd(stream, 4096, async);
+        var firstStackTrace = first?.StackTrace;
 
-        var (read, error) = ReadToEnd(stream, 4096, async);
+        var (_, second) = ReadToEnd(stream, 4096, async);
+
+        Assert.That(first, Is.TypeOf<ClickHouseServerException>());
+        Assert.That(second, Is.SameAs(first));
+        Assert.That(firstStackTrace, Is.Not.Empty);
+        Assert.That(second.StackTrace, Does.StartWith(firstStackTrace));
+    }
+
+    private static IEnumerable<TestCaseData> BodyBrokenWhileBytesAreHeldBackCases()
+    {
+        // Each body ends with a start of the opening marker (27 bytes with TestToken): its first byte, all its bytes but
+        // the last, and a body of only such bytes.
+        foreach (var body in new[] { "rows\r", "rows\r\n__exception__\r\nPU1FNUFH9", "\r\n__exc" })
+        {
+            foreach (var readSize in new[] { 1, 26, 27, 4096 })
+            {
+                yield return new TestCaseData(body, readSize, false);
+                yield return new TestCaseData(body, readSize, true);
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(BodyBrokenWhileBytesAreHeldBackCases))]
+    public void Read_BodyBrokenWhileBytesAreHeldBack_ReturnsThemThenThrowsTheReadError(string body, int readSize, bool async)
+    {
+        // The held-back bytes were received, and the failed read cannot show that the marker continues: they are data.
+        var data = Encoding.UTF8.GetBytes(body);
+        var readError = new IOException("The response ended prematurely.");
+        using var stream = new ExceptionTagAwareStream(new ChunkedStream(data, 4096, readError, async), TestToken);
+
+        var (read, error) = ReadToEnd(stream, readSize, async);
+
+        Assert.That(read, Is.EqualTo(data));
+        Assert.That(error, Is.SameAs(readError));
+        Assert.That(ReadToEnd(stream, 4096, async).Error, Is.SameAs(readError));
+    }
+
+    [TestCase(1, false)]
+    [TestCase(1, true)]
+    [TestCase(4096, false)]
+    [TestCase(4096, true)]
+    public void Read_BodyBrokenWithNothingHeldBack_ThrowsTheReadError(int readSize, bool async)
+    {
+        // No end of "rows" can start the marker. The failed read must not look like the end of the body.
+        var data = Encoding.UTF8.GetBytes("rows");
+        var readError = new IOException("The response ended prematurely.");
+        using var stream = new ExceptionTagAwareStream(new ChunkedStream(data, 4096, readError, async), TestToken);
+
+        var (read, error) = ReadToEnd(stream, readSize, async);
+
+        Assert.That(read, Is.EqualTo(data));
+        Assert.That(error, Is.SameAs(readError));
+    }
+
+    /// <summary>
+    /// Gives its steps in order: a byte array as the bytes of the next reads, an exception as one read that throws it
+    /// (ReadAsync gives it later, as a network stream does). After the last step, the body ends. When <c>asyncOnly</c> is
+    /// set, a sync read fails the test (see FailOnSyncRead).
+    /// </summary>
+    private sealed class ScriptedStream : MemoryStream
+    {
+        private readonly bool asyncOnly;
+        private readonly Queue<object> steps;
+        private byte[] current = Array.Empty<byte>();
+        private int position;
+
+        public ScriptedStream(bool asyncOnly, params object[] steps)
+        {
+            this.asyncOnly = asyncOnly;
+            this.steps = new Queue<object>(steps);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (asyncOnly)
+                FailOnSyncRead();
+            return ReadStep(buffer.AsSpan(offset, count));
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                return new ValueTask<int>(ReadStep(buffer.Span));
+            }
+            catch (Exception ex)
+            {
+                return FailLaterAsync(ex);
+            }
+        }
+
+        private int ReadStep(Span<byte> buffer)
+        {
+            while (position == current.Length)
+            {
+                if (steps.Count == 0)
+                    return 0;
+
+                var step = steps.Dequeue();
+                if (step is Exception error)
+                    throw error;
+                current = (byte[])step;
+                position = 0;
+            }
+
+            int read = Math.Min(buffer.Length, current.Length - position);
+            current.AsSpan(position, read).CopyTo(buffer);
+            position += read;
+            return read;
+        }
+    }
+
+    // A disposed stream or a canceled read, for each read size of BodyBrokenWhileBytesAreHeldBackCases.
+    private static IEnumerable<TestCaseData> InnerReadStoppedCases()
+    {
+        foreach (var stopType in new[] { typeof(ObjectDisposedException), typeof(OperationCanceledException) })
+        {
+            foreach (var readSize in new[] { 1, 26, 27, 4096 })
+            {
+                yield return new TestCaseData(stopType, readSize, false);
+                yield return new TestCaseData(stopType, readSize, true);
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(InnerReadStoppedCases))]
+    public void Read_InnerReadStoppedWhileBytesAreHeldBack_ThrowsAtOnceAndKeepsThemForALaterRead(Type stopType, int readSize, bool async)
+    {
+        var stop = (Exception)Activator.CreateInstance(stopType, "stopped");
+        using var stream = new ExceptionTagAwareStream(
+            new ScriptedStream(async, Encoding.UTF8.GetBytes("rows\r"), stop, Encoding.UTF8.GetBytes("more")), TestToken);
+
+        var (read, error) = ReadToEnd(stream, readSize, async);
+        var (readLater, errorLater) = ReadToEnd(stream, readSize, async);
 
         Assert.That(read, Is.EqualTo(Encoding.UTF8.GetBytes("rows")));
-        Assert.That(error, Is.TypeOf<IOException>());
+        Assert.That(error, Is.SameAs(stop));
+        Assert.That(readLater, Is.EqualTo(Encoding.UTF8.GetBytes("\rmore")));
+        Assert.That(errorLater, Is.Null);
+    }
+
+    [TestCaseSource(nameof(InnerReadStoppedCases))]
+    public void Read_InnerReadStoppedWhileReadingTheExceptionBlock_ThrowsThatThenTheServerError(Type stopType, int readSize, bool async)
+    {
+        // The rest of the block after the stop must not be returned as data.
+        var stop = (Exception)Activator.CreateInstance(stopType, "stopped");
+        var blockStart = Encoding.UTF8.GetBytes($"rows\r\n__exception__\r\n{TestToken}\r\nCode: 395.");
+        var blockRest = Encoding.UTF8.GetBytes($" boom\n16 {TestToken}\r\n__exception__\r\n");
+        using var stream = new ExceptionTagAwareStream(new ScriptedStream(async, blockStart, stop, blockRest), TestToken);
+
+        var (_, error) = ReadToEnd(stream, readSize, async);
+        var (readLater, errorLater) = ReadToEnd(stream, readSize, async);
+
+        Assert.That(error, Is.SameAs(stop));
+        Assert.That(readLater, Is.Empty);
+        Assert.That(errorLater, Is.TypeOf<ClickHouseServerException>());
+        Assert.That(((ClickHouseServerException)errorLater).ErrorCode, Is.EqualTo(395));
     }
 
     private static IEnumerable<TestCaseData> BytesThatAreNotTheServerBlockCases()

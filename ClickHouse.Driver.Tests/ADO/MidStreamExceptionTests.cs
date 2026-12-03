@@ -290,6 +290,46 @@ public class MidStreamExceptionMockTests
     }
 
     [Test]
+    public async Task Read_BodyBreaksAfterARowThatCanStartTheExceptionBlock_ReturnsAllRowsThenThrowsIOException()
+    {
+        // 13 is '\r', the first byte of the block's opening marker. The body breaks after it with no block, as on a
+        // network drop or a proxy timeout: the row was received, so the reader must return it.
+        var content = Concat(CreateRowBinaryHeader("UInt8"), new byte[] { 1, 2, 13 });
+        using var response = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new BrokenAtEndStream(content)),
+        };
+        response.Headers.Add("X-ClickHouse-Exception-Tag", TestToken);
+        using var reader = await ClickHouseDataReader.FromHttpResponseAsync(response, TypeSettings.Default);
+
+        var values = new List<object>();
+        Assert.Throws<IOException>(() =>
+        {
+            while (reader.Read())
+                values.Add(reader.GetValue(0));
+        });
+
+        Assert.That(values, Is.EqualTo(new object[] { (byte)1, (byte)2, (byte)13 }));
+    }
+
+    /// <summary>A body that breaks at its end: a read there throws the IOException of a body that ended too early.</summary>
+    private sealed class BrokenAtEndStream : MemoryStream
+    {
+        public BrokenAtEndStream(byte[] data)
+            : base(data, writable: false)
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int read = base.Read(buffer, offset, count);
+            if (read == 0 && count > 0)
+                throw new IOException("The response ended prematurely.");
+            return read;
+        }
+    }
+
+    [Test]
     public async Task WithExceptionTagHeader_AndMarkerInStream_ShouldThrowClickHouseServerException()
     {
         // Arrange: Valid header + some rows + exception marker
