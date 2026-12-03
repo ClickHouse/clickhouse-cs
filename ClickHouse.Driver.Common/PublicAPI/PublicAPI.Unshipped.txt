@@ -1,0 +1,18 @@
+ClickHouse.Driver.ClickHouseCredentials
+ClickHouse.Driver.ClickHouseCredentials.BearerToken.get -> string
+ClickHouse.Driver.ClickHouseCredentials.ExpiresAt.get -> System.DateTimeOffset?
+ClickHouse.Driver.ClickHouseCredentials.Password.get -> string
+ClickHouse.Driver.ClickHouseCredentials.Username.get -> string
+ClickHouse.Driver.ClickHouseCredentialsRefreshReason
+ClickHouse.Driver.ClickHouseCredentialsRefreshReason.Expiring = 1 -> ClickHouse.Driver.ClickHouseCredentialsRefreshReason
+ClickHouse.Driver.ClickHouseCredentialsRefreshReason.Initial = 0 -> ClickHouse.Driver.ClickHouseCredentialsRefreshReason
+ClickHouse.Driver.ClickHouseCredentialsRefreshReason.Rejected = 2 -> ClickHouse.Driver.ClickHouseCredentialsRefreshReason
+ClickHouse.Driver.ClickHouseCredentialsRequest
+ClickHouse.Driver.ClickHouseCredentialsRequest.ClickHouseCredentialsRequest(ClickHouse.Driver.ClickHouseCredentialsRefreshReason reason) -> void
+ClickHouse.Driver.ClickHouseCredentialsRequest.Reason.get -> ClickHouse.Driver.ClickHouseCredentialsRefreshReason
+ClickHouse.Driver.IClickHouseCredentialsProvider
+ClickHouse.Driver.IClickHouseCredentialsProvider.GetCredentialsAsync(ClickHouse.Driver.ClickHouseCredentialsRequest request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<ClickHouse.Driver.ClickHouseCredentials>
+override ClickHouse.Driver.ClickHouseCredentials.ToString() -> string
+override ClickHouse.Driver.ClickHouseCredentialsRequest.ToString() -> string
+static ClickHouse.Driver.ClickHouseCredentials.CreateBasic(string username, string password) -> ClickHouse.Driver.ClickHouseCredentials
+static ClickHouse.Driver.ClickHouseCredentials.CreateBearer(string token, System.DateTimeOffset? expiresAt = null) -> ClickHouse.Driver.ClickHouseCredentials
