@@ -52,7 +52,7 @@ internal sealed class ExceptionTagAwareStream : Stream
     // How many bytes of heldBack are held back now.
     private int heldBackLength;
 
-    // Data bytes that a read into a small buffer has not returned yet.
+    // Data bytes that a read into a small buffer, or a read stopped in the exception block, has not returned yet.
     private byte[] staged;
     private int stagedStart;
     private int stagedEnd;
@@ -118,7 +118,9 @@ internal sealed class ExceptionTagAwareStream : Stream
     /// A read can return fewer bytes than the inner stream gave: the last bytes received are held back while they are
     /// the start of the opening marker, until the next bytes or the end of the body show what they are. When a read of
     /// the inner stream fails while bytes are held back (not by disposal or cancellation), this read returns them, and
-    /// every later read throws the error.
+    /// every later read throws the error. When a disposal or cancellation stops a read of the exception block, the stop
+    /// passes through: later reads return the data bytes that this read received before the block, then throw the
+    /// server's error.
     /// </remarks>
     /// <exception cref="ClickHouseServerException">The block starts here, or a read before found it.</exception>
     public override int Read(Span<byte> buffer)
@@ -172,7 +174,7 @@ internal sealed class ExceptionTagAwareStream : Stream
     }
 
     // For a read into a buffer that has no room for the held-back bytes and at least one more. Reset first: when
-    // ReadData throws, staged holds bytes of the block, not data.
+    // ReadData throws, staged can hold bytes of the block, not data (StopInBlock stages the data bytes itself).
     private byte[] StartStaging()
     {
         staged ??= new byte[Math.Max(StagingBufferSize, heldBack.Length + 1)];
@@ -222,7 +224,7 @@ internal sealed class ExceptionTagAwareStream : Stream
             var received = buffer.Slice(0, held + read);
             int dataLength = Scan(received, read);
             if (dataLength == BlockFound)
-                return EndData(ReadExceptionBlock(received.Slice(blockStart)));
+                return EndData(ReadExceptionBlock(received));
             if (dataLength != ReadMore)
                 return dataLength;
         }
@@ -246,7 +248,7 @@ internal sealed class ExceptionTagAwareStream : Stream
             var received = buffer.Slice(0, held + read);
             int dataLength = Scan(received.Span, read);
             if (dataLength == BlockFound)
-                return EndData(await ReadExceptionBlockAsync(received.Slice(blockStart), cancellationToken).ConfigureAwait(false));
+                return EndData(await ReadExceptionBlockAsync(received, cancellationToken).ConfigureAwait(false));
             if (dataLength != ReadMore)
                 return dataLength;
         }
@@ -319,10 +321,11 @@ internal sealed class ExceptionTagAwareStream : Stream
         }
     }
 
-    // Reads the rest of the body after the bytes of the block received so far, and parses the block.
+    // Reads the rest of the body after the bytes of the block received so far, and parses the block. received is the
+    // bytes of the last read; the block starts at blockStart.
     private ClickHouseServerException ReadExceptionBlock(ReadOnlySpan<byte> received)
     {
-        var block = StartBlock(received, out int length);
+        var block = StartBlock(received.Slice(blockStart), out int length);
         try
         {
             int read;
@@ -331,9 +334,7 @@ internal sealed class ExceptionTagAwareStream : Stream
         }
         catch (Exception ex) when (IsDisposalOrCancellation(ex))
         {
-            // The stop passes through. The block has started, so a later read must not return its other bytes as data:
-            // it throws the server's error.
-            blockException = ParseBlock(block, length);
+            StopInBlock(received, block, length);
             throw;
         }
         catch (Exception)
@@ -347,7 +348,7 @@ internal sealed class ExceptionTagAwareStream : Stream
 
     private async ValueTask<ClickHouseServerException> ReadExceptionBlockAsync(ReadOnlyMemory<byte> received, CancellationToken cancellationToken)
     {
-        var block = StartBlock(received.Span, out int length);
+        var block = StartBlock(received.Span.Slice(blockStart), out int length);
         try
         {
             int read;
@@ -356,8 +357,7 @@ internal sealed class ExceptionTagAwareStream : Stream
         }
         catch (Exception ex) when (IsDisposalOrCancellation(ex))
         {
-            // See ReadExceptionBlock.
-            blockException = ParseBlock(block, length);
+            StopInBlock(received.Span, block, length);
             throw;
         }
         catch (Exception)
@@ -366,6 +366,22 @@ internal sealed class ExceptionTagAwareStream : Stream
         }
 
         return ParseBlock(block, length);
+    }
+
+    // A disposal or cancellation stopped the read of the block. The stop passes through, and the block has started: later
+    // reads must not return its other bytes as data. They return the data bytes before the block, which are in received
+    // and which the stopped read cannot return, and then throw the server's error.
+    private void StopInBlock(ReadOnlySpan<byte> received, byte[] block, int length)
+    {
+        blockException = ParseBlock(block, length);
+
+        // In a read into a small buffer, received is in staged, at its start.
+        var data = received.Slice(0, blockStart);
+        if (staged == null || staged.Length < data.Length)
+            staged = new byte[Math.Max(Math.Max(StagingBufferSize, heldBack.Length + 1), data.Length)];
+        data.CopyTo(staged);
+        stagedStart = 0;
+        stagedEnd = data.Length;
     }
 
     private static byte[] StartBlock(ReadOnlySpan<byte> received, out int length)

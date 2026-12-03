@@ -761,20 +761,31 @@ public class ExceptionTagAwareStreamTests
         Assert.That(errorLater, Is.Null);
     }
 
-    [TestCaseSource(nameof(InnerReadStoppedCases))]
-    public void Read_InnerReadStoppedWhileReadingTheExceptionBlock_ThrowsThatThenTheServerError(Type stopType, int readSize, bool async)
+    // The cases of InnerReadStoppedCases, with data before the block that is shorter and longer than the staging buffer.
+    private static IEnumerable<TestCaseData> InnerReadStoppedInBlockCases()
     {
-        // The rest of the block after the stop must not be returned as data.
+        foreach (var data in new[] { "rows", new string('r', 1000) })
+        {
+            foreach (var stopCase in InnerReadStoppedCases())
+                yield return new TestCaseData(stopCase.Arguments[0], stopCase.Arguments[1], stopCase.Arguments[2], data);
+        }
+    }
+
+    [TestCaseSource(nameof(InnerReadStoppedInBlockCases))]
+    public void Read_InnerReadStoppedWhileReadingTheExceptionBlock_ThrowsThatThenTheServerError(Type stopType, int readSize, bool async, string data)
+    {
+        // The data before the block must be returned, also when the stopped read received it. The rest of the block after
+        // the stop must not be returned as data.
         var stop = (Exception)Activator.CreateInstance(stopType, "stopped");
-        var blockStart = Encoding.UTF8.GetBytes($"rows\r\n__exception__\r\n{TestToken}\r\nCode: 395.");
+        var blockStart = Encoding.UTF8.GetBytes($"{data}\r\n__exception__\r\n{TestToken}\r\nCode: 395.");
         var blockRest = Encoding.UTF8.GetBytes($" boom\n16 {TestToken}\r\n__exception__\r\n");
         using var stream = new ExceptionTagAwareStream(new ScriptedStream(async, blockStart, stop, blockRest), TestToken);
 
-        var (_, error) = ReadToEnd(stream, readSize, async);
+        var (read, error) = ReadToEnd(stream, readSize, async);
         var (readLater, errorLater) = ReadToEnd(stream, readSize, async);
 
         Assert.That(error, Is.SameAs(stop));
-        Assert.That(readLater, Is.Empty);
+        Assert.That(Encoding.UTF8.GetString(read) + Encoding.UTF8.GetString(readLater), Is.EqualTo(data));
         Assert.That(errorLater, Is.TypeOf<ClickHouseServerException>());
         Assert.That(((ClickHouseServerException)errorLater).ErrorCode, Is.EqualTo(395));
     }

@@ -58,6 +58,11 @@ public class ClickHouseRawResult : IDisposable
     private bool checkingStreamUsed;
 
     /// <summary>
+    /// Set when <see cref="CopyToAsync"/> copied the checking stream: as for HttpContent, no member can read the body again.
+    /// </summary>
+    private bool checkingStreamCopied;
+
+    /// <summary>
     /// For a body that the members check: the whole body, after <see cref="ReadAsByteArrayAsync"/> or
     /// <see cref="ReadAsStringAsync"/> read and checked it. The members read it again from here.
     /// </summary>
@@ -194,9 +199,7 @@ public class ClickHouseRawResult : IDisposable
             return;
         }
 
-        if (checkedBody == null)
-            ThrowIfCheckingStreamUsed();
-        await (await ReadCheckedAsStreamAsync().ConfigureAwait(false)).CopyToAsync(stream).ConfigureAwait(false);
+        await (await ReadCheckedAsStreamAsync(copy: true).ConfigureAwait(false)).CopyToAsync(stream).ConfigureAwait(false);
     }
 
     // Tells if the members must check the body for the server's error. Only a body that is not compressed has the error
@@ -206,13 +209,17 @@ public class ClickHouseRawResult : IDisposable
     private async Task<Stream> GetCheckingStreamAsync()
         => checkingStream ??= new ExceptionTagAwareStream(await response.Content.ReadAsStreamAsync().ConfigureAwait(false), exceptionTag);
 
-    // For the members that give or copy the body as a stream.
-    private async Task<Stream> ReadCheckedAsStreamAsync()
+    // For the members that give (copy false) or copy the body as a stream. Until a member keeps the whole body, as for
+    // HttpContent: a member that gives the stream gives the same stream again, and a copy must be the only read of it.
+    private async Task<Stream> ReadCheckedAsStreamAsync(bool copy = false)
     {
         if (checkedBody != null)
             return new MemoryStream(checkedBody.GetBuffer(), 0, (int)checkedBody.Length, writable: false);
 
+        if (copy || checkingStreamCopied)
+            ThrowIfCheckingStreamUsed();
         checkingStreamUsed = true;
+        checkingStreamCopied |= copy;
         return await GetCheckingStreamAsync().ConfigureAwait(false);
     }
 

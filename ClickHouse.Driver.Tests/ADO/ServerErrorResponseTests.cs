@@ -190,13 +190,15 @@ public class ServerErrorResponseTests : AbstractConnectionTestFixture
     }
 
     [Test]
-    public async Task ReadAsStringAsync_AfterCopyToAsync_ThrowsAsForAnUncheckedBody()
+    public async Task ReadMembers_AfterCopyToAsync_ThrowAsForAnUncheckedBody()
     {
         using var result = await client.ExecuteRawResultAsync("SELECT number FROM numbers(1000) FORMAT CSV");
         await result.CopyToAsync(Stream.Null);
 
         Assert.ThrowsAsync<InvalidOperationException>(() => result.ReadAsStringAsync());
         Assert.ThrowsAsync<InvalidOperationException>(() => result.CopyToAsync(Stream.Null));
+        Assert.ThrowsAsync<InvalidOperationException>(() => result.ReadAsStreamAsync());
+        Assert.ThrowsAsync<InvalidOperationException>(() => result.ReadDecompressedStreamAsync());
     }
 }
 
