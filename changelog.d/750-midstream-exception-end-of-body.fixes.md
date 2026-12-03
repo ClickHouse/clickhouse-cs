@@ -1,0 +1,1 @@
+* Fixed `ClickHouseDataReader` to report a server error sent after the start of the result as the server's `ClickHouseServerException`, instead of returning error bytes as rows or throwing another exception. This also covers clean response endings after the error and messages longer than 4 KiB (#750, #751).
