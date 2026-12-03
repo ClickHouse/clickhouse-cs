@@ -24,8 +24,10 @@ jobs:
 
       - name: Setup ClickHouse in WSL
         shell: wsl-bash -u root {0}
+        # NONINTERACTIVE: the installer asks on /dev/tty whether to add ~/.local/bin to PATH, and wsl.exe
+        # gives it a terminal, so without it the step waits for an answer until the job limit.
         run: |
-          curl https://clickhouse.com/ | sh
+          curl https://clickhouse.com/ | NONINTERACTIVE=1 sh
           ./clickhouse install --noninteractive
           clickhouse start
 
