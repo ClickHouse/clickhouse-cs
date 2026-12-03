@@ -44,6 +44,7 @@ jobs:
         with:
           dotnet-version: |
             10.x
+            11.x
 
       # No coverage here: nothing in this job consumes it (codecov is fed by the Linux "Code
       # Coverage" job), and coverlet's msbuild driver intermittently fails the job after tests pass.
