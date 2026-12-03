@@ -1328,7 +1328,10 @@ public sealed class ClickHouseClient : IClickHouseClient
         }
 
         var ex = await CreateServerExceptionAsync(response, query, exceptionCode).ConfigureAwait(false);
-        if (credentials != null)
+
+        // Status 200 with an exception code is an error after the start of the response. The server authenticates a
+        // request before it starts the response, so such an error is not a rejection of the request's credentials.
+        if (credentials != null && !response.IsSuccessStatusCode)
         {
             InvalidateIfRejected(response, ex, credentials);
         }

@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
+using ClickHouse.Driver.Tests.Attributes;
 using ClickHouse.Driver.Tests.Utilities;
 using ClickHouse.Driver.Utility;
 
@@ -193,6 +195,69 @@ public class CredentialsProviderIntegrationTests : AbstractConnectionTestFixture
                 Assert.That(ex.ErrorCode, Is.EqualTo(516));
                 Assert.That(calls, Is.EqualTo(1));
                 Assert.That(rows, Is.EqualTo(1UL));
+            });
+        }
+        finally
+        {
+            await client.ExecuteNonQueryAsync($"DROP VIEW IF EXISTS {view}");
+        }
+    }
+
+    [Test]
+    [FromVersion(25, 11)]
+    public async Task ExecuteNonQueryAsync_InsertFailsWith516AfterProgressHeaders_ThrowsAndKeepsTheCredentials()
+    {
+        if (TestUtilities.TestEnvironment != TestEnv.LocalSingleNode)
+        {
+            Assert.Ignore("Requires local_single_node environment: remote() connects to the native port of the server itself");
+        }
+
+        // With progress headers, the server sends status 200 before the view fails, and the 516 of remote() comes in the
+        // X-ClickHouse-Exception-Code header. The server accepted the credentials of the request before it sent status 200.
+        var source = CreateTableName("source");
+        var target = CreateTableName("target");
+        var view = CreateTableName("view");
+        await client.ExecuteNonQueryAsync($"CREATE TABLE {source} (x UInt32) ENGINE = MergeTree ORDER BY x");
+        await client.ExecuteNonQueryAsync($"CREATE TABLE {target} (x UInt32) ENGINE = MergeTree ORDER BY x");
+        await client.ExecuteNonQueryAsync(
+            $"CREATE MATERIALIZED VIEW {view} TO {target} AS SELECT x FROM {source} " +
+            "WHERE x IN (SELECT toUInt32(dummy) FROM remote('localhost', system.one, 'no_such_user', 'wrong'))");
+        try
+        {
+            var builder = TestUtilities.GetConnectionStringBuilder();
+            var reasons = new ConcurrentQueue<ClickHouseCredentialsRefreshReason>();
+            var settings = new ClickHouseClientSettings(builder)
+            {
+                CredentialsProvider = new FuncCredentialsProvider((request, _) =>
+                {
+                    reasons.Enqueue(request.Reason);
+                    return new ValueTask<ClickHouseCredentials>(ClickHouseCredentials.CreateBasic(builder.Username, builder.Password));
+                }),
+            };
+            using var providerClient = new ClickHouseClient(settings);
+            var progressHeaders = new QueryOptions
+            {
+                CustomSettings = new Dictionary<string, object>
+                {
+                    ["send_progress_in_http_headers"] = 1,
+                    ["http_headers_progress_interval_ms"] = 0,
+                    ["async_insert"] = 0,
+                },
+            };
+
+            var ex = Assert.ThrowsAsync<ClickHouseServerException>(
+                () => providerClient.ExecuteNonQueryAsync($"INSERT INTO {source} SETTINGS prefer_localhost_replica = 0 VALUES (1)", options: progressHeaders));
+            await providerClient.ExecuteScalarAsync("SELECT 1");
+
+            // Not a rejection: the next provider call has the reason of credentials without an expiry, not Rejected.
+            Assert.Multiple(() =>
+            {
+                Assert.That(ex.ErrorCode, Is.EqualTo(516));
+                Assert.That(reasons.ToArray(), Is.EqualTo(new[]
+                {
+                    ClickHouseCredentialsRefreshReason.Initial,
+                    ClickHouseCredentialsRefreshReason.Expiring,
+                }));
             });
         }
         finally
