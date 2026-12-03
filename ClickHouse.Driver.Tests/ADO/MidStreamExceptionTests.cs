@@ -236,8 +236,8 @@ public class MidStreamExceptionMockTests
     /// Creates an in-band exception block: "&lt;opening&gt;&lt;tag&gt;\r\n&lt;message&gt;\n&lt;length&gt; &lt;tag&gt;\r\n__exception__\r\n".
     /// The server writes the opening "\r\n__exception__\r\n" (WriteBufferFromHTTPServerResponse::cancelWithException).
     /// </summary>
-    private static byte[] CreateExceptionBlock(string opening = "\r\n__exception__\r\n") =>
-        Encoding.UTF8.GetBytes($"{opening}{TestToken}\r\n{Message}\n{Message.Length + 1} {TestToken}\r\n__exception__\r\n");
+    private static byte[] CreateExceptionBlock(string opening = "\r\n__exception__\r\n", string message = Message) =>
+        Encoding.UTF8.GetBytes($"{opening}{TestToken}\r\n{message}\n{message.Length + 1} {TestToken}\r\n__exception__\r\n");
 
     private static byte[] Concat(params byte[][] parts)
     {
@@ -269,12 +269,17 @@ public class MidStreamExceptionMockTests
         Assert.That(ex.Message, Is.EqualTo(Message));
     }
 
-    [Test]
-    public async Task Read_ExceptionBlockWithoutTheLeadingCrlfAndBodyEndsCleanly_ThrowsServerException()
+    // With 5,000 more characters, the block is longer than the 4 KiB ring buffer. When the body ends, the opening marker
+    // is not in the ring buffer, so the reader cannot find the message: it throws the fallback error, with code -1.
+    [TestCase(0, 395, Message, TestName = "Read_ExceptionBlockWithoutTheLeadingCrlfAndBodyEndsCleanly_ThrowsServerException")]
+    [TestCase(5000, -1, "Unknown error (could not parse exception message)", TestName = "Read_LongExceptionBlockWithoutTheLeadingCrlfAndBodyEndsCleanly_ThrowsServerExceptionWithoutTheMessage")]
+    public async Task Read_ExceptionBlockWithoutTheLeadingCrlfAndBodyEndsCleanly_ThrowsServerException(
+        int messagePadding, int expectedErrorCode, string expectedMessage)
     {
         // A block that is not in the server's exact framing is decoded as rows (UInt8: every byte is a row, so the body
         // ends at a row boundary). The clean end of the body must not be reported as the end of a complete result.
-        var content = Concat(CreateRowBinaryHeader("UInt8"), new byte[] { 1, 2, 3 }, CreateExceptionBlock("__exception__\r\n"));
+        var block = CreateExceptionBlock("__exception__\r\n", Message + new string('x', messagePadding));
+        var content = Concat(CreateRowBinaryHeader("UInt8"), new byte[] { 1, 2, 3 }, block);
         using var response = CreateMockResponse(content, TestToken);
         using var reader = await ClickHouseDataReader.FromHttpResponseAsync(response, TypeSettings.Default);
 
@@ -285,8 +290,8 @@ public class MidStreamExceptionMockTests
             }
         });
 
-        Assert.That(ex.ErrorCode, Is.EqualTo(395));
-        Assert.That(ex.Message, Is.EqualTo(Message));
+        Assert.That(ex.ErrorCode, Is.EqualTo(expectedErrorCode));
+        Assert.That(ex.Message, Is.EqualTo(expectedMessage));
     }
 
     [Test]
