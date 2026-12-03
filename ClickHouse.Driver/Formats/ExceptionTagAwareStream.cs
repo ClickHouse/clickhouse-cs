@@ -208,7 +208,10 @@ internal sealed class ExceptionTagAwareStream : Stream
     private int PartialMarkerLength(ReadOnlySpan<byte> received)
     {
         int from = Math.Max(0, received.Length - heldBack.Length);
-        while (from < received.Length)
+
+        // The loop always returns. If the last byte received is the first byte of the marker, the bytes end with a start
+        // of the marker.
+        while (true)
         {
             int index = received.Slice(from).IndexOf(openingMarkerBytes[0]);
             if (index < 0)
@@ -220,12 +223,9 @@ internal sealed class ExceptionTagAwareStream : Stream
                 return end.Length;
             from++;
         }
-
-        return 0;
     }
 
-    // Reads the rest of the body after the bytes of the block received so far, and parses the block. Never returns null:
-    // the bytes start with the opening marker.
+    // Reads the rest of the body after the bytes of the block received so far, and parses the block.
     private ClickHouseServerException ReadExceptionBlock(ReadOnlySpan<byte> received)
     {
         var block = new byte[MaxExceptionBlockSize];
@@ -256,9 +256,9 @@ internal sealed class ExceptionTagAwareStream : Stream
         return ParseBlock(block, length);
     }
 
+    // The block starts with the opening marker, so the message starts after it.
     private ClickHouseServerException ParseBlock(byte[] block, int length)
-        => TryParseMidStreamException(block.AsSpan(0, length).ToArray())
-            ?? ClickHouseServerException.FromMidStreamException("Unknown error (could not parse exception message)");
+        => ParseExceptionFormat(block.AsSpan(0, length).ToArray(), openingMarkerBytes.Length);
 
     private void RecordBytes(ReadOnlySpan<byte> source)
     {
