@@ -25,7 +25,6 @@ namespace ClickHouse.Driver.ADO.Readers;
 public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnumerable<IDataReader>, IDataRecord
 {
     private const int DefaultBufferSize = ClickHouseDefaults.ReadBufferSize;
-    private const string ExceptionTagHeader = "X-ClickHouse-Exception-Tag";
 
     private readonly HttpResponseMessage httpResponse; // Used to dispose at the end of reader
     private readonly ExtendedBinaryReader reader;
@@ -77,9 +76,7 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         if (readBufferSize < 1) throw new ArgumentOutOfRangeException(nameof(readBufferSize), readBufferSize, "Read buffer size must be greater than zero");
 
         // Extract exception tag from header if present
-        string exceptionTag = null;
-        if (httpResponse.Headers.TryGetValues(ExceptionTagHeader, out var tagValues))
-            exceptionTag = System.Linq.Enumerable.FirstOrDefault(tagValues);
+        var exceptionTag = ExceptionTagAwareStream.GetExceptionTag(httpResponse);
 
         ExtendedBinaryReader reader = null;
         ExceptionTagAwareStream exceptionStream = null;
