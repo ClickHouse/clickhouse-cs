@@ -81,6 +81,8 @@ There are two ways of configuring your connection to ClickHouse:
 
 Below is a full list of all the settings, their default values, and their effects.
 
+In a connection string, a `bool` key accepts `true`, `false` (in any case), `1`, or `0`, and an enum key accepts a member name of its enum type (in any case). A value that the client cannot read, such as `Compression=yes` or `Port=abc`, throws an `ArgumentException` that names the key. The client ignores keys that it does not know.
+
 ### Connection settings {#connection-settings}
 
 | Property | Type | Default | Connection String Key | Description |
@@ -103,7 +105,7 @@ Below is a full list of all the settings, their default values, and their effect
 | AcceptEncoding | `string` | `null` | `AcceptEncoding` | `Accept-Encoding` sent with every request, replacing the codecs the driver advertises by default (`zstd, lz4, gzip, deflate`). Whatever the server answers with is decoded transparently. See [Response decompression](#response-decompression) |
 | UseCustomDecimals | `bool` | `true` | `UseCustomDecimals` | Use `ClickHouseDecimal` for arbitrary precision; if false, uses .NET `decimal` (128-bit limit) |
 | ReadStringsAsByteArrays | `bool` | `false` | `ReadStringsAsByteArrays` | Read `String` and `FixedString` columns as `byte[]` instead of `string`; useful for binary data |
-| UseFormDataParameters | `bool` | `false` | `UseFormDataParameters` | Send parameters as form data instead of URL query string |
+| UseFormDataParameters | `bool` | `false` | `UseFormDataParameters` | Send parameters as form data instead of URL query string. In both modes the server limits each parameter value to `http_max_field_value_size` (128 KiB by default; in the URL it applies to the encoded value), and a query setting cannot raise it |
 | ReadBufferSize | `int` | `65536` (64 KiB) | `ReadBufferSize` | Size in bytes of the buffer that reads HTTP query responses. The driver rents the buffer from a shared pool and returns it when it disposes the reader, so it is not an allocation for each query. Increase it to reduce buffer refills on large result sets. The driver holds one buffer for each concurrent reader, so memory use increases with the buffer size and the number of concurrent readers. See [Buffers](#perf-buffers). |
 | ParameterTypeResolver | `IParameterTypeResolver` | `null` | — | Custom resolver for `@`-style parameter type mapping; see [Custom parameter type mapping](#parameter-type-mapping) |
 | ParameterFormatter | `IParameterFormatter` | `null` | — | Custom formatter for parameter value serialization; see [Custom parameter value formatting](#parameter-value-formatting) |
@@ -737,6 +739,10 @@ client-side convenience: before the request is sent, each one is rewritten to
 `{name:ResolvedType}`, so the server never sees an `@`. See
 [type resolution](#parameter-type-mapping) for how the type is chosen. Use the explicit
 `{name:Type}` form where you can.
+
+The name is the whole run of letters, digits, `_`, and `$` after the `@`. Any other character,
+such as `.` or `-`, ends the name, so `@id_2` binds `id_2` and `@t.1` binds `t`. ClickHouse does
+not accept those characters in a parameter name either.
 
 A `@name` with no matching parameter is left untouched for the server to reject. Matching is
 case-sensitive, so `@ID` does not bind a parameter named `id`.
@@ -1383,6 +1389,27 @@ await conn.OpenAsync();
 Instead, always use `ClickHouseDataSource` or share a single `ClickHouseClient` instance.
 </Warning>
 
+### Getting the client of a connection {#ado-net-get-client}
+
+`ClickHouseConnection.GetClient()` returns the `IClickHouseClient` that the connection uses. For a connection from a `ClickHouseDataSource`, this is the client of the data source. Use it when code gets a `ClickHouseConnection`, for example from an ORM, and needs a client API such as `InsertBinaryAsync` with the settings and the HTTP connection pool of that connection. Use it instead of the deprecated `ClickHouseBulkCopy`.
+
+```csharp
+await using var connection = dataSource.CreateConnection();
+connection.ChangeDatabase("analytics");
+
+// The data source owns this client: do not dispose it.
+var client = connection.GetClient();
+
+// The client does not know about ChangeDatabase, so pass the database of the connection.
+await client.InsertBinaryAsync("events", columns, rows, new InsertOptions { Database = connection.Database });
+```
+
+- Do not dispose the client: the connection or the data source owns it.
+- A change to `Settings` or `ConnectionString` gives the connection a new client. Call `GetClient()` again after such a change, and do not keep the client from before it.
+- The client uses the database of its settings, not a database selected with `ChangeDatabase`. To use that database, pass `connection.Database` in `InsertOptions.Database` or `QueryOptions.Database`, as above.
+
+A connection that you create from a connection string or from `ClickHouseClientSettings` owns its client. It disposes the client when you dispose the connection, with `using`, `await using` or `DbConnection.Dispose()`. `Clone()` returns a connection that uses the same client, so a clone of such a connection can run queries only until you dispose the original.
+
 ---
 
 ### Using ClickHouseCommand {#ado-net-command}
@@ -1467,11 +1494,9 @@ if (reader.TryGetEnumOrdinal(ordinal, out int value))
     Console.WriteLine(value);   // e.g. 1 for 'Active' in Enum8('Active' = 1)
 ```
 
-It returns `true` and sets `value` for an `Enum8`/`Enum16` column, and for a `Nullable(Enum...)`
-column whose cell is not NULL. It returns `false`, with `value` set to `0`, for a NULL cell or for
-any column that is not an enum. The ordinal is the
-signed value from the wire, so it can be negative, and an `Enum16` ordinal can be larger than a
-byte.
+It returns `true` for an `Enum8` or `Enum16` value, including `Nullable` and `SimpleAggregateFunction`
+columns. The signed wire ordinal can be negative or larger than a byte. For a NULL or non-enum
+value, it returns `false` and sets `value` to zero.
 
 ## Best practices {#best-practices}
 
@@ -1655,8 +1680,14 @@ await using var reader = await cmd3.ExecuteReaderAsync();
 | Decimal128(S) | `decimal` / `ClickHouseDecimal` |
 | Decimal256(S) | `decimal` / `ClickHouseDecimal` |
 
+`GetSchemaTable()` reports precision, scale, and size for decimals, including
+`SimpleAggregateFunction(any, Decimal(18, 4))`.
+
 <Note>
-Decimal type conversion is controlled via the UseCustomDecimals setting. When a value is read as `decimal` (with `UseCustomDecimals=false`, or through `GetDecimal`), it keeps the scale of the column, so `7` in a `Decimal(18, 4)` column is returned as `7.0000m`. `decimal` holds at most 28 fractional digits and a 96-bit mantissa, so when a value does not fit at the column's scale, trailing zeros are dropped where necessary, and a value that still does not fit throws an `OverflowException`.
+With `UseCustomDecimals=false` or `GetDecimal`, values read as `decimal` keep the column scale when
+possible. For example, `7` in a `Decimal(18, 4)` column becomes `7.0000m`. The driver drops trailing
+zeros if needed to fit `decimal`'s 28 fractional digits and 96-bit mantissa. A value that still
+does not fit throws `OverflowException`.
 </Note>
 
 ##### ClickHouseDecimal operations {#type-map-reading-clickhousedecimal}
@@ -1718,7 +1749,9 @@ When reading `DateTime` values, the `DateTime.Kind` property is set based on the
 | `DateTime('Europe/Amsterdam')` | `Unspecified` | Offset applied |
 | `DateTime` | `Unspecified` | Wall-clock time preserved as-is |
 
-For non-UTC columns, the returned `DateTime` represents the wall-clock time in that timezone. Use `ClickHouseDataReader.GetDateTimeOffset()` to get a `DateTimeOffset` with the correct offset for that timezone:
+For non-UTC columns, `GetDateTime` returns the wall-clock time in the column timezone.
+`GetDateTimeOffset` includes that timezone's offset, including for `LowCardinality` and
+`SimpleAggregateFunction` columns.
 
 ```csharp
 var reader = (ClickHouseDataReader)await connection.ExecuteReaderAsync(
@@ -1728,6 +1761,8 @@ reader.Read();
 var dt = reader.GetDateTime(0);    // 2024-06-15 14:30:00, Kind=Unspecified
 var dto = reader.GetDateTimeOffset(0); // 2024-06-15 14:30:00 +02:00 (CEST)
 ```
+
+`GetSchemaTable()` reports the scale of `DateTime64` columns through the same wrappers.
 
 For columns **without** an explicit timezone (i.e., `DateTime` instead of `DateTime('Europe/Amsterdam')`), the driver returns a `DateTime` with `Kind=Unspecified`. This preserves the wall-clock time exactly as stored without making assumptions about timezone.
 
