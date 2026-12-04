@@ -185,9 +185,50 @@ internal sealed class EnumColumnCodec<T> : IColumnCodec
             ? new ProjectedColumn<string, T>(TypeName, labels, ToOrdinal)
             : column;
 
+    /// <summary>Validates the ordinals in the requested slice.</summary>
+    private void RequireDeclaredOrdinals(IColumn<T> values, int start, int length)
+    {
+        if (values is ISpanColumn<T> contiguous)
+        {
+            ReadOnlySpan<T> slice = contiguous.Span.Slice(start, length);
+
+            for (int i = 0; i < slice.Length; i++)
+            {
+                ValidateOrdinal(slice[i]);
+            }
+
+            return;
+        }
+
+        for (int i = 0; i < length; i++)
+        {
+            ValidateOrdinal(values[start + i]);
+        }
+    }
+
+    /// <summary>Verifies that an ordinal is declared in the type.</summary>
+    private void ValidateOrdinal(T ordinal)
+    {
+        if (!OrdinalToLabel.ContainsKey(ordinal))
+        {
+            throw members.NoSuchOrdinal(
+                Convert.ToInt64(ordinal, CultureInfo.InvariantCulture),
+                nameof(ordinal));
+        }
+    }
+
     /// <inheritdoc/>
     public void WriteColumn(ClickHouseBinaryWriter writer, IColumn column, int start, int length)
-        => underlying.WriteColumn(writer, AsOrdinals(column), start, length);
+    {
+        IColumn ordinals = AsOrdinals(column);
+
+        if (column is IColumn<T> values)
+        {
+            RequireDeclaredOrdinals(values, start, length);
+        }
+
+        underlying.WriteColumn(writer, ordinals, start, length);
+    }
 
     /// <summary>The ordinal a label is declared with.</summary>
     /// <exception cref="ArgumentException">The type declares no member with that label, or the label is null.</exception>

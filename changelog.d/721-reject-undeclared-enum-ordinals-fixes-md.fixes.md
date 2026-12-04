@@ -1,0 +1,1 @@
+* Fixed TCP inserts of an `Enum8`/`Enum16` ordinal the column does not declare. The server stored the Native value and then failed to read it back (`UNKNOWN_ELEMENT_OF_ENUM`). The client now rejects the ordinal with `ArgumentException` before writing it, including inside `Nullable` and `Array` (issue #721).

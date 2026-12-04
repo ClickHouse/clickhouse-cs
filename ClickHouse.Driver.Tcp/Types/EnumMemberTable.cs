@@ -72,11 +72,24 @@ internal sealed class EnumMemberTable
             : $"'{label}' is not a label of '{TypeName}'. Its labels are: {Describe()}.",
         paramName);
 
+    public ArgumentException NoSuchOrdinal(long ordinal, string paramName) => new(
+        $"'{ordinal.ToString(CultureInfo.InvariantCulture)}' is not an ordinal of '{TypeName}'. Its ordinals are: {DescribeOrdinals()}.",
+        paramName);
+
     // Bounded: an Enum16 may declare thousands of members, and a message listing them all helps nobody.
     private string Describe()
     {
         const int limit = 10;
         string listed = string.Join(", ", Members.Take(limit).Select(member => $"'{member.Key}'"));
+        return Members.Count <= limit
+            ? listed
+            : $"{listed} and {(Members.Count - limit).ToString(CultureInfo.InvariantCulture)} more";
+    }
+
+    private string DescribeOrdinals()
+    {
+        const int limit = 10;
+        string listed = string.Join(", ", Members.Take(limit).Select(member => member.Value.ToString(CultureInfo.InvariantCulture)));
         return Members.Count <= limit
             ? listed
             : $"{listed} and {(Members.Count - limit).ToString(CultureInfo.InvariantCulture)} more";

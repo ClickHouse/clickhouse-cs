@@ -1054,7 +1054,7 @@ least 24 hours; use `TimeSpan` for the full ClickHouse range.
 | `Enum8(...)` | `sbyte` | `string` label |
 | `Enum16(...)` | `short` | `string` label |
 
-`IEnumColumn` also exposes the declared label-to-ordinal mapping.
+An unknown label or an undeclared ordinal is rejected with `ArgumentException` before the value is written, including inside `Nullable` and `Array`. A C# `enum` property left at its default is `0`, so the insert fails unless the ClickHouse enum declares `0`. For a dense nullable column, the inner ordinal at a null row is checked too.
 
 #### Other scalar types {#type-map-reading-other-scalar}
 
