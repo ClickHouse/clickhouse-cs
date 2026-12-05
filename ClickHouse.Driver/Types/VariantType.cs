@@ -34,9 +34,21 @@ internal class VariantType : ParameterizedType
 
     public override ParameterizedType Parse(SyntaxTreeNode node, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings)
     {
+        // The server numbers the members in the order of their type names, whatever their order in the
+        // type text, and a value's discriminator is that number. A member without arguments sorts by its
+        // parsed name, so an alias sorts as the type it stands for. A type name from the server is already
+        // in this order.
         return new VariantType
         {
-            UnderlyingTypes = node.ChildNodes.Select(parseClickHouseTypeFunc).ToArray(),
+            UnderlyingTypes = node.ChildNodes
+                .Select(child =>
+                {
+                    var type = parseClickHouseTypeFunc(child);
+                    return (Type: type, SortKey: child.ChildNodes.Count == 0 ? type.ToString() : child.ToString());
+                })
+                .OrderBy(member => member.SortKey, StringComparer.Ordinal)
+                .Select(member => member.Type)
+                .ToArray(),
         };
     }
 
