@@ -110,7 +110,7 @@ public class DataAdapterTests : AbstractConnectionTestFixture
         var tableName = await CreateNullableMetadataTableAsync();
 
         using var reader = await connection.ExecuteReaderAsync(
-            $"SELECT c, s, n, u FROM {tableName}");
+            $"SELECT c, s, n, u FROM {tableName} ORDER BY k");
 
         var table = new DataTable();
 
