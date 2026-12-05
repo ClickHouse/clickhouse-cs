@@ -122,13 +122,81 @@ internal static class SqlParameterTypeExtractor
         }
     }
 
+    /// <summary>
+    /// Canonicalizes one node of a type: a type name, an Enum entry, or a named element such as
+    /// <c>x Int64</c> in a Tuple, Nested or JSON type. Only the type part is folded; the name of an
+    /// element and the label of an Enum entry are case-sensitive and keep their exact text.
+    /// </summary>
+    /// <param name="token">The raw node name.</param>
+    /// <returns>The canonical text of the node.</returns>
+    private static string CanonicalizeToken(string token)
+    {
+        token = token.Trim();
+
+        if (token.StartsWith('\''))
+        {
+            return CanonicalizeEnumEntry(token);
+        }
+
+        if (TypeAliases.TryCanonical(token, out string alias))
+        {
+            return alias.ToUpperInvariant();
+        }
+
+        // Named element: keep the name (possibly backtick-quoted) as written, fold the type after it.
+        int separator = IndexOfNameTypeSeparator(token);
+        if (separator > 0)
+        {
+            string elementType = TypeAliases.Canonical(token.Substring(separator + 1).Trim());
+            return token.Substring(0, separator) + " " + elementType.ToUpperInvariant();
+        }
+
+        return token.Contains('`') ? token : token.ToUpperInvariant();
+    }
+
+    /// <summary>Finds the space between a leading element name and its type, skipping a backtick-quoted name.</summary>
+    /// <param name="token">The element declaration.</param>
+    /// <returns>The index of the separating space, or -1 when there is none.</returns>
+    private static int IndexOfNameTypeSeparator(string token)
+    {
+        int start = 0;
+        if (token.StartsWith('`'))
+        {
+            int close = QuotedText.EndOfSpan(token, 0);
+            if (close < 0)
+            {
+                return -1;
+            }
+
+            start = close + 1;
+        }
+
+        return token.IndexOf(' ', start);
+    }
+
+    /// <summary>
+    /// Canonicalizes an Enum entry such as <c>'a' = 1</c>: spaces around the = do not matter, the
+    /// quoted label keeps its exact text.
+    /// </summary>
+    /// <param name="entry">The entry as written.</param>
+    /// <returns>The entry with the spaces around = removed.</returns>
+    private static string CanonicalizeEnumEntry(string entry)
+    {
+        int close = QuotedText.EndOfSpan(entry, 0);
+        if (close < 0)
+        {
+            return entry;
+        }
+
+        string rest = entry.Substring(close + 1).Trim();
+        return rest.StartsWith('=')
+            ? entry.Substring(0, close + 1) + "=" + rest.Substring(1).Trim()
+            : entry;
+    }
+
     private static string Canonicalize(TypeNode node)
     {
-        string name = node.Name;
-        if (name.IndexOfAny(['\'', '`']) < 0)
-        {
-            name = TypeAliases.Canonical(name).ToUpperInvariant();
-        }
+        string name = CanonicalizeToken(node.Name);
 
         if (!node.HasArgumentList)
         {

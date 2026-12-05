@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using ClickHouse.Driver.ADO.Parameters;
+using ClickHouse.Driver.Types;
 using NUnit.Framework;
 
 namespace ClickHouse.Driver.Tests.ADO;
@@ -235,6 +236,12 @@ public class SqlParameterTypeExtractorTests
     [TestCase("Bool", "Boolean")]
     [TestCase("Int64", "BIGINT")]
     [TestCase("Array(Nullable(Int64))", "array(nullable(bigint))")]
+    [TestCase("Enum8('a' = 1)", "Enum8('a'=1)")]
+    [TestCase("Enum8('a'=1, 'b'=2)", "Enum8( 'a' = 1 , 'b' = 2 )")]
+    [TestCase("Tuple(x Int64)", "Tuple(x BIGINT)")]
+    [TestCase("Tuple(x Int64, y Array(Int32))", "tuple(x bigint, y array(int))")]
+    [TestCase("Tuple(`a b` Int64)", "Tuple(`a b` BIGINT)")]
+    [TestCase("Tuple(`x` Int64)", "Tuple(`x` BIGINT)")]
     public void ExtractTypeHints_SameParameterWithDifferentSpellingOfSameType_DoesNotThrow(string first, string second)
     {
         var sql = $"SELECT {{val:{first}}}, {{val:{second}}}";
@@ -248,12 +255,28 @@ public class SqlParameterTypeExtractorTests
     [TestCase("Int32", "UInt32")]
     [TestCase("Enum8('a' = 1)", "Enum8('A' = 1)")]
     [TestCase("Array(Int32)", "Array(String)")]
+    [TestCase("Tuple(x Int64)", "Tuple(X Int64)")]
+    [TestCase("Tuple(`a` Int64)", "Tuple(`A` Int64)")]
+    [TestCase("Tuple(x Int64)", "Tuple(x String)")]
+    [TestCase("Enum8('a' = 1)", "Enum8('a' = 2)")]
     public void ExtractTypeHints_SameParameterWithDifferentTypesOfSimilarSpelling_ThrowsArgumentException(string first, string second)
     {
         var sql = $"SELECT {{val:{first}}}, {{val:{second}}}";
 
         var ex = Assert.Throws<ArgumentException>(() => SqlParameterTypeExtractor.ExtractTypeHints(sql));
         Assert.That(ex.Message, Does.Contain("Parameter 'val' has conflicting type hints"));
+    }
+
+    // The kept hint formats the value, so it must be a spelling the type resolution accepts.
+    [TestCase("DateTime", "datetime")]
+    [TestCase("datetime", "DateTime")]
+    [TestCase("Array(Nullable(Int64))", "array(nullable(bigint))")]
+    [TestCase("array(nullable(bigint))", "Array(Nullable(Int64))")]
+    public void ExtractTypeHints_SameParameterWithDifferentSpellingOfSameType_KeepsResolvableHint(string first, string second)
+    {
+        var hints = SqlParameterTypeExtractor.ExtractTypeHints($"SELECT {{val:{first}}}, {{val:{second}}}");
+
+        Assert.That(() => TypeConverter.ParseClickHouseType(hints["val"], TypeSettings.Default), Throws.Nothing);
     }
 
     [Test]

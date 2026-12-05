@@ -729,6 +729,13 @@ SELECT * FROM table WHERE val = {tuple_in_tuple:Tuple(UInt8, Tuple(String, UInt8
 INSERT INTO table VALUES ({val1:Int32}, {val2:Array(UInt8)})
 ```
 
+A parameter can appear more than once. Repeated hints for one name must describe the same type. Spelling
+does not matter: the case of the type name, spaces, and aliases (`Int64` and `BIGINT`, `Bool` and `Boolean`)
+give equal hints, so `{p:DateTime}` and `{p:datetime}` do not conflict. The same holds for the types inside
+`Array`, `Tuple`, `Map` and similar, and for the spaces around `=` in `Enum` values. Names and labels are
+compared exactly: the field names of a `Tuple` and the labels of an `Enum` are case-sensitive. Hints for
+different types, such as `Int32` and `UInt32`, throw an `ArgumentException`.
+
 <Note>
 SQL 'bind' parameters are passed as HTTP URI query parameters, so using too many of them may result in a "URL too long" exception. Use `InsertBinaryAsync` for bulk data insertion to avoid this limitation.
 </Note>

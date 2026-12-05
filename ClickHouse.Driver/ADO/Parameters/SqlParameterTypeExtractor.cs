@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text;
 using ClickHouse.Driver.Types;
 using ClickHouse.Driver.Types.Grammar;
+using ClickHouse.Driver.Utility;
 
 namespace ClickHouse.Driver.ADO.Parameters;
 
@@ -68,12 +69,23 @@ internal static class SqlParameterTypeExtractor
                 var (paramName, paramType, endIndex) = TryExtractParameter(sql, i);
                 if (paramName != null && paramType != null)
                 {
-                    if (result.TryGetValue(paramName, out var existingType) && !IsSameType(existingType, paramType))
+                    if (result.TryGetValue(paramName, out var existingType))
                     {
-                        throw new ArgumentException(
-                            $"Parameter '{paramName}' has conflicting type hints: '{existingType}' and '{paramType}'");
+                        if (!IsSameType(existingType, paramType))
+                        {
+                            throw new ArgumentException(
+                                $"Parameter '{paramName}' has conflicting type hints: '{existingType}' and '{paramType}'");
+                        }
+
+                        // Same type, different spelling: keep the spelling that type resolution accepts,
+                        // e.g. DateTime rather than datetime, because the hint is what formats the value
+                        if (existingType != paramType && !IsResolvable(existingType) && IsResolvable(paramType))
+                            result[paramName] = paramType;
                     }
-                    result[paramName] = paramType;
+                    else
+                    {
+                        result[paramName] = paramType;
+                    }
                     i = endIndex;
                 }
                 else
@@ -115,14 +127,63 @@ internal static class SqlParameterTypeExtractor
         }
     }
 
+    /// <summary>
+    /// Canonicalizes one node of a type: a type name, an Enum entry, or a named element such as
+    /// <c>x Int64</c> in a Tuple, Nested or JSON type. Only the type part is folded; the name of an
+    /// element and the label of an Enum entry are case-sensitive and keep their exact text.
+    /// </summary>
+    private static string CanonicalizeToken(string value)
+    {
+        value = value.Trim();
+
+        if (value.StartsWith('\''))
+            return CanonicalizeEnumEntry(value);
+
+        if (TypeConverter.TryGetAlias(value, out var alias))
+            return alias.ToUpperInvariant();
+
+        // Named element: keep the name (possibly backtick-quoted) as written, fold the type after it
+        var separator = value.IndexOfNameTypeSeparator();
+        if (separator > 0)
+        {
+            var elementType = value.Substring(separator + 1).Trim();
+            if (TypeConverter.TryGetAlias(elementType, out alias))
+                elementType = alias;
+            return value.Substring(0, separator) + " " + elementType.ToUpperInvariant();
+        }
+
+        return value.IndexOf('`') >= 0 ? value : value.ToUpperInvariant();
+    }
+
+    /// <summary>
+    /// Canonicalizes an Enum entry such as <c>'a' = 1</c>: spaces around the = do not matter, the
+    /// quoted label keeps its exact text.
+    /// </summary>
+    private static string CanonicalizeEnumEntry(string entry)
+    {
+        var end = SkipQuotedToken(entry, 0);
+        var rest = entry.Substring(end).Trim();
+        return rest.StartsWith('=')
+            ? entry.Substring(0, end) + "=" + rest.Substring(1).Trim()
+            : entry;
+    }
+
+    private static bool IsResolvable(string type)
+    {
+        try
+        {
+            TypeConverter.ParseClickHouseType(type, TypeSettings.Default);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     private static string Canonicalize(SyntaxTreeNode node)
     {
-        var name = node.Value;
-        if (name.IndexOfAny(['\'', '`']) < 0)
-        {
-            name = TypeConverter.TryGetAlias(name, out var alias) ? alias : name;
-            name = name.ToUpperInvariant();
-        }
+        var name = CanonicalizeToken(node.Value);
 
         if (node.ChildNodes.Count == 0)
             return name;

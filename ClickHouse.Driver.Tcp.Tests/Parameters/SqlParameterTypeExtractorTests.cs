@@ -145,6 +145,12 @@ public class SqlParameterTypeExtractorTests
     [TestCase("Bool", "Boolean")]
     [TestCase("Int64", "BIGINT")]
     [TestCase("Array(Nullable(Int64))", "array(nullable(bigint))")]
+    [TestCase("Enum8('a' = 1)", "Enum8('a'=1)")]
+    [TestCase("Enum8('a'=1, 'b'=2)", "Enum8( 'a' = 1 , 'b' = 2 )")]
+    [TestCase("Tuple(x Int64)", "Tuple(x BIGINT)")]
+    [TestCase("Tuple(x Int64, y Array(Int32))", "tuple(x bigint, y array(int))")]
+    [TestCase("Tuple(`a b` Int64)", "Tuple(`a b` BIGINT)")]
+    [TestCase("Tuple(`x` Int64)", "Tuple(`x` BIGINT)")]
     public void ExtractTypeHints_SameParameterWithDifferentSpellingOfSameType_DoesNotThrow(string first, string second)
     {
         Dictionary<string, string> hints = SqlParameterTypeExtractor.ExtractTypeHints(
@@ -161,6 +167,10 @@ public class SqlParameterTypeExtractorTests
     [TestCase("Int32", "UInt32")]
     [TestCase("Enum8('a' = 1)", "Enum8('A' = 1)")]
     [TestCase("Array(Int32)", "Array(String)")]
+    [TestCase("Tuple(x Int64)", "Tuple(X Int64)")]
+    [TestCase("Tuple(`a` Int64)", "Tuple(`A` Int64)")]
+    [TestCase("Tuple(x Int64)", "Tuple(x String)")]
+    [TestCase("Enum8('a' = 1)", "Enum8('a' = 2)")]
     public void ExtractTypeHints_SameParameterWithDifferentTypesOfSimilarSpelling_ThrowsArgumentException(string first, string second)
     {
         ArgumentException ex = Assert.Throws<ArgumentException>(
