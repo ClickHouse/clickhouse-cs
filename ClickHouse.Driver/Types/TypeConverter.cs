@@ -300,6 +300,16 @@ internal static class TypeConverter
 
     internal static ClickHouseType ParseClickHouseType(SyntaxTreeNode node, TypeSettings settings)
     {
+        // The parser joins a sign after a parameter list to its type, as in INT(11) UNSIGNED. Only the
+        // integer aliases take a sign, so VARCHAR(255) UNSIGNED must not fall through to the named
+        // element rule and resolve to UInt64.
+        if (node.ChildNodes.Count > 0 && !Aliases.ContainsKey(node.Value.ToUpperInvariant()))
+        {
+            var separator = node.Value.IndexOfNameTypeSeparator();
+            if (separator > 0 && node.Value.Substring(separator + 1).Trim().ToUpperInvariant() is "SIGNED" or "UNSIGNED")
+                throw new ArgumentException("Unknown type: " + node.ToString());
+        }
+
         var typeName = ExtractTypeName(node);
 
         // The server accepts one number after a String or an integer type and ignores it, for example
