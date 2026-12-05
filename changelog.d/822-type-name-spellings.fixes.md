@@ -1,0 +1,1 @@
+* Fixed `Unknown type` errors from the HTTP client for type names that the server accepts: case-insensitive types in another letter case (`DATETIME`, `decimal(9, 2)`, `DECIMAL64(2)`, `datetime64(3)`, `date`, `Time64(3)`), the aliases `SIGNED` and `UNSIGNED`, and a width after `String` or an integer type (`VARCHAR(255)`, `INT(11)`). (#822)
