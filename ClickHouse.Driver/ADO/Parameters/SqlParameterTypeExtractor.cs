@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
+using ClickHouse.Driver.Types;
+using ClickHouse.Driver.Types.Grammar;
 
 namespace ClickHouse.Driver.ADO.Parameters;
 
@@ -65,7 +68,7 @@ internal static class SqlParameterTypeExtractor
                 var (paramName, paramType, endIndex) = TryExtractParameter(sql, i);
                 if (paramName != null && paramType != null)
                 {
-                    if (result.TryGetValue(paramName, out var existingType) && existingType != paramType)
+                    if (result.TryGetValue(paramName, out var existingType) && !IsSameType(existingType, paramType))
                     {
                         throw new ArgumentException(
                             $"Parameter '{paramName}' has conflicting type hints: '{existingType}' and '{paramType}'");
@@ -85,6 +88,54 @@ internal static class SqlParameterTypeExtractor
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Determines whether two type hints name the same type. Spelling does not matter: spaces inside
+    /// the parentheses, the case of the type name and aliases (<c>Bool</c> and <c>Boolean</c>,
+    /// <c>Int64</c> and <c>BIGINT</c>) give the same type. Quoted labels, such as Enum values, keep
+    /// their exact text. A hint that cannot be parsed is only the same as an identical one.
+    /// </summary>
+    private static bool IsSameType(string first, string second)
+    {
+        if (string.Equals(first, second, StringComparison.Ordinal))
+            return true;
+
+        try
+        {
+            var firstNode = Parser.Parse(first);
+            var secondNode = Parser.Parse(second);
+            return firstNode != null
+                && secondNode != null
+                && string.Equals(Canonicalize(firstNode), Canonicalize(secondNode), StringComparison.Ordinal);
+        }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static string Canonicalize(SyntaxTreeNode node)
+    {
+        var name = node.Value;
+        if (name.IndexOfAny(['\'', '`']) < 0)
+        {
+            name = TypeConverter.TryGetAlias(name, out var alias) ? alias : name;
+            name = name.ToUpperInvariant();
+        }
+
+        if (node.ChildNodes.Count == 0)
+            return name;
+
+        var builder = new StringBuilder(name).Append('(');
+        for (var i = 0; i < node.ChildNodes.Count; i++)
+        {
+            if (i > 0)
+                builder.Append(',');
+            builder.Append(Canonicalize(node.ChildNodes[i]));
+        }
+
+        return builder.Append(')').ToString();
     }
 
     /// <summary>

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using ClickHouse.Driver.Tcp.Types;
 
 namespace ClickHouse.Driver.Tcp.Parameters;
 
@@ -68,7 +70,7 @@ internal static class SqlParameterTypeExtractor
                 (string paramName, string paramType, int endIndex) = TryExtractParameter(sql, i);
                 if (paramName != null && paramType != null)
                 {
-                    if (result.TryGetValue(paramName, out string existingType) && existingType != paramType)
+                    if (result.TryGetValue(paramName, out string existingType) && !IsSameType(existingType, paramType))
                     {
                         throw new ArgumentException(
                             $"Parameter '{paramName}' has conflicting type hints: '{existingType}' and '{paramType}'");
@@ -89,6 +91,51 @@ internal static class SqlParameterTypeExtractor
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Reports whether two type hints name the same type. Spelling does not matter: spaces inside the
+    /// parentheses, the case of the type name and aliases (<c>Bool</c> and <c>Boolean</c>, <c>Int64</c>
+    /// and <c>BIGINT</c>) give the same type. Quoted labels, such as Enum values, keep their exact text.
+    /// A hint that cannot be parsed is only the same as an identical one.
+    /// </summary>
+    /// <param name="first">The first type hint.</param>
+    /// <param name="second">The second type hint.</param>
+    /// <returns>True when both hints name the same type.</returns>
+    private static bool IsSameType(string first, string second)
+    {
+        if (string.Equals(first, second, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        try
+        {
+            return string.Equals(
+                Canonicalize(TypeParser.Parse(first)),
+                Canonicalize(TypeParser.Parse(second)),
+                StringComparison.Ordinal);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private static string Canonicalize(TypeNode node)
+    {
+        string name = node.Name;
+        if (name.IndexOfAny(['\'', '`']) < 0)
+        {
+            name = TypeAliases.Canonical(name).ToUpperInvariant();
+        }
+
+        if (!node.HasArgumentList)
+        {
+            return name;
+        }
+
+        return name + "(" + string.Join(",", node.Arguments.Select(Canonicalize)) + ")";
     }
 
     /// <summary>Extracts a parameter at the given position, or returns null values when it is invalid.</summary>

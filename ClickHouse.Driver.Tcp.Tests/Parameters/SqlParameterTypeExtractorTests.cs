@@ -138,6 +138,37 @@ public class SqlParameterTypeExtractorTests
         });
     }
 
+    [TestCase("Decimal(9, 2)", "Decimal(9,2)")]
+    [TestCase("Map(String, UInt64)", "Map(String,UInt64)")]
+    [TestCase("Nullable(String)", "Nullable( String )")]
+    [TestCase("DateTime", "datetime")]
+    [TestCase("Bool", "Boolean")]
+    [TestCase("Int64", "BIGINT")]
+    [TestCase("Array(Nullable(Int64))", "array(nullable(bigint))")]
+    public void ExtractTypeHints_SameParameterWithDifferentSpellingOfSameType_DoesNotThrow(string first, string second)
+    {
+        Dictionary<string, string> hints = SqlParameterTypeExtractor.ExtractTypeHints(
+            $"SELECT {{val:{first}}}, {{val:{second}}}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(hints, Has.Count.EqualTo(1));
+            Assert.That(hints, Contains.Key("val"));
+        });
+    }
+
+    [TestCase("Decimal(9, 2)", "Decimal(9, 3)")]
+    [TestCase("Int32", "UInt32")]
+    [TestCase("Enum8('a' = 1)", "Enum8('A' = 1)")]
+    [TestCase("Array(Int32)", "Array(String)")]
+    public void ExtractTypeHints_SameParameterWithDifferentTypesOfSimilarSpelling_ThrowsArgumentException(string first, string second)
+    {
+        ArgumentException ex = Assert.Throws<ArgumentException>(
+            () => SqlParameterTypeExtractor.ExtractTypeHints($"SELECT {{val:{first}}}, {{val:{second}}}"));
+
+        Assert.That(ex.Message, Does.Contain("Parameter 'val' has conflicting type hints"));
+    }
+
     // A commented-out hint must not override, or conflict with, the real one.
     [TestCase("SELECT {val:Int32} -- {val:String}")]
     [TestCase("SELECT {val:Int32} --{val:String}")]
