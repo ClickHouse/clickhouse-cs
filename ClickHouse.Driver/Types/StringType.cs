@@ -31,6 +31,12 @@ internal class StringType : ClickHouseType, ITypedReader<string>, ITypedReader<b
 
     public override string ToString() => "String";
 
+    /// <summary>
+    /// A Variant member is selected by <see cref="CanWrite"/>, so it accepts both read
+    /// representations, whatever <see cref="FrameworkType"/> the read setting selects.
+    /// </summary>
+    public override bool CanWrite(object value) => value is string or byte[];
+
     public override void Write(ExtendedBinaryWriter writer, object value)
     {
         if (value is string s)
