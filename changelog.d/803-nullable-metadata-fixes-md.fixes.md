@@ -1,0 +1,1 @@
+* Fixed ADO.NET column metadata for `Nullable` types nested inside `LowCardinality` and `SimpleAggregateFunction` wrappers. `GetFieldType()`, `GetSchemaTable()`, and `GetColumnSchema()` now report the correct CLR type and nullability, allowing `DataTable.Load()` and `ClickHouseDataAdapter.Fill()` to materialize these columns correctly. (#803)
