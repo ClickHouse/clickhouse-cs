@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
@@ -242,6 +243,45 @@ public class VariantTests : AbstractConnectionTestFixture
         Assert.That(reader.GetValue(1), Is.EqualTo(array));
         Assert.That(reader.GetString(2), Is.EqualTo("Array(Int64)"));
 
+        ClassicAssert.IsFalse(reader.Read());
+    }
+
+    private static IEnumerable<TestCaseData> UnsortedVariantMembers()
+    {
+        yield return new TestCaseData("Variant(Int64, Float64)", 7L, 2.5, "7 (Int64)", "2.5 (Float64)");
+        yield return new TestCaseData("Variant(UInt64, String)", 7UL, "x", "7 (UInt64)", "x (String)");
+        yield return new TestCaseData("Variant(UInt16, Date)", (ushort)42, new DateTime(2024, 1, 15), "42 (UInt16)", "2024-01-15 (Date)");
+        yield return new TestCaseData("Variant(Array(Int64), Array(Float64))", new[] { 7L }, new[] { 2.5 }, "[7] (Array(Int64))", "[2.5] (Array(Float64))");
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Variant)]
+    [TestCaseSource(nameof(UnsortedVariantMembers))]
+    public async Task InsertBinaryAsync_ColumnTypesWithUnsortedVariantMembers_ShouldStoreEachValueAsItsMember(
+        string variantType, object first, object second, string expectedFirst, string expectedSecond)
+    {
+        var targetTable = CreateTableName();
+
+        await client.ExecuteNonQueryAsync(
+            $"CREATE OR REPLACE TABLE {targetTable} (id UInt8, v {variantType}) ENGINE = Memory " +
+            "SETTINGS allow_suspicious_variant_types = 1");
+
+        var options = new InsertOptions
+        {
+            ColumnTypes = new Dictionary<string, string> { ["id"] = "UInt8", ["v"] = variantType },
+        };
+        await client.InsertBinaryAsync(targetTable, ["id", "v"], [
+            new object[] { (byte)1, first },
+            new object[] { (byte)2, second },
+        ], options);
+
+        using var reader = await connection.ExecuteReaderAsync(
+            $"SELECT concat(toString(v), ' (', variantType(v), ')') FROM {targetTable} ORDER BY id");
+
+        ClassicAssert.IsTrue(reader.Read());
+        Assert.That(reader.GetString(0), Is.EqualTo(expectedFirst));
+        ClassicAssert.IsTrue(reader.Read());
+        Assert.That(reader.GetString(0), Is.EqualTo(expectedSecond));
         ClassicAssert.IsFalse(reader.Read());
     }
 }
