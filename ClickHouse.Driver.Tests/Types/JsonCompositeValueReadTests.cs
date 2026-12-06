@@ -39,10 +39,6 @@ public class JsonCompositeValueReadTests : AbstractConnectionTestFixture
             @"CAST('{""t"": {""x"": 1, ""y"": ""s""}}', 'JSON(t Tuple(x Int64, y String))')",
             @"{""t"":{""x"":1,""y"":""s""}}");
 
-        yield return Case("DynamicPathHoldingUnnamedTuple",
-            @"CAST(map('v', CAST(tuple(1::Int64, 's'), 'Dynamic')), 'JSON(v Dynamic)')",
-            @"{""v"":[1,""s""]}");
-
         // A tuple nested in the containers which are read element by element.
         yield return Case("ArrayOfTuplesPath",
             @"CAST('{""t"": [[1, ""a""], [2, ""b""]]}', 'JSON(t Array(Tuple(Int64, String)))')",
@@ -130,8 +126,38 @@ public class JsonCompositeValueReadTests : AbstractConnectionTestFixture
             @"{""s"":""v""}");
     }
 
+    /// <summary>
+    /// A Dynamic path holding a value of a given type. A cast from a JSON string or a map infers the
+    /// type again from the JSON text, which turns a tuple into <c>Array(Dynamic)</c>, so the document
+    /// is built as RowBinary instead, where the value keeps the type that it was cast to.
+    /// </summary>
+    public static IEnumerable<TestCaseData> DynamicValueCases()
+    {
+        yield return DynamicCase("DynamicPathHoldingUnnamedTuple",
+            "CAST(tuple(1::Int64, 's'), 'Tuple(Int64, String)')",
+            "Tuple(Int64, String)",
+            @"{""v"":[1,""s""]}");
+
+        yield return DynamicCase("DynamicPathHoldingNamedTuple",
+            "CAST(tuple(1::Int64, 's'), 'Tuple(x Int64, y String)')",
+            "Tuple(x Int64, y String)",
+            @"{""v"":{""x"":1,""y"":""s""}}");
+
+        if (TestUtilities.SupportedFeatures.HasFlag(Feature.QBit) && TestUtilities.TestEnvironment != TestEnv.Cloud)
+        {
+            // A QBit reads as an array, so it is serialized as a collection rather than a scalar.
+            yield return DynamicCase("DynamicPathHoldingQBit",
+                "CAST([1.5, 2, 3], 'QBit(Float64, 3)')",
+                "QBit(Float64, 3)",
+                @"{""v"":[1.5,2,3]}");
+        }
+    }
+
     private static TestCaseData Case(string name, string valueSql, string expectedJson)
         => new TestCaseData(valueSql, expectedJson).SetName(name);
+
+    private static TestCaseData DynamicCase(string name, string valueSql, string expectedType, string expectedJson)
+        => new TestCaseData(valueSql, expectedType, expectedJson).SetName(name);
 
     [Test]
     [RequiredFeature(Feature.Json)]
@@ -145,6 +171,33 @@ public class JsonCompositeValueReadTests : AbstractConnectionTestFixture
     [TestCaseSource(nameof(NullableCases))]
     public Task ShouldReadNullableJsonValueAsTheServerRendersIt(string valueSql, string expectedJson)
         => AssertReadsAsServerRenders(valueSql, expectedJson, "allow_experimental_nullable_tuple_type");
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    [TestCaseSource(nameof(DynamicValueCases))]
+    public async Task ShouldReadDynamicJsonPathByTheTypeOfItsValue(string valueSql, string expectedType, string expectedJson)
+    {
+        // RowBinary JSON: the number of paths, then each path name and its value.
+        var source = $"format(RowBinary, 'j JSON(v Dynamic)', concat(char(1), formatRow('RowBinary', 'v', CAST({valueSql}, 'Dynamic'))))";
+
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT j, dynamicType(j.v), toJSONString(j) FROM {source}";
+        command.CustomSettings["input_format_binary_read_json_as_string"] = 0;
+
+        using var reader = await command.ExecuteReaderAsync();
+        Assert.That(reader.Read(), Is.True);
+
+        var value = (JsonObject)reader.GetValue(0);
+        var valueType = reader.GetString(1);
+        var serverRendering = reader.GetString(2);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(valueType, Is.EqualTo(expectedType));
+            Assert.That(serverRendering, Is.EqualTo(expectedJson));
+            Assert.That(value.ToJsonString(), Is.EqualTo(expectedJson));
+        });
+    }
 
     private async Task AssertReadsAsServerRenders(string valueSql, string expectedJson, string enablingSetting = null)
     {
