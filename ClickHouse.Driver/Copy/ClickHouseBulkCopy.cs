@@ -135,7 +135,7 @@ public class ClickHouseBulkCopy : IDisposable
             Format = rowBinaryFormat,
         };
 
-        await client.InsertBinaryAsync(
+        await connection.ClickHouseClient.InsertBinaryAsync(
             DestinationTableName,
             ColumnNames,
             rows,

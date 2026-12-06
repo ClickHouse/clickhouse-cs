@@ -526,7 +526,9 @@ public class ConnectionTests : AbstractConnectionTestFixture
     [Test]
     public async Task PostStreamAsync_AfterChangeDatabase_RunsInSelectedDatabase([Values] bool useCallback, [Values] bool withQueryId)
     {
-        using var conn = client.CreateConnection();
+        // Start in another database and get a plain-text body, whatever the fixture's connection string sets.
+        using var startClient = new ClickHouseClient(new ClickHouseClientSettings(client.Settings) { Database = "default", AcceptEncoding = null });
+        using var conn = startClient.CreateConnection();
         conn.ChangeDatabase("system");
         const string sql = "SELECT currentDatabase() FORMAT TabSeparated";
         var queryId = withQueryId ? Guid.NewGuid().ToString() : null;

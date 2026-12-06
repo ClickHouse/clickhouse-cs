@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -14,6 +16,7 @@ using ClickHouse.Driver.Copy;
 using ClickHouse.Driver.Copy.Serializer;
 using ClickHouse.Driver.Json;
 using ClickHouse.Driver.Tests.Attributes;
+using ClickHouse.Driver.Tests.Utilities;
 using ClickHouse.Driver.Utility;
 using NUnit.Framework;
 using NUnit.Framework.Internal;
@@ -166,12 +169,36 @@ public class BulkCopyTests : AbstractConnectionTestFixture
         var targetTable = CreateTableName($"bulk_{format}", database: "test_secondary");
         await connection.ExecuteStatementAsync($"CREATE TABLE {targetTable} (value UInt32) ENGINE Memory");
 
-        using var conn = client.CreateConnection();
+        // Start in another database, whatever the fixture's connection string selects.
+        using var startClient = new ClickHouseClient(new ClickHouseClientSettings(client.Settings) { Database = "default" });
+        using var conn = startClient.CreateConnection();
         using var bulkCopy = new ClickHouseBulkCopy(conn, format) { DestinationTableName = TestUtilities.BareTableName(targetTable) };
         conn.ChangeDatabase("test_secondary");
 
         await bulkCopy.WriteToServerAsync(new[] { new object[] { 1u }, new object[] { 2u } });
 
+        Assert.That(await client.ExecuteScalarAsync($"SELECT count() FROM {targetTable}"), Is.EqualTo(2UL));
+    }
+
+    [Test]
+    public async Task WriteToServerAsync_AfterConnectionSettingsReplaced_UsesNewSettings()
+    {
+        var targetTable = CreateTableName("bulk_new_settings");
+        await connection.ExecuteStatementAsync($"CREATE TABLE {targetTable} (value UInt32) ENGINE Memory");
+
+        using var oldHandler = new TrackingHandler(new HttpClientHandler
+        {
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+        });
+        using var oldHttpClient = new HttpClient(oldHandler);
+        using var oldClient = new ClickHouseClient(new ClickHouseClientSettings(client.Settings) { Database = "default", HttpClient = oldHttpClient });
+        using var conn = oldClient.CreateConnection();
+        using var bulkCopy = new ClickHouseBulkCopy(conn) { DestinationTableName = TestUtilities.BareTableName(targetTable) };
+        conn.Settings = new ClickHouseClientSettings(client.Settings) { Database = TestUtilities.TestDatabase };
+
+        await bulkCopy.WriteToServerAsync(new[] { new object[] { 1u }, new object[] { 2u } });
+
+        Assert.That(oldHandler.RequestCount, Is.Zero);
         Assert.That(await client.ExecuteScalarAsync($"SELECT count() FROM {targetTable}"), Is.EqualTo(2UL));
     }
 
