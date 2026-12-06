@@ -1417,6 +1417,9 @@ A connection that you create from a connection string or from `ClickHouseClientS
 Create commands from a connection to execute SQL:
 
 ```csharp
+using System.Data;
+using ClickHouse.Driver.Utility;
+
 await using var connection = await dataSource.OpenConnectionAsync();
 
 // Create command with SQL
