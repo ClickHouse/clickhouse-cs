@@ -2279,7 +2279,7 @@ Property name matching with column type hints is case-sensitive. A property `Use
 
 | ClickHouse Type | Notes |
 |-----------------|-------|
-| Dynamic | Query parameters only: the default parameter formatter throws `ArgumentException` for a non-null `{name:Dynamic}` value, and for `Dynamic` elements of a container parameter such as `{name:Array(Dynamic)}`. Binary inserts are supported. |
+| Dynamic, Dynamic(max_types=N) | Query parameters only: the default parameter formatter throws `ArgumentException` for a non-null `{name:Dynamic}` value, and for `Dynamic` elements of a container parameter such as `{name:Array(Dynamic)}`. Binary inserts are supported. |
 | AggregateFunction | Throws `AggregateFunctionException` |
 
 ---
