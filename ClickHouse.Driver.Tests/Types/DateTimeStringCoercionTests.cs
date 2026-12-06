@@ -27,6 +27,8 @@ public class DateTimeStringCoercionTests : AbstractConnectionTestFixture
         // Digits beyond 100 ns are cut, not rounded: rounding would move these values into the next day.
         yield return new TestCaseData("DateTime64(9, 'UTC')", "2024-02-29 23:59:59.999999999", "2024-02-29 23:59:59.999999900");
         yield return new TestCaseData("Date", "2024-02-29T23:59:59.99999999+02:00", "2024-02-29");
+        // A Date column takes the date of the string's own offset (2024-01-16 in UTC), as for a DateTimeOffset.
+        yield return new TestCaseData("Date", "2024-01-15T23:00:00-05:00", "2024-01-15");
     }
 
     [Test]
@@ -108,7 +110,8 @@ public class DateTimeStringCoercionTests : AbstractConnectionTestFixture
     }
 
     // The instant must not depend on the machine timezone: in machine-local time, these values are outside
-    // the DateTime range east of UTC (the first) or far west of UTC (the second).
+    // the DateTime range east of UTC (the first) or far west of UTC (the second). On a UTC machine, a parse
+    // through machine-local time also passes; run with TZ=Asia/Tokyo and TZ=Pacific/Honolulu to check it.
     [Test]
     [TestCaseSource(nameof(OffsetStringsAtDateTimeLimits))]
     public void CoerceToDateTimeOffset_OffsetStringAtDateTimeLimit_KeepsInstant(string value, DateTimeOffset expected)

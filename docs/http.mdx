@@ -1970,9 +1970,9 @@ instant; a string without one (`2024-01-15 14:30:00`) is wall-clock time, treate
 `DateTime`. Fractional digits beyond 7 (100 ns) are truncated. That limit is not specific to a string: the
 write path coerces every accepted .NET type (the NodaTime types included) to a `DateTimeOffset`, whose
 resolution is 100 ns, so a `DateTime64(8)` or `DateTime64(9)` column keeps at most 7 fractional digits
-whichever type you write. A string with no full date, or in a culture-specific form such as `01/02/2020`,
-causes a `FormatException`; `InsertBinaryAsync` throws it as the inner exception of a
-`ClickHouseBulkCopySerializationException`.
+whichever type you write. Other strings, for example one with no seconds (`2024-01-15T14:30`), no full date,
+or a culture-specific form (`01/02/2020`), cause a `FormatException`; `InsertBinaryAsync` throws it as the
+inner exception of a `ClickHouseBulkCopySerializationException`.
 
 **Example: UTC DateTime (instant preserved)**
 ```csharp

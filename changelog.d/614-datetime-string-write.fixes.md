@@ -1,3 +1,4 @@
-* Binary inserts now accept `string` values in ISO 8601 form (for example `2024-01-15` or
-  `2024-01-15 14:30:00+01:00`) for `Date`, `Date32`, `DateTime` and `DateTime64` columns, including
-  `Map(Date, V)` keys, which previously threw a `NotSupportedException` with no message ([#614](https://github.com/ClickHouse/clickhouse-cs/issues/614)).
+* Fixed binary inserts of `string` values into `Date`, `Date32`, `DateTime` and `DateTime64` columns
+  (also `Map(Date, V)` keys), which threw a `NotSupportedException` with no message. A string in the form
+  `yyyy-MM-dd` or `yyyy-MM-dd HH:mm:ss` (or with `T`), with optional fractional seconds and an optional `Z`
+  or `±hh:mm` offset, is now accepted, and an unsupported value names its type and the column type ([#614](https://github.com/ClickHouse/clickhouse-cs/issues/614)).

@@ -109,7 +109,7 @@ internal abstract class AbstractDateTimeType : ParameterizedType,
     }
 
     private FormatException StringFormatError(string value) =>
-        new($"Cannot parse '{value}' as {this}: expected yyyy-MM-dd or yyyy-MM-dd[ |T]HH:mm:ss[.fraction][Z|±hh:mm]");
+        new($"Cannot parse '{value}' as {this}: expected a valid date and time in the form yyyy-MM-dd or yyyy-MM-dd[ |T]HH:mm:ss[.fraction][Z|±hh:mm]");
 
     /// <summary>
     /// Cuts fractional seconds to the 7 digits (100 ns) that <see cref="DateTime"/> holds, so that a
