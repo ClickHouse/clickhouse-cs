@@ -1271,7 +1271,7 @@ Ownership passes only once the arguments are accepted: if the call throws `Argum
 
 <Note>
 * See the [format settings documentation](/reference/settings/formats) for options to control data ingestion behavior.
-* The table and column names are names, not SQL fragments: they are enclosed in backticks, so names that are not legal unquoted identifiers work as they are.
+* The table and column names are names, not SQL fragments: each part of a dotted name is enclosed in backticks, so names that are not legal unquoted identifiers work as they are. A part you enclosed yourself is left as it is.
 </Note>
 
 ---

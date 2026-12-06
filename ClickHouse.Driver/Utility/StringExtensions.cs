@@ -48,25 +48,25 @@ internal static class StringExtensions
     /// Encloses a possibly database-qualified name (<c>database.table</c>) in backticks, one part at a
     /// time, so that a part which is not a legal unquoted identifier still reaches the server as a
     /// single identifier. Parts that are already enclosed are left as they are, which keeps a name
-    /// that a caller pre-quoted from being quoted twice.
+    /// that a caller pre-quoted from being quoted twice. Whitespace around a part is not a part of the
+    /// name, as in SQL. An empty part stays empty, so the server rejects the name.
     /// </summary>
     /// <param name="str">Possibly qualified, possibly already enclosed name</param>
     /// <returns>Name with every part enclosed</returns>
     public static string EncloseQualifiedName(this string str)
     {
-        if (string.IsNullOrEmpty(str) || str.IndexOf('.') < 0)
-            return EnclosePart(str);
+        if (string.IsNullOrEmpty(str))
+            return str;
 
         var builder = new StringBuilder(str.Length + 4);
         var position = 0;
         while (true)
         {
             var end = FindPartEnd(str, position);
-            if (builder.Length > 0)
-                builder.Append('.');
-            builder.Append(EnclosePart(str[position..end]));
+            builder.Append(EnclosePart(TrimWhitespace(str, position, end)));
             if (end >= str.Length)
                 return builder.ToString();
+            builder.Append('.');
             position = end + 1; // Skip the separator
         }
     }
@@ -74,12 +74,16 @@ internal static class StringExtensions
     /// <summary>
     /// Encloses one part of a qualified name. A part the caller already enclosed is left as it is —
     /// in backticks, or in the double quotes ClickHouse equally accepts around an identifier, which
-    /// is how a caller can have worked around the name not being enclosed at all.
+    /// is how a caller can have worked around the name not being enclosed at all. In a part that is
+    /// not enclosed, every character is a part of the name, so backslashes are escaped too.
     /// </summary>
-    private static string EnclosePart(string part) =>
-        part != null && part.Length >= 2 && part[0] == '"' && part[part.Length - 1] == '"'
-            ? part
-            : part.EncloseColumnName();
+    private static string EnclosePart(string part)
+    {
+        if (part.Length == 0 || ((part[0] == '`' || part[0] == '"') && FindQuotedEnd(part, 0) == part.Length))
+            return part;
+
+        return $"`{part.Replace("\\", "\\\\").Replace("`", "\\`")}`";
+    }
 
     /// <summary>
     /// Returns the index of the separator that ends the part starting at <paramref name="start"/>, or
@@ -89,23 +93,15 @@ internal static class StringExtensions
     private static int FindPartEnd(string str, int start)
     {
         var i = start;
+        while (i < str.Length && IsWhitespace(str[i]))
+            i++;
+
         if (i < str.Length && (str[i] == '`' || str[i] == '"'))
         {
-            var quote = str[i];
-            for (i++; i < str.Length; i++)
-            {
-                if (str[i] == '\\')
-                {
-                    i++; // The escaped character cannot close the part
-                    continue;
-                }
-
-                if (str[i] == quote)
-                {
-                    i++;
-                    break;
-                }
-            }
+            // An unterminated quote is a character of a name that is not enclosed
+            var quotedEnd = FindQuotedEnd(str, i);
+            if (quotedEnd > 0)
+                i = quotedEnd;
         }
 
         while (i < str.Length && str[i] != '.')
@@ -113,6 +109,44 @@ internal static class StringExtensions
 
         return i;
     }
+
+    /// <summary>
+    /// Returns the index of the first character after the closing quote of the quoted identifier that
+    /// starts at <paramref name="start"/>, or -1 if it is not closed. A backslash escape and a doubled
+    /// quote do not close it, as in <see cref="ADO.Parameters.SqlTextScanner.SkipQuoted"/>.
+    /// </summary>
+    private static int FindQuotedEnd(string str, int start)
+    {
+        var quote = str[start];
+        for (var i = start + 1; i < str.Length; i++)
+        {
+            if (str[i] == '\\')
+            {
+                i++; // The escaped character cannot close the identifier
+            }
+            else if (str[i] == quote)
+            {
+                if (i + 1 >= str.Length || str[i + 1] != quote)
+                    return i + 1;
+
+                i++; // A doubled quote stands for the quote itself
+            }
+        }
+
+        return -1;
+    }
+
+    private static string TrimWhitespace(string str, int start, int end)
+    {
+        while (start < end && IsWhitespace(str[start]))
+            start++;
+        while (end > start && IsWhitespace(str[end - 1]))
+            end--;
+
+        return str[start..end];
+    }
+
+    private static bool IsWhitespace(char c) => c is ' ' or '\t' or '\n' or '\r' or '\f' or '\v';
 
     /// <summary>
     /// Removes the enclosing backticks (`) from an identifier and unescapes the escape sequences

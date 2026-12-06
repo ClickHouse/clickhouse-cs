@@ -28,9 +28,11 @@ public class QuotedIdentifierInsertTests : AbstractConnectionTestFixture
         yield return new TestCaseData("{0}-hyphen").SetName("{m}(hyphen)");
         yield return new TestCaseData("{0} space").SetName("{m}(space)");
         yield return new TestCaseData("{0}`backtick").SetName("{m}(backtick)");
+        yield return new TestCaseData("{0}\\backslash").SetName("{m}(backslash)");
+        yield return new TestCaseData("\"{0}\\").SetName("{m}(leading double quote, trailing backslash)");
     }
 
-    private static string Quote(string identifier) => $"`{identifier.Replace("`", "\\`")}`";
+    private static string Quote(string identifier) => $"`{identifier.Replace("\\", "\\\\").Replace("`", "\\`")}`";
 
     /// <summary>
     /// Creates a table whose name matches <paramref name="nameShape"/>.
@@ -112,6 +114,138 @@ public class QuotedIdentifierInsertTests : AbstractConnectionTestFixture
     }
 
     /// <summary>
+    /// A quote doubled inside a quoted identifier stands for the quote itself, so a dot after it is
+    /// still a part of the name.
+    /// </summary>
+    [TestCase('`')]
+    [TestCase('"')]
+    public async Task InsertBinaryAsync_PreQuotedNameWithDoubledQuote_ShouldInsertRows(char quote)
+    {
+        var (table, quoted) = await CreateTableRequiringQuotingAsync("{0}" + quote + ".suffix");
+        var bare = TestUtilities.BareTableName(table);
+        var doubled = bare.Replace(quote.ToString(), new string(quote, 2));
+
+        await client.InsertBinaryAsync(
+            $"{TestUtilities.TestDatabase}.{quote}{doubled}{quote}",
+            new[] { "id", "value" },
+            new[] { new object[] { 1UL, "a" } });
+
+        Assert.That(await client.ExecuteScalarAsync($"SELECT value FROM {quoted}"), Is.EqualTo("a"));
+    }
+
+    [Test]
+    public async Task InsertBinaryAsync_PreQuotedNameWithSpacesAroundDot_ShouldInsertRows()
+    {
+        var (table, quoted) = await CreateTableRequiringQuotingAsync("{0}-hyphen");
+
+        await client.InsertBinaryAsync(
+            $"{Quote(TestUtilities.TestDatabase)} . {Quote(TestUtilities.BareTableName(table))}",
+            new[] { "id", "value" },
+            new[] { new object[] { 1UL, "a" } });
+
+        Assert.That(await client.ExecuteScalarAsync($"SELECT value FROM {quoted}"), Is.EqualTo("a"));
+    }
+
+    /// <summary>
+    /// A name with an empty database part is not a valid name. The server must reject it; it must not
+    /// reach the table of the same name in the current database.
+    /// </summary>
+    [Test]
+    public async Task InsertBinaryAsync_EmptyDatabasePart_ShouldThrowAndInsertNothing()
+    {
+        var (table, quoted) = await CreateTableRequiringQuotingAsync("{0}");
+        var options = new InsertOptions { Database = TestUtilities.TestDatabase };
+
+        Assert.ThrowsAsync<ClickHouseServerException>(async () => await client.InsertBinaryAsync(
+            "." + TestUtilities.BareTableName(table),
+            new[] { "id", "value" },
+            new[] { new object[] { 1UL, "a" } },
+            options));
+
+        Assert.That(await client.ExecuteScalarAsync($"SELECT count() FROM {quoted}"), Is.EqualTo(0UL));
+    }
+
+    /// <summary>
+    /// <c>test</c> with <c>db.t</c>, and a database literally named <c>`test`.`db`</c> with <c>t</c>, are
+    /// two tables. With the schema cache, the second insert must not use the schema of the first.
+    /// </summary>
+    [Test]
+    public async Task InsertBinaryAsync_WithSchemaCache_DatabaseNameHoldingADot_ShouldUseItsOwnSchema()
+    {
+        var database = TestUtilities.CreateTableName("cache_db", database: null);
+        var dottedDatabase = $"{Quote(TestUtilities.TestDatabase)}.{Quote(database)}";
+        var table = TestUtilities.CreateTableName("cache_table", database: null);
+        await client.ExecuteNonQueryAsync($"CREATE DATABASE {Quote(database)}");
+        await client.ExecuteNonQueryAsync($"CREATE DATABASE {Quote(dottedDatabase)}");
+        try
+        {
+            await client.ExecuteNonQueryAsync($"CREATE TABLE {Quote(database)}.{Quote(table)} (id UInt64) ENGINE = Memory");
+            var second = $"{Quote(dottedDatabase)}.{Quote(table)}";
+            await client.ExecuteNonQueryAsync($"CREATE TABLE {second} (id UInt32) ENGINE = Memory");
+
+            var stored = await InsertThroughSchemaCacheAsync(
+                $"{database}.{table}", TestUtilities.TestDatabase, table, dottedDatabase, second);
+
+            Assert.That(stored, Is.EqualTo("[67]"));
+        }
+        finally
+        {
+            await client.ExecuteNonQueryAsync($"DROP DATABASE IF EXISTS {Quote(dottedDatabase)}");
+            await client.ExecuteNonQueryAsync($"DROP DATABASE IF EXISTS {Quote(database)}");
+        }
+    }
+
+    /// <summary>
+    /// <c>db.t</c> is table <c>t</c> of database <c>db</c>, and <c>`db.t`</c> is a table of that name in
+    /// the given database. With the schema cache, the second insert must not use the schema of the first.
+    /// </summary>
+    [Test]
+    public async Task InsertBinaryAsync_WithSchemaCache_QuotedNameHoldingADot_ShouldUseItsOwnSchema()
+    {
+        var database = TestUtilities.CreateTableName("cache_db", database: null);
+        var table = TestUtilities.CreateTableName("cache_table", database: null);
+        var dottedTable = $"{database}.{table}";
+        await client.ExecuteNonQueryAsync($"CREATE DATABASE {Quote(database)}");
+        try
+        {
+            await client.ExecuteNonQueryAsync($"CREATE TABLE {Quote(database)}.{Quote(table)} (id UInt64) ENGINE = Memory");
+            var second = $"{Quote(TestUtilities.TestDatabase)}.{Quote(dottedTable)}";
+            await client.ExecuteNonQueryAsync($"CREATE TABLE {second} (id UInt32) ENGINE = Memory");
+            quotedTables.Enqueue(second);
+
+            var stored = await InsertThroughSchemaCacheAsync(
+                dottedTable, TestUtilities.TestDatabase, Quote(dottedTable), TestUtilities.TestDatabase, second);
+
+            Assert.That(stored, Is.EqualTo("[67]"));
+        }
+        finally
+        {
+            await client.ExecuteNonQueryAsync($"DROP DATABASE IF EXISTS {Quote(database)}");
+        }
+    }
+
+    /// <summary>
+    /// Inserts a UInt64 into the first table and a UInt32 into the second one, both with the schema cache.
+    /// </summary>
+    /// <returns>The ids that the second table holds.</returns>
+    private async Task<string> InsertThroughSchemaCacheAsync(
+        string firstTable, string firstDatabase, string secondTable, string secondDatabase, string secondQuoted)
+    {
+        await client.InsertBinaryAsync(
+            firstTable,
+            new[] { "id" },
+            new[] { new object[] { 41UL } },
+            new InsertOptions { Database = firstDatabase, UseSchemaCache = true });
+        await client.InsertBinaryAsync(
+            secondTable,
+            new[] { "id" },
+            new[] { new object[] { 67U } },
+            new InsertOptions { Database = secondDatabase, UseSchemaCache = true });
+
+        return (string)await client.ExecuteScalarAsync($"SELECT toString(groupArray(id)) FROM {secondQuoted}");
+    }
+
+    /// <summary>
     /// With <see cref="InsertOptions.ColumnTypes"/> there is no schema probe, so the INSERT statement
     /// is the only place the table name is used.
     /// </summary>
@@ -151,6 +285,24 @@ public class QuotedIdentifierInsertTests : AbstractConnectionTestFixture
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes("1\ta\n"));
         using var response = await client.InsertRawStreamAsync(
             table, stream, "TSV", columns: new[] { "id", "value-column" });
+
+        Assert.That(response.IsSuccessStatusCode, Is.True);
+        Assert.That(await client.ExecuteScalarAsync($"SELECT `value-column` FROM {quoted}"), Is.EqualTo("a"));
+    }
+
+    /// <summary>
+    /// A caller that quoted the column names itself, with the double quotes ClickHouse also accepts
+    /// around an identifier, must keep working.
+    /// </summary>
+    [Test]
+    public async Task InsertRawStreamAsync_ColumnNamesInDoubleQuotes_ShouldInsertRows()
+    {
+        var (table, quoted) = await CreateTableRequiringQuotingAsync(
+            "{0}", "id UInt64, `value-column` String");
+
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("1\ta\n"));
+        using var response = await client.InsertRawStreamAsync(
+            table, stream, "TSV", columns: new[] { "\"id\"", "\"value-column\"" });
 
         Assert.That(response.IsSuccessStatusCode, Is.True);
         Assert.That(await client.ExecuteScalarAsync($"SELECT `value-column` FROM {quoted}"), Is.EqualTo("a"));

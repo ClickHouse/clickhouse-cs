@@ -19,6 +19,13 @@ public class StringExtensionsTests
     [TestCase("`back\\`tick`.table", ExpectedResult = "`back\\`tick`.`table`")]
     [TestCase("\"my-table\"", ExpectedResult = "\"my-table\"")]
     [TestCase("db.\"my.table\"", ExpectedResult = "`db`.\"my.table\"")]
+    [TestCase("db.back\\slash", ExpectedResult = "`db`.`back\\\\slash`")]
+    [TestCase("db.\"quote-and-backslash\\", ExpectedResult = "`db`.`\"quote-and-backslash\\\\`")]
+    [TestCase("`my``.table`", ExpectedResult = "`my``.table`")]
+    [TestCase("\"my\"\".table\"", ExpectedResult = "\"my\"\".table\"")]
+    [TestCase("`db` . `table`", ExpectedResult = "`db`.`table`")]
+    [TestCase("db . user events", ExpectedResult = "`db`.`user events`")]
+    [TestCase(".table", ExpectedResult = ".`table`")]
     [TestCase("", ExpectedResult = "")]
     [TestCase(null, ExpectedResult = null)]
     public string EncloseQualifiedName_Name_ShouldEncloseEveryPartOnce(string name) =>
@@ -33,6 +40,8 @@ public class StringExtensionsTests
     [TestCase("db.my-table")]
     [TestCase("`db`.`my.table`")]
     [TestCase("\"my-table\"")]
+    [TestCase("db.back\\slash")]
+    [TestCase("`my``.table`")]
     public void EncloseQualifiedName_AlreadyEnclosedName_ShouldBeIdempotent(string name)
     {
         var enclosed = name.EncloseQualifiedName();

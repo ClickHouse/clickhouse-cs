@@ -896,7 +896,8 @@ public sealed class ClickHouseClient : IClickHouseClient
         if (string.IsNullOrEmpty(format))
             throw new ArgumentException("Format cannot be null or empty", nameof(format));
 
-        var columnList = columns != null ? $"({string.Join(", ", columns.Select(c => c.EncloseColumnName()))})" : string.Empty;
+        // A column name can be dotted (a Nested subcolumn) and pre-quoted, like the table name
+        var columnList = columns != null ? $"({string.Join(", ", columns.Select(c => c.EncloseQualifiedName()))})" : string.Empty;
         var query = $"INSERT INTO {table.EncloseQualifiedName()} {columnList} FORMAT {format}";
 
         // The request message that carries this content disposes it - and, through StreamContent,

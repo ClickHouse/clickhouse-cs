@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO.Readers;
 using ClickHouse.Driver.Types;
@@ -131,14 +132,17 @@ internal class SchemaResolver
     /// Builds a cache key from the resolved database and table name.
     /// The database is resolved from <see cref="InsertOptions.Database"/> first,
     /// falling back to <see cref="ADO.ClickHouseClientSettings.Database"/>.
+    /// The database is a name and the table is SQL text, so a separator between the two could also
+    /// occur in either; length prefixes keep two different pairs from giving the same key.
     /// </summary>
     private string BuildCacheKey(string table, InsertOptions options)
     {
         var database = options.Database ?? client.Settings.Database ?? string.Empty;
 
-        var enclosedDatabase = database.EncloseColumnName();
-        var enclosedTable = table.EncloseQualifiedName();
-        return $"{enclosedDatabase}.{enclosedTable}";
+        return new StringBuilder()
+            .AppendLengthPrefixed(database)
+            .AppendLengthPrefixed(table.EncloseQualifiedName())
+            .ToString();
     }
 
     /// <summary>
