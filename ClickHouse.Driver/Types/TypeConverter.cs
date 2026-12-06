@@ -517,8 +517,7 @@ internal static class TypeConverter
     /// <param name="value">The decimal value to infer a type for.</param>
     /// <returns>The inferred <see cref="DecimalType"/>.</returns>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// The value needs more than 76 digits without its trailing fractional zeros, which exceeds the capacity of
-    /// ClickHouse's widest Decimal256.
+    /// The value needs more than 76 digits, which exceeds the capacity of ClickHouse's widest Decimal256.
     /// </exception>
     internal static ClickHouseType InferDecimalType(ClickHouseDecimal value)
     {
@@ -527,17 +526,15 @@ internal static class TypeConverter
         var precision = integerDigits + scale;
         if (precision > 76)
         {
-            // Trailing fractional zeros (all the digits of a zero) are exact at a smaller scale, so only the
-            // other digits must fit Decimal256.
-            var significantPrecision = integerDigits + SignificantScale(value);
-            if (significantPrecision > 76)
+            if (!value.Mantissa.IsZero)
             {
                 throw new ArgumentOutOfRangeException(
                     nameof(value),
                     value,
-                    $"Decimal value requires a precision of {significantPrecision} digits, which exceeds the maximum of 76 supported by ClickHouse (Decimal256).");
+                    $"Decimal value requires a precision of {precision} digits, which exceeds the maximum of 76 supported by ClickHouse (Decimal256).");
             }
 
+            // Zero is exact at any scale, so a zero that carries a scale above 76 still fits Decimal256.
             precision = 76;
         }
 
@@ -550,15 +547,15 @@ internal static class TypeConverter
     /// <para>
     /// The policy is that of <see cref="InferDecimalType(ClickHouseDecimal)"/>, applied to the largest
     /// integer-digit count and the largest scale among the values: the width is the narrowest whose
-    /// precision P holds both, and the scale is <c>P - integerDigits</c>. A single value gets the same type
-    /// as from <see cref="InferDecimalType(ClickHouseDecimal)"/>.
+    /// precision P holds both, and the scale is <c>P - integerDigits</c>. A single value that
+    /// <see cref="InferDecimalType(ClickHouseDecimal)"/> accepts gets the same type from both.
     /// </para>
     /// </summary>
     /// <param name="values">The decimal values to infer a common type for.</param>
     /// <returns>The inferred <see cref="DecimalType"/>, or <c>null</c> if <paramref name="values"/> is empty.</returns>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// The values together need more than 76 digits without their trailing fractional zeros, which exceeds the
-    /// capacity of ClickHouse's widest Decimal256.
+    /// The nonzero values together need more than 76 digits without their trailing fractional zeros, which
+    /// exceeds the capacity of ClickHouse's widest Decimal256.
     /// </exception>
     internal static ClickHouseType InferCommonDecimalType(IEnumerable<ClickHouseDecimal> values)
     {
@@ -575,23 +572,34 @@ internal static class TypeConverter
         if (!hasValues)
             return null;
 
-        var precision = integerDigits + scale;
+        // The integer digits and the scale can come from different values, so their sum can exceed int.MaxValue.
+        var precision = (long)integerDigits + scale;
         if (precision > 76)
         {
-            // As for a single value, trailing fractional zeros are exact at a smaller scale, so only the
-            // other digits must fit Decimal256. This rare path enumerates the values a second time.
-            var significantScale = values.Max(SignificantScale);
-            if (integerDigits + significantScale > 76)
+            // Trailing fractional zeros are exact at a smaller scale, and a zero needs no integer digit, so only
+            // the other digits must fit Decimal256. This rare path enumerates the values a second time.
+            integerDigits = 0;
+            var significantScale = 0;
+            foreach (var value in values)
+            {
+                if (value.Mantissa.IsZero)
+                    continue;
+                integerDigits = Math.Max(integerDigits, IntegerDigits(value));
+                significantScale = Math.Max(significantScale, SignificantScale(value));
+            }
+
+            var significantPrecision = (long)integerDigits + significantScale;
+            if (significantPrecision > 76)
             {
                 throw new ArgumentOutOfRangeException(
                     nameof(values),
-                    $"Decimal values require a common precision of {integerDigits + significantScale} digits ({integerDigits} integer and {significantScale} fractional), which exceeds the maximum of 76 supported by ClickHouse (Decimal256).");
+                    $"Decimal values require a common precision of {significantPrecision} digits ({integerDigits} integer and {significantScale} fractional), which exceeds the maximum of 76 supported by ClickHouse (Decimal256).");
             }
 
             precision = 76;
         }
 
-        return NarrowestDecimalType(precision, integerDigits);
+        return NarrowestDecimalType((int)precision, integerDigits);
     }
 
     /// <summary>

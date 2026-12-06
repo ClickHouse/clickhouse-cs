@@ -414,7 +414,6 @@ public class DynamicTests : AbstractConnectionTestFixture
         yield return new TestCaseData(new ClickHouseDecimal(BigInteger.Parse("-" + new string('9', 76)), 0), "Decimal(76, 0)");
         yield return new TestCaseData(new ClickHouseDecimal(BigInteger.Parse("123456789012345678901234567890"), 40), "Decimal(76, 76)");
         yield return new TestCaseData(new ClickHouseDecimal(BigInteger.Zero, 80), "Decimal(76, 76)");
-        yield return new TestCaseData(new ClickHouseDecimal(BigInteger.Pow(10, 77), 77), "Decimal(76, 75)");
     }
 
     // Values that System.Decimal holds exactly, read back with UseCustomDecimals=false.
@@ -536,6 +535,7 @@ public class DynamicTests : AbstractConnectionTestFixture
         // count toward the 76-digit limit.
         yield return Case(new[] { new ClickHouseDecimal(BigInteger.Zero, 80), new ClickHouseDecimal(1.5m) }, "Array(Decimal(76, 75))");
         yield return Case(new[] { new ClickHouseDecimal(BigInteger.Pow(10, 28), 0), new ClickHouseDecimal(BigInteger.Pow(10, 48), 48) }, "Array(Decimal(76, 47))");
+        yield return Case(new[] { ClickHouseDecimal.Zero, new ClickHouseDecimal(BigInteger.One, 76) }, "Array(Decimal(76, 76))");
 
         // Null elements are skipped. With no non-null element, the type is the Decimal(38, 9) default.
         yield return Case(new decimal?[] { null, 0.0000000001m, 1.5m }, "Array(Nullable(Decimal(18, 17)))");

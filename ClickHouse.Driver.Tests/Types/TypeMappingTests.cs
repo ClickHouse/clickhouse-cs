@@ -204,6 +204,7 @@ public class TypeMappingTests
         // comes from the scale or from the integer digits.
         yield return new TestCaseData(BigInteger.One, 77).SetName("InferDecimalType_ScaleAbove76_Throws");
         yield return new TestCaseData(BigInteger.Parse(new string('9', 77)), 0).SetName("InferDecimalType_IntegerDigitsAbove76_Throws");
+        yield return new TestCaseData(BigInteger.Pow(10, 77), 77).SetName("InferDecimalType_TrailingFractionalZerosAbove76_Throws");
     }
 
     [Test]
@@ -248,9 +249,10 @@ public class TypeMappingTests
                 }
 
                 // With 80 trailing fractional zeros, the mantissa has more digits than the powers of ten searched.
+                // Only a collection accepts such a value.
                 if (!magnitude.IsZero)
                 {
-                    var type = (DecimalType)TypeConverter.InferDecimalType(new ClickHouseDecimal(magnitude * BigInteger.Pow(10, 80), 80));
+                    var type = (DecimalType)TypeConverter.InferCommonDecimalType(new[] { new ClickHouseDecimal(magnitude * BigInteger.Pow(10, 80), 80) });
                     Assert.That(type.Precision - type.Scale, Is.EqualTo(digits), $"integer digits of {magnitude} at scale 80");
                 }
             }
@@ -280,6 +282,15 @@ public class TypeMappingTests
                 }
             }
         });
+    }
+
+    // The most integer digits and the largest scale can come from different values, and their sum can exceed
+    // int.MaxValue.
+    [Test]
+    public void InferCommonDecimalType_PrecisionSumAboveIntMaxValue_ThrowsArgumentOutOfRangeException()
+    {
+        var values = new[] { ClickHouseDecimal.One, new ClickHouseDecimal(BigInteger.One, int.MaxValue) };
+        Assert.Throws<ArgumentOutOfRangeException>(() => TypeConverter.InferCommonDecimalType(values));
     }
 
     private static IEnumerable<TestCaseData> NonZeroBoundMultidimCases()

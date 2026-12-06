@@ -98,6 +98,10 @@ internal class DynamicType : ClickHouseType
             {
                 UnderlyingType = InferArrayDecimalType(values) ?? decimalType,
             },
+            ArrayType { UnderlyingType: NullableType { UnderlyingType: DecimalType decimalType } } => new ArrayType
+            {
+                UnderlyingType = new NullableType { UnderlyingType = InferArrayDecimalType(values) ?? decimalType },
+            },
             ArrayType array => new ArrayType { UnderlyingType = InferDecimalTypes(array.UnderlyingType, values.SelectMany(ArrayElements)) },
             MapType map => new MapType
             {
@@ -143,20 +147,38 @@ internal class DynamicType : ClickHouseType
         return elements;
     }
 
-    // The common decimal type of the elements of the Array(Decimal) values in `arrays`. ArrayType writes a
-    // decimal[] or a ClickHouseDecimal[] without boxing its elements, so they are read here without boxing them
-    // either. When all the arrays are decimal[], their elements are also not converted to ClickHouseDecimal.
+    // The common decimal type of the non-null elements of the Array(Decimal) or Array(Nullable(Decimal)) values in
+    // `arrays`. A collection of decimal, ClickHouseDecimal or their Nullable forms (an array or a List<T>) is read
+    // without boxing its elements. When all the collections hold decimal, their elements are also not converted
+    // to ClickHouseDecimal.
     private static ClickHouseType InferArrayDecimalType(IEnumerable<object> arrays) =>
-        arrays.All(static array => array is decimal[])
+        arrays.All(static array => array is IEnumerable<decimal> or IEnumerable<decimal?>)
             ? TypeConverter.InferCommonDecimalType(DecimalArrayElements(arrays))
             : TypeConverter.InferCommonDecimalType(ClickHouseDecimalArrayElements(arrays));
 
     private static IEnumerable<decimal> DecimalArrayElements(IEnumerable<object> arrays)
     {
-        foreach (decimal[] array in arrays)
+        foreach (var array in arrays)
         {
-            foreach (var value in array)
-                yield return value;
+            switch (array)
+            {
+                case decimal[] decimals:
+                    foreach (var value in decimals)
+                        yield return value;
+                    break;
+                case IEnumerable<decimal> decimals:
+                    foreach (var value in decimals)
+                        yield return value;
+                    break;
+                default:
+                    foreach (var value in (IEnumerable<decimal?>)array)
+                    {
+                        if (value.HasValue)
+                            yield return value.GetValueOrDefault();
+                    }
+
+                    break;
+            }
         }
     }
 
@@ -164,23 +186,36 @@ internal class DynamicType : ClickHouseType
     {
         foreach (var array in arrays)
         {
-            if (array is ClickHouseDecimal[] clickHouseDecimals)
+            switch (array)
             {
-                foreach (var value in clickHouseDecimals)
-                    yield return value;
-            }
-            else if (array is decimal[] decimals)
-            {
-                foreach (var value in decimals)
-                    yield return value;
-            }
-            else
-            {
-                foreach (var value in ArrayElements(array))
-                {
-                    if (value is not null and not DBNull)
-                        yield return ToClickHouseDecimal(value);
-                }
+                case ClickHouseDecimal[] clickHouseDecimals:
+                    foreach (var value in clickHouseDecimals)
+                        yield return value;
+                    break;
+                case IEnumerable<ClickHouseDecimal> clickHouseDecimals:
+                    foreach (var value in clickHouseDecimals)
+                        yield return value;
+                    break;
+                case IEnumerable<ClickHouseDecimal?> clickHouseDecimals:
+                    foreach (var value in clickHouseDecimals)
+                    {
+                        if (value.HasValue)
+                            yield return value.GetValueOrDefault();
+                    }
+
+                    break;
+                case IEnumerable<decimal> or IEnumerable<decimal?>:
+                    foreach (var value in DecimalArrayElements([array]))
+                        yield return value;
+                    break;
+                default:
+                    foreach (var value in ArrayElements(array))
+                    {
+                        if (value is not null and not DBNull)
+                            yield return ToClickHouseDecimal(value);
+                    }
+
+                    break;
             }
         }
     }

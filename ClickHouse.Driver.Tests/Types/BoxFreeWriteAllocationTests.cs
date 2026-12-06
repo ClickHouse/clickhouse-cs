@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -120,28 +121,42 @@ public class BoxFreeWriteAllocationTests
     private static readonly object[] DynamicDecimalArrayCases =
     [
         new object[] { Decimals, "Array(Decimal(18, 16))" },
+        new object[] { Decimals.ToList(), "Array(Decimal(18, 16))" },
+        new object[] { Decimals.Select(d => (decimal?)d).ToArray(), "Array(Nullable(Decimal(18, 16)))" },
         new object[] { Decimals.Select(d => new ClickHouseDecimal(d)).ToArray(), "Array(Decimal(18, 16))" },
+        new object[] { Decimals.Select(d => new ClickHouseDecimal(d)).ToList(), "Array(Decimal(18, 16))" },
+        new object[] { Decimals.Select(d => (ClickHouseDecimal?)new ClickHouseDecimal(d)).ToArray(), "Array(Nullable(Decimal(18, 16)))" },
     ];
 
     /// <summary>
-    /// Dynamic infers the Decimal type of these arrays from their elements, and then writes them through the
-    /// typed path of <see cref="ArrayType"/>. The inference must not box or convert the elements. The difference
-    /// to writing the array as its inferred type directly is the cost of the inference and the type header, which
-    /// must not grow with the number of elements.
+    /// Dynamic infers the Decimal type of these collections from their elements, and then writes them as that type.
+    /// The inference must not box or convert the elements. The difference to writing the collection as its
+    /// inferred type directly is the cost of the inference and the type header, which must not grow with the
+    /// number of elements.
     /// </summary>
     [Test]
     [TestCaseSource(nameof(DynamicDecimalArrayCases))]
-    public void Write_DecimalArrayToDynamic_AllocatesNothingPerElementToInferType(Array array, string inferredType)
+    public void Write_DecimalArrayToDynamic_AllocatesNothingPerElementToInferType(ICollection collection, string inferredType)
     {
         var dynamic = TypeConverter.ParseClickHouseType("Dynamic", TypeSettings.Default);
         var inferred = TypeConverter.ParseClickHouseType(inferredType, TypeSettings.Default);
 
-        var perWrite = (Measure(writer => dynamic.Write(writer, array), ArrayWrites)
-            - Measure(writer => inferred.Write(writer, array), ArrayWrites)) / ArrayWrites;
+        // The comparison is valid only if Dynamic writes the collection as the same type.
+        using (var stream = new MemoryStream())
+        {
+            using (var writer = new ExtendedBinaryWriter(stream, true))
+                dynamic.Write(writer, collection);
+            stream.Position = 0;
+            using var reader = new ExtendedBinaryReader(stream);
+            Assert.That(BinaryTypeDecoder.FromByteCode(reader, TypeSettings.Default).ToString(), Is.EqualTo(inferred.ToString()));
+        }
 
-        TestContext.Out.WriteLine($"{array.GetType().Name} inference={perWrite} (bytes/array)");
-        Assert.That(perWrite, Is.LessThan(array.Length),
-            $"inferring the type of a {array.GetType().Name} must not allocate per element, saw {perWrite} B for {array.Length} elements");
+        var perWrite = (Measure(writer => dynamic.Write(writer, collection), ArrayWrites)
+            - Measure(writer => inferred.Write(writer, collection), ArrayWrites)) / ArrayWrites;
+
+        TestContext.Out.WriteLine($"{collection.GetType().Name} inference={perWrite} (bytes/array)");
+        Assert.That(perWrite, Is.LessThan(collection.Count),
+            $"inferring the type of a {collection.GetType().Name} must not allocate per element, saw {perWrite} B for {collection.Count} elements");
     }
 
     /// <summary>
