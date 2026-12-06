@@ -25,7 +25,6 @@ namespace ClickHouse.Driver.ADO.Readers;
 public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnumerable<IDataReader>, IDataRecord
 {
     private const int DefaultBufferSize = ClickHouseDefaults.ReadBufferSize;
-    private const string ExceptionTagHeader = "X-ClickHouse-Exception-Tag";
 
     private readonly HttpResponseMessage httpResponse; // Used to dispose at the end of reader
     private readonly ExtendedBinaryReader reader;
@@ -77,9 +76,7 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         if (readBufferSize < 1) throw new ArgumentOutOfRangeException(nameof(readBufferSize), readBufferSize, "Read buffer size must be greater than zero");
 
         // Extract exception tag from header if present
-        string exceptionTag = null;
-        if (httpResponse.Headers.TryGetValues(ExceptionTagHeader, out var tagValues))
-            exceptionTag = System.Linq.Enumerable.FirstOrDefault(tagValues);
+        var exceptionTag = ExceptionTagAwareStream.GetExceptionTag(httpResponse);
 
         ExtendedBinaryReader reader = null;
         ExceptionTagAwareStream exceptionStream = null;
@@ -98,14 +95,17 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
             // Reference-equal means the body needed no decoding, so there is no extra stream to own.
             decompressingStream = ReferenceEquals(plaintext, rawStream) ? null : plaintext;
 
-            // Conditionally record recent bytes for mid-stream exception detection. This sits *below*
-            // the buffering stream on purpose: there it observes one read per buffer refill instead of
-            // one per scalar the reader decodes, which is the difference between recording a few bytes
-            // millions of times and recording a 64 KiB block a few times. The ring buffer then holds the
-            // last bytes received rather than the last bytes consumed — equivalent for this purpose,
-            // because TryExtractMidStreamException is only consulted once a read has failed with an
-            // IOException, by which point the transport is drained and the server's trailing marker has
-            // been recorded.
+            // For a tagged response, look for the server's in-band exception block in the bytes received:
+            // ExceptionTagAwareStream returns only the bytes before its opening marker and then throws the
+            // server error, so no byte of the block is decoded as row data, wherever the block starts. It also
+            // records the last bytes received for the lenient checks at the end of the body. This sits *below*
+            // the buffering stream on purpose: there it observes one read per buffer refill instead of one
+            // per scalar the reader decodes, which is the difference between searching a few bytes millions
+            // of times and searching a 64 KiB block a few times. The ring buffer then holds the last bytes
+            // received rather than the last bytes consumed — equivalent for this purpose, because
+            // TryExtractMidStreamException is only consulted once the body has ended (cleanly, or with an
+            // IOException), by which point the transport is drained and the server's trailing marker has been
+            // recorded.
             // It must stay *above* the decompressor, though: the server writes its exception marker into
             // the response body, so the marker only exists in the decoded plaintext.
             // leaveOpen: true because the stream below is owned by either httpResponse (uncompressed) or
@@ -141,18 +141,16 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
 
     internal ClickHouseType GetEffectiveClickHouseType(int ordinal)
     {
-        var type = RawTypes[ordinal];
-        return type is NullableType nt ? nt.UnderlyingType : type;
+        var type = TransparentWrapper.Unwrap(RawTypes[ordinal]);
+        return type is NullableType nullable ? TransparentWrapper.Unwrap(nullable.UnderlyingType) : type;
     }
 
     internal ClickHouseType GetClickHouseType(int ordinal) => RawTypes[ordinal];
 
     /// <summary>
-    /// Attempts to read the underlying integer ordinal of an <c>Enum8</c>/<c>Enum16</c> (or
-    /// <c>Nullable(Enum...)</c>) column for the current row. Enum columns materialize as their
-    /// string label, so the standard numeric accessors (<c>GetInt32</c>, <c>GetByte</c>, …) throw
-    /// <see cref="InvalidCastException"/> on them, matching ADO.NET's behavior for a string-backed
-    /// column; use this method to obtain the underlying wire ordinal instead.
+    /// Gets the ordinal of the current <c>Enum8</c> or <c>Enum16</c> value, including in nullable and simple
+    /// aggregate columns. Standard numeric accessors throw <see cref="InvalidCastException"/> for these values
+    /// because the reader materializes enums as string labels.
     /// </summary>
     /// <param name="ordinal">The zero-based column ordinal.</param>
     /// <param name="value">
@@ -161,7 +159,7 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
     /// configured read value converter (which transforms the string label, not the ordinal).
     /// </param>
     /// <returns>
-    /// <see langword="true"/> if the column is an <c>Enum8</c>/<c>Enum16</c> type and the current
+    /// <see langword="true"/> if the underlying type is <c>Enum8</c>/<c>Enum16</c> and the current
     /// value is a known label; otherwise <see langword="false"/> (a non-enum column, a
     /// <see cref="DBNull"/> value, or a value that is not a known enum label).
     /// </returns>
@@ -653,9 +651,9 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
 
         try
         {
-            // PeekChar is inside the try: a mid-stream failure truncates the body at a row
+            // HasNextRow is inside the try: a mid-stream failure truncates the body at a row
             // boundary too, so the end-of-stream probe can itself hit the truncation.
-            if (reader.PeekChar() == -1)
+            if (!HasNextRow())
             {
                 hasCurrentRow = false;
                 return false;
@@ -725,9 +723,9 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         hasCurrentRow = false;
         try
         {
-            // PeekChar is inside the try: a mid-stream failure truncates the body at a row
+            // HasNextRow is inside the try: a mid-stream failure truncates the body at a row
             // boundary too, so the end-of-stream probe can itself hit the truncation.
-            if (reader.PeekChar() == -1)
+            if (!HasNextRow())
                 return false; // End of stream reached
 
             // Built on the first row rather than in the ctor: the POCO fast path materializes straight
@@ -744,8 +742,9 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         // A mid-stream server failure truncates the HTTP body; reading past the truncation surfaces
         // as an IOException — EndOfStreamException for a buffered body, but HttpIOException
         // ("response ended prematurely") for a live streamed response. Both derive from IOException.
-        // When the server tagged the response (exceptionTagStream != null) the in-band exception block
-        // is captured in the ring buffer, so convert it to the real server error; otherwise re-throw.
+        // When the server tagged the response (exceptionTagStream != null), the stream has already thrown for a block
+        // in the server's framing. A block written another way can still be in the ring buffer: convert it to the
+        // server error; otherwise re-throw.
         catch (IOException) when (exceptionTagStream != null)
         {
             var serverEx = exceptionTagStream.TryExtractMidStreamException();
@@ -753,6 +752,41 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
                 throw serverEx;
             throw;
         }
+    }
+
+    /// <summary>
+    /// Peeks at the first byte of the next row. Returns false at the end of the body. When the server tagged the
+    /// response, throws the server's in-band exception if the body ends with its block, so that a body that ends with
+    /// it is not reported as a complete result.
+    /// </summary>
+    /// <remarks>
+    /// A block in the server's framing is found before this, in the bytes received (ExceptionTagAwareStream.Read), so
+    /// that none of its bytes is decoded as row data.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool HasNextRow()
+    {
+        if (reader.PeekChar() != -1)
+            return true;
+
+        if (exceptionTagStream != null)
+            ThrowIfBodyEndsWithExceptionBlock();
+        return false;
+    }
+
+    // The server breaks the body after the exception block, but something between it and the client (for example a
+    // proxy that re-frames the response) can end it cleanly. A block that the stream does not find (written without the
+    // server's exact framing) is decoded as rows until the body ends.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowIfBodyEndsWithExceptionBlock()
+    {
+        if (!exceptionTagStream.EndsWithClosingMarker())
+            return;
+
+        // The closing marker carries the tag, so the server reported an error even when a long message has pushed
+        // the opening marker out of the ring buffer.
+        throw exceptionTagStream.TryExtractMidStreamException()
+            ?? ClickHouseServerException.FromMidStreamException("Unknown error (could not parse exception message)");
     }
 
     // Runs at most once per reader, so it is kept out of Read() to leave that method small enough for the
