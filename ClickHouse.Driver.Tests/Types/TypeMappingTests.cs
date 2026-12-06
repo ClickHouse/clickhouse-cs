@@ -425,4 +425,14 @@ public class TypeMappingTests
         }
         ClassicAssert.IsEmpty(exceptions);
     }
+
+    [TestCase("SimpleAggregateFunction(groupUniqArrayArray(10), Array(UInt8))")]
+    [TestCase("SimpleAggregateFunction(quantile(0.5), Float64)")]
+    [TestCase("SimpleAggregateFunction(sum, UInt64)")]
+    public void ToString_OfSimpleAggregateFunction_KeepsParametersOfAggregateFunction(string type)
+    {
+        var parsed = TypeConverter.ParseClickHouseType(type, TypeSettings.Default);
+
+        Assert.That(parsed.ToString(), Is.EqualTo(type));
+    }
 }
