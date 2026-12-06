@@ -3451,10 +3451,11 @@ SELECT uniqMerge(c) FROM t;
 ```
 
 A state held in a `Dynamic` value can't be read directly either, and `-Merge` does not accept a
-`Dynamic` argument. To read the state's value, use `finalizeAggregation()`:
+`Dynamic` argument. `finalizeAggregation()` gives the value of each state. A `Dynamic` column can
+also hold other types, so select the states first:
 
 ```sql
-SELECT finalizeAggregation(d) FROM t;
+SELECT finalizeAggregation(d) FROM t WHERE dynamicType(d) LIKE 'AggregateFunction(%';
 ```
 
 ---

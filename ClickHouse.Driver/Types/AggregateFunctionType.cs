@@ -40,7 +40,7 @@ internal class AggregateFunctionType : ParameterizedType
 
         internal AggregateFunctionException(string function, bool dynamicValue)
             : base(dynamicValue
-                ? $"Unable to directly query a Dynamic value of type AggregateFunction({function}). Use finalizeAggregation() function to query this value"
+                ? $"Unable to directly query a state of type AggregateFunction({function}) held in a Dynamic value. Use finalizeAggregation() function on the state to query its value"
                 : $"Unable to directly query column with type AggregateFunction({function}). Use {function}Merge() function to query this value")
         {
         }
