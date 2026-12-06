@@ -54,7 +54,10 @@ public class StringExtensionsTests
 
     [TestCase("value", ExpectedResult = "`value`")]
     [TestCase("value-column", ExpectedResult = "`value-column`")]
-    [TestCase("n.a", ExpectedResult = "`n.a`")]
+    [TestCase("n.a", ExpectedResult = "`n`.`a`")]
+    [TestCase("`n`.a", ExpectedResult = "`n`.`a`")]
+    [TestCase("`n.a`", ExpectedResult = "`n.a`")]
+    [TestCase("FUNCTION f(x)", ExpectedResult = "`FUNCTION f(x)`")]
     [TestCase("back\\slash", ExpectedResult = "`back\\\\slash`")]
     [TestCase("back`tick", ExpectedResult = "`back\\`tick`")]
     [TestCase(" value ", ExpectedResult = "`value`")]

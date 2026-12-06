@@ -62,11 +62,21 @@ internal static class StringExtensions
     /// </summary>
     /// <param name="str">Possibly qualified, possibly already enclosed name</param>
     /// <returns>Name with every part enclosed</returns>
-    public static string EncloseQualifiedName(this string str)
-    {
-        if (string.IsNullOrEmpty(str) || TableFunction.IsMatch(str))
-            return str;
+    public static string EncloseQualifiedName(this string str) =>
+        string.IsNullOrEmpty(str) || TableFunction.IsMatch(str) ? str : EncloseParts(str);
 
+    /// <summary>
+    /// Encloses a column name of an INSERT column list in backticks, one part at a time, by the rules of
+    /// <see cref="EncloseQualifiedName"/>: a dotted name such as a Nested subcolumn (<c>n.a</c>) can be
+    /// quoted as a whole or part by part. A column name cannot be a table function.
+    /// </summary>
+    /// <param name="str">Column name, possibly dotted, possibly already enclosed</param>
+    /// <returns>Name with every part enclosed</returns>
+    public static string EncloseInsertColumnName(this string str) =>
+        string.IsNullOrEmpty(str) ? str : EncloseParts(str);
+
+    private static string EncloseParts(string str)
+    {
         var builder = new StringBuilder(str.Length + 4);
         var position = 0;
         while (true)
@@ -78,24 +88,6 @@ internal static class StringExtensions
             builder.Append('.');
             position = end + 1; // Skip the separator
         }
-    }
-
-    /// <summary>
-    /// Encloses a column name of an INSERT column list in backticks. A name the caller already quoted
-    /// (it starts and ends with the same backtick or double quote) is kept as written, also when it is
-    /// a dotted name such as <c>`n`.`a`</c>. Whitespace around the name is not a part of it, as in SQL.
-    /// </summary>
-    /// <param name="str">Column name, possibly already quoted</param>
-    /// <returns>Enclosed column name</returns>
-    public static string EncloseInsertColumnName(this string str)
-    {
-        if (string.IsNullOrEmpty(str))
-            return str;
-
-        var name = TrimWhitespace(str, 0, str.Length);
-        return name.Length >= 2 && (name[0] == '`' || name[0] == '"') && name[name.Length - 1] == name[0]
-            ? name
-            : EncloseBareName(name);
     }
 
     /// <summary>

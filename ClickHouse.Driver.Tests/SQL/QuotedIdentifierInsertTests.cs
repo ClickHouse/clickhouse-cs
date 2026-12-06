@@ -291,6 +291,23 @@ public class QuotedIdentifierInsertTests : AbstractConnectionTestFixture
     }
 
     /// <summary>
+    /// A column name can hold a dot, and a caller can have quoted only a part of it: the server reads
+    /// <c>`value`.column</c> as the column <c>value.column</c>.
+    /// </summary>
+    [Test]
+    public async Task InsertRawStreamAsync_PartlyQuotedDottedColumn_ShouldInsertRows()
+    {
+        var (table, quoted) = await CreateTableRequiringQuotingAsync("{0}", "id UInt64, `value.column` String");
+
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("1\ta\n"));
+        using var response = await client.InsertRawStreamAsync(
+            table, stream, "TSV", columns: new[] { "id", "`value`.column" });
+
+        Assert.That(response.IsSuccessStatusCode, Is.True);
+        Assert.That(await client.ExecuteScalarAsync($"SELECT `value.column` FROM {quoted}"), Is.EqualTo("a"));
+    }
+
+    /// <summary>
     /// A table function is SQL, not a table name, so it reaches the server as written.
     /// </summary>
     [Test]
