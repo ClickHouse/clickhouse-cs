@@ -243,7 +243,13 @@ internal static class EnumColumnCodec
         int omittedAfterFirst = 0;
         for (int i = 0; i < node.Arguments.Count; i++)
         {
-            (string label, long? ordinal) = ParseMember(node.Arguments[i].Name, node);
+            TypeNode argument = node.Arguments[i];
+            if (argument.HasArgumentList)
+            {
+                throw new FormatException($"Malformed enum member '{argument}' in type '{node}': expected a quoted label, not an argument list.");
+            }
+
+            (string label, long? ordinal) = ParseMember(argument.Name, node);
             if (i == 0)
             {
                 first = ordinal ?? first;

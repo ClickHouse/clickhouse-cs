@@ -146,7 +146,35 @@ public class EnumTypeTests
     [TestCase("Enum8('a' = 5, 'b', 'c' = 10, 'd')")]
     public void ParseClickHouseType_EnumMembersMixingBothForms_ThrowsFormatException(string typeString)
     {
+        Assert.That(
+            () => TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default),
+            Throws.TypeOf<FormatException>().With.Message.EndsWith("After the first member, either every member declares an ordinal or none does."));
+    }
+
+    // The server rejects these with SYNTAX_ERROR: a member is a quoted label and an optional ordinal.
+    [TestCase("Enum8('a'(), 'b')")]
+    [TestCase("Enum8('a'(1), 'b')")]
+    [TestCase("Enum8('a', 'b'())")]
+    [TestCase("Enum8('a' = 1, 'b'())")]
+    public void ParseClickHouseType_EnumMemberWithArgumentList_ThrowsFormatException(string typeString)
+    {
         Assert.Throws<FormatException>(() => TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default));
+    }
+
+    // Each expected type is the server's toTypeName() of the input (checked against 26.11): a bare Enum is an
+    // Enum16 when an ordinal, assigned ones included, does not fit in Int8.
+    [TestCase("Enum('a' = 127)", "Enum8('a' = 127)")]
+    [TestCase("Enum('a' = -128)", "Enum8('a' = -128)")]
+    [TestCase("Enum('a' = 128)", "Enum16('a' = 128)")]
+    [TestCase("Enum('a' = -129)", "Enum16('a' = -129)")]
+    [TestCase("Enum('a' = 1000, 'b' = 1001)", "Enum16('a' = 1000, 'b' = 1001)")]
+    [TestCase("Enum('a' = 127, 'b')", "Enum16('a' = 127, 'b' = 128)")]
+    [TestCase("Enum('one', 'zero' = 0, 'wide' = 256)", "Enum16('one' = 1, 'zero' = 0, 'wide' = 256)")]
+    public void ParseClickHouseType_BareEnum_PicksTheWidthTheServerWould(string typeString, string expected)
+    {
+        var type = TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default);
+
+        Assert.That(type.ToString(), Is.EqualTo(expected));
     }
 
     // The server rejects these with ARGUMENT_OUT_OF_BOUND (checked against 26.3, 26.8 and 26.10): when a member

@@ -129,6 +129,23 @@ public class EnumTypeWriteTests : AbstractConnectionTestFixture
         Assert.That(await client.ExecuteScalarAsync($"SELECT toString(e) FROM {table}"), Is.EqualTo(label));
     }
 
+    // The server types a bare Enum as Enum16 when an ordinal does not fit in Int8, so each value takes two bytes.
+    // An even row count is the case where a one-byte write is not refused, but stores fewer rows.
+    [TestCase("Enum('a' = 1000, 'b' = 1001)", "b")]
+    [TestCase("Enum('one', 'zero' = 0, 'wide' = 256)", "wide")]
+    public async Task InsertBinaryAsync_BareEnumColumnTypeWithAnInt16Ordinal_StoresEveryRow(string columnType, string label)
+    {
+        var table = CreateTableName();
+        await client.ExecuteNonQueryAsync($"CREATE TABLE {table} (e {columnType}) ENGINE Memory");
+        var options = new InsertOptions { ColumnTypes = new Dictionary<string, string> { ["e"] = columnType } };
+
+        await client.InsertBinaryAsync(table, ["e"], [[label], [label]], options);
+
+        Assert.That(
+            await client.ExecuteScalarAsync($"SELECT arrayStringConcat(groupArray(toString(e)), ',') FROM {table}"),
+            Is.EqualTo($"{label},{label}"));
+    }
+
     // A bare Enum8 in ColumnTypes resolves to a type without members, so the client has nothing to check against.
     [Test]
     public async Task InsertBinaryAsync_EnumColumnTypeWithoutMembers_WritesTheOrdinal()

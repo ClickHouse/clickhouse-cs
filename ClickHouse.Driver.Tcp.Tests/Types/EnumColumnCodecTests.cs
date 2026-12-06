@@ -32,7 +32,9 @@ public class EnumColumnCodecTests
         => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse("Enum8()")));
 
     [TestCase("Enum8('a' 1)")]
-    [TestCase("Enum8(x'a')")]
+    [TestCase("Enum8(z'a')")]
+    [TestCase("Enum8('a'(), 'b')")]
+    [TestCase("Enum8('a', 'b'(1))")]
     public void Create_MalformedMember_Throws(string type)
         => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse(type)));
 
@@ -67,12 +69,16 @@ public class EnumColumnCodecTests
 
     // The server rejects the first three with UNEXPECTED_AST_STRUCTURE (after the first member, either every
     // member declares an ordinal or none does) and the last with ARGUMENT_OUT_OF_BOUND ('b' is numbered 128).
-    [TestCase("Enum8('a', 'b' = 3, 'c')")]
-    [TestCase("Enum('a' = 5, 'b' = 7, 'c')")]
-    [TestCase("Enum8('a' = 5, 'b', 'c' = 10, 'd')")]
-    [TestCase("Enum8('a' = 127, 'b')")]
-    public void Resolve_EnumMembersMixingBothFormsOrNumberedOutOfRange_Throws(string type)
-        => Assert.Throws<FormatException>(() => ColumnCodecRegistry.Default.Resolve(type, ResolveContext.ForWrite));
+    private const string MixedFormsMessage = "after the first member, either every member declares an ordinal or none does.";
+
+    [TestCase("Enum8('a', 'b' = 3, 'c')", MixedFormsMessage)]
+    [TestCase("Enum('a' = 5, 'b' = 7, 'c')", MixedFormsMessage)]
+    [TestCase("Enum8('a' = 5, 'b', 'c' = 10, 'd')", MixedFormsMessage)]
+    [TestCase("Enum8('a' = 127, 'b')", "Enum8 ordinal 128 is out of the Int8 range [-128, 127].")]
+    public void Resolve_EnumMembersMixingBothFormsOrNumberedOutOfRange_Throws(string type, string expectedMessageEnd)
+        => Assert.That(
+            () => ColumnCodecRegistry.Default.Resolve(type, ResolveContext.ForWrite),
+            Throws.TypeOf<FormatException>().With.Message.EndsWith(expectedMessageEnd));
 
     [Test]
     public void Create_DuplicateLabel_Throws()

@@ -40,10 +40,13 @@ internal class EnumType : ParameterizedType
 
         switch (typeName)
         {
-            // The server types a bare Enum as Enum16 when an ordinal does not fit in Int8; this client reads it as
-            // Enum8 (issue #720).
+            // Like the server, a bare Enum is an Enum8 when every ordinal, assigned ones included, fits in Int8, and
+            // an Enum16 otherwise.
             case "Enum":
-                return new Enum8Type(ParseEnumMembers(node, "Enum16", short.MinValue, short.MaxValue));
+                var values = ParseEnumMembers(node, "Enum16", short.MinValue, short.MaxValue);
+                return values.Values.All(ordinal => ordinal is >= sbyte.MinValue and <= sbyte.MaxValue)
+                    ? new Enum8Type(values)
+                    : new Enum16Type(values);
             case "Enum8":
                 return new Enum8Type(ParseEnumMembers(node, typeName, sbyte.MinValue, sbyte.MaxValue));
             case "Enum16":
@@ -89,7 +92,7 @@ internal class EnumType : ParameterizedType
     // parsed as before: 26.3 accepts an ordinal outside the range there and wraps it, as the writers do.
     private static Dictionary<string, int> ParseEnumMembers(SyntaxTreeNode node, string rangeName, int min, int max)
     {
-        var members = node.ChildNodes.Select(cn => ParseEnumMember(cn.Value)).ToList();
+        var members = node.ChildNodes.Select(ParseEnumMember).ToList();
 
         var omittedAfterFirst = members.Skip(1).Count(member => member.Ordinal is null);
         if (omittedAfterFirst != 0 && omittedAfterFirst != members.Count - 1)
@@ -128,8 +131,14 @@ internal class EnumType : ParameterizedType
         return values;
     }
 
-    private static (string Label, int? Ordinal) ParseEnumMember(string value)
+    private static (string Label, int? Ordinal) ParseEnumMember(SyntaxTreeNode member)
     {
+        var value = member.Value;
+
+        // A member is a quoted label and an optional '= ordinal', never an argument list such as 'a'().
+        if (member.HasArgumentList)
+            throw new FormatException($"Invalid enum member definition: {value}()");
+
         // The '=' that separates the ordinal is outside the quoted label, which can contain '=' itself.
         var labelEnd = value.Length > 0 && value[0] == '\'' ? ClosingQuoteIndex(value) : -1;
         if (labelEnd > 0 && labelEnd == value.Length - 1)
