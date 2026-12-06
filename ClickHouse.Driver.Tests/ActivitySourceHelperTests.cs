@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
+using ClickHouse.Driver.ADO;
 using ClickHouse.Driver.Diagnostic;
 
 namespace ClickHouse.Driver.Tests;
@@ -9,6 +10,8 @@ namespace ClickHouse.Driver.Tests;
 [TestFixture]
 public class ActivitySourceHelperTests : AbstractConnectionTestFixture
 {
+    private const string DatabaseHeader = "X-ClickHouse-Database";
+
     private bool originalIncludeSql;
     private int originalStatementLength;
 
@@ -78,9 +81,7 @@ public class ActivitySourceHelperTests : AbstractConnectionTestFixture
     public async Task ExecuteScalarAsync_ConfiguredAndQueryOptionsDatabase_SetsDbNameToDatabaseSentWithRequest(
         string configuredDatabase, string queryDatabase, string expectedDbName)
     {
-        var settings = TestUtilities.GetTestClickHouseClientSettings();
-        settings.Database = configuredDatabase;
-        using var queryClient = new ClickHouseClient(settings);
+        using var queryClient = CreateClient(configuredDatabase);
 
         var spans = new List<Activity>();
         using var listener = ListenToDriverSpans(spans);
@@ -90,21 +91,65 @@ public class ActivitySourceHelperTests : AbstractConnectionTestFixture
         Assert.That(spans.Single().GetTagItem("db.name"), Is.EqualTo(expectedDbName));
     }
 
-    [Test]
-    public async Task InsertBinaryAsync_WithInsertOptionsDatabase_SetsDbNameToInsertDatabaseOnEverySpan()
+    public enum DatabaseOverride
     {
-        var table = CreateTableName();
-        await client.ExecuteNonQueryAsync($"CREATE TABLE {table} (x UInt32) ENGINE = Memory");
-        var bareTable = TestUtilities.BareTableName(table);
+        ClientCustomSetting,
+        ClientCustomHeader,
+        QueryCustomSetting,
+        QueryCustomHeader,
+    }
+
+    [TestCase(DatabaseOverride.ClientCustomSetting)]
+    [TestCase(DatabaseOverride.ClientCustomHeader)]
+    [TestCase(DatabaseOverride.QueryCustomSetting)]
+    [TestCase(DatabaseOverride.QueryCustomHeader)]
+    public async Task ExecuteScalarAsync_DatabaseCustomSettingOrHeader_SetsDbNameToDatabaseServerSelects(DatabaseOverride source)
+    {
+        var customHeaders = new Dictionary<string, string>(TestUtilities.GetTestCustomHeaders());
+        if (source == DatabaseOverride.ClientCustomHeader)
+            customHeaders[DatabaseHeader] = "system";
+        var settings = new ClickHouseClientSettings(TestUtilities.GetTestClickHouseClientSettings()) { CustomHeaders = customHeaders };
+        settings.Database = "default";
+        if (source == DatabaseOverride.ClientCustomSetting)
+            settings.CustomSettings["database"] = "system";
+        using var queryClient = new ClickHouseClient(settings);
+
+        var options = new QueryOptions
+        {
+            Database = "default",
+            CustomSettings = source == DatabaseOverride.QueryCustomSetting
+                ? new Dictionary<string, object> { ["database"] = "system" }
+                : null,
+            CustomHeaders = source == DatabaseOverride.QueryCustomHeader
+                ? new Dictionary<string, string> { [DatabaseHeader] = "system" }
+                : null,
+        };
 
         var spans = new List<Activity>();
         using var listener = ListenToDriverSpans(spans);
 
-        await client.InsertBinaryAsync(
-            bareTable,
-            ["x"],
-            [[1u]],
-            new InsertOptions { Database = TestUtilities.TestDatabase });
+        var serverDatabase = await queryClient.ExecuteScalarAsync("SELECT currentDatabase()", options: options);
+
+        Assert.That(serverDatabase, Is.EqualTo("system"));
+        Assert.That(spans.Single().GetTagItem("db.name"), Is.EqualTo("system"));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task InsertBinaryAsync_WithInsertOptionsDatabaseOrHeader_SetsDbNameToInsertDatabaseOnEverySpan(bool useDatabaseHeader)
+    {
+        var table = CreateTableName();
+        await client.ExecuteNonQueryAsync($"CREATE TABLE {table} (x UInt32) ENGINE = Memory");
+        var bareTable = TestUtilities.BareTableName(table);
+        using var insertClient = CreateClient("system");
+        var options = useDatabaseHeader
+            ? new InsertOptions { CustomHeaders = new Dictionary<string, string> { [DatabaseHeader] = TestUtilities.TestDatabase } }
+            : new InsertOptions { Database = TestUtilities.TestDatabase };
+
+        var spans = new List<Activity>();
+        using var listener = ListenToDriverSpans(spans);
+
+        await insertClient.InsertBinaryAsync(bareTable, ["x"], [[1u]], options);
 
         Assert.That(
             spans.Select(s => (s.OperationName, s.GetTagItem("db.name"))),
@@ -118,7 +163,8 @@ public class ActivitySourceHelperTests : AbstractConnectionTestFixture
     [Test]
     public async Task ExecuteScalarAsync_AfterChangeDatabase_SetsDbNameToSelectedDatabase()
     {
-        using var conn = client.CreateConnection();
+        using var connectionClient = CreateClient(TestUtilities.TestDatabase);
+        using var conn = connectionClient.CreateConnection();
         await conn.OpenAsync();
         conn.ChangeDatabase("system");
         using var command = conn.CreateCommand("SELECT currentDatabase()");
@@ -130,6 +176,13 @@ public class ActivitySourceHelperTests : AbstractConnectionTestFixture
 
         Assert.That(serverDatabase, Is.EqualTo("system"));
         Assert.That(spans.Single().GetTagItem("db.name"), Is.EqualTo("system"));
+    }
+
+    private static ClickHouseClient CreateClient(string database)
+    {
+        var settings = TestUtilities.GetTestClickHouseClientSettings();
+        settings.Database = database;
+        return new ClickHouseClient(settings);
     }
 
     private static ActivityListener ListenToDriverSpans(List<Activity> spans)

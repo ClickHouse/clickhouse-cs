@@ -325,9 +325,9 @@ public sealed class ClickHouseClient : IClickHouseClient
         bool rawBody = false,
         CancellationToken cancellationToken = default)
     {
-        var uriBuilder = CreateUriBuilder(queryOverride: options);
+        using var activity = this.StartActivity("PostSqlQueryAsync");
 
-        using var activity = this.StartActivity("PostSqlQueryAsync", uriBuilder.Database);
+        var uriBuilder = CreateUriBuilder(queryOverride: options);
 
         var logger = GetLogger(ClickHouseLogCategories.Command);
         var isDebugLoggingEnabled = logger?.IsEnabled(LogLevel.Debug) ?? false;
@@ -352,6 +352,7 @@ public sealed class ClickHouseClient : IClickHouseClient
                 options,
                 rawBody);
 
+        activity.SetDatabase(postMessage, uriBuilder);
         activity.SetQuery(sql);
 
         HttpResponseMessage response = null;
@@ -981,16 +982,17 @@ public sealed class ClickHouseClient : IClickHouseClient
 
     private async Task<HttpResponseMessage> PostStreamAsync(string sql, HttpContent content, string contentEncoding, QueryOptions queryOptions, CancellationToken token)
     {
-        var builder = CreateUriBuilder(sql, queryOptions);
-
-        using var activity = this.StartActivity("PostStreamAsync", builder.Database);
+        using var activity = this.StartActivity("PostStreamAsync");
         activity.SetQuery(sql);
+
+        var builder = CreateUriBuilder(sql, queryOptions);
 
         using var postMessage = CreatePostStreamRequest(builder, queryOptions);
         // rawBody: this method returns the HttpResponseMessage itself — PostStreamAsync and
         // InsertRawStreamAsync are public — so its body belongs to the caller, exactly like a raw result,
         // so it advertises no codec rather than one the caller never asked for and nothing would decode.
         AddDefaultHttpHeaders(postMessage.Headers, queryOptions, rawBody: true);
+        activity.SetDatabase(postMessage, builder);
 
         postMessage.Content = content;
         postMessage.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");

@@ -2476,7 +2476,7 @@ Each span includes standard OpenTelemetry database attributes plus ClickHouse-sp
 | Attribute | Description |
 |-----------|-------------|
 | `db.system` | Always `"clickhouse"` |
-| `db.name` | Database sent with the request: `QueryOptions.Database` / `InsertOptions.Database` when set (for `ClickHouseCommand`, the database selected with `ClickHouseConnection.ChangeDatabase`), otherwise the client's `Database` setting. Empty when neither is set |
+| `db.name` | Database that the request selects. The first that is set of: an `X-ClickHouse-Database` custom header (the server prefers it to the other values), a `database` custom setting (per query, then per client), `QueryOptions.Database` / `InsertOptions.Database` (for `ClickHouseCommand`, the database selected with `ClickHouseConnection.ChangeDatabase`), the client's `Database` setting. Empty when none is set |
 | `db.user` | Username |
 | `db.statement` | SQL query (if enabled) |
 | `db.clickhouse.read_rows` | Rows read by the query |

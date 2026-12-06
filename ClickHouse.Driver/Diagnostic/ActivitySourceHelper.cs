@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
+using System.Net.Http;
 using System.Reflection;
 using ClickHouse.Driver.ADO;
 
@@ -23,14 +25,11 @@ internal static class ActivitySourceHelper
     private const string TagResultRows = "db.clickhouse.result_rows";
     private const string TagResultBytes = "db.clickhouse.result_bytes";
     private const string TagElapsedNs = "db.clickhouse.elapsed_ns";
+    private const string DatabaseHeader = "X-ClickHouse-Database";
 
     internal static ActivitySource ActivitySource { get; } = CreateActivitySource();
 
-    /// <summary>
-    /// Starts a client activity. <paramref name="database"/> is the database sent with the request, reported as
-    /// <c>db.name</c>; when it is <c>null</c>, the client's configured database is reported.
-    /// </summary>
-    internal static Activity StartActivity(this ClickHouseClient client, string name, string database = null)
+    internal static Activity StartActivity(this ClickHouseClient client, string name)
     {
         if (client is null) throw new ArgumentNullException(nameof(client));
         if (string.IsNullOrEmpty(name)) throw new ArgumentNullException(nameof(name));
@@ -42,12 +41,26 @@ internal static class ActivitySourceHelper
             activity.SetTag(TagThreadId, Environment.CurrentManagedThreadId.ToString(CultureInfo.InvariantCulture));
             activity.SetTag(TagDbSystem, "clickhouse");
             activity.SetTag(TagDbConnectionString, client.RedactedConnectionString);
-            activity.SetTag(TagDbName, database ?? client.Settings.Database);
+            activity.SetTag(TagDbName, client.Settings.Database);
             activity.SetTag(TagUser, client.Settings.Username);
             activity.SetTag(TagService, $"{client.ServerUri.Host}:{client.ServerUri.Port}{client.ServerUri.AbsolutePath}");
         }
 
         return activity;
+    }
+
+    /// <summary>
+    /// Sets <c>db.name</c> to the database that <paramref name="request"/> selects: its
+    /// <c>X-ClickHouse-Database</c> header when that is not empty, because the server prefers the header to
+    /// the URL parameter, else the <c>database</c> URL parameter of <paramref name="uriBuilder"/>.
+    /// </summary>
+    internal static void SetDatabase(this Activity activity, HttpRequestMessage request, ClickHouseUriBuilder uriBuilder)
+    {
+        if (activity is null || !activity.IsAllDataRequested)
+            return;
+
+        var header = request.Headers.TryGetValues(DatabaseHeader, out var values) ? values.FirstOrDefault() : null;
+        activity.SetTag(TagDbName, string.IsNullOrEmpty(header) ? uriBuilder.EffectiveDatabase : header);
     }
 
     internal static void SetQuery(this Activity activity, string sql)
