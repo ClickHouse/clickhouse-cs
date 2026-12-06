@@ -138,6 +138,65 @@ public class SqlParameterTypeExtractorTests
         });
     }
 
+    [TestCase("Decimal(9, 2)", "Decimal(9,2)")]
+    [TestCase("Map(String, UInt64)", "Map(String,UInt64)")]
+    [TestCase("Nullable(String)", "Nullable( String )")]
+    [TestCase("DateTime", "datetime")]
+    [TestCase("Bool", "Boolean")]
+    [TestCase("Int64", "BIGINT")]
+    [TestCase("Array(Nullable(Int64))", "array(nullable(bigint))")]
+    [TestCase("Enum8('a' = 1)", "Enum8('a'=1)")]
+    [TestCase("Enum8('a'=1, 'b'=2)", "Enum8( 'a' = 1 , 'b' = 2 )")]
+    [TestCase("Tuple(x Int64)", "Tuple(x BIGINT)")]
+    [TestCase("Tuple(x Int64, y Array(Int32))", "tuple(x bigint, y array(int))")]
+    [TestCase("Tuple(`a b` Int64)", "Tuple(`a b` BIGINT)")]
+    [TestCase("Tuple(`x` Int64)", "Tuple(`x` BIGINT)")]
+    [TestCase("JSON(SKIP a.b)", "JSON(skip a.b)")]
+    [TestCase("JSON(SKIP REGEXP '^a')", "json(Skip regexp '^a')")]
+    [TestCase("JSON(max_dynamic_paths = 8)", "JSON(max_dynamic_paths=8)")]
+    [TestCase("JSON(max_dynamic_types=3)", "JSON(MAX_DYNAMIC_TYPES = 3)")]
+    [TestCase("JSON(a.b Int64, SKIP `x y`)", "JSON(a.b BIGINT, skip `x y`)")]
+    [TestCase("Array(JSON(a JSON(SKIP b)))", "array(json(a json(skip b)))")]
+    [TestCase("Tuple(x JSON(SKIP a))", "Tuple(x json(skip a))")]
+    public void ExtractTypeHints_SameParameterWithDifferentSpellingOfSameType_DoesNotThrow(string first, string second)
+    {
+        Dictionary<string, string> hints = SqlParameterTypeExtractor.ExtractTypeHints(
+            $"SELECT {{val:{first}}}, {{val:{second}}}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(hints, Has.Count.EqualTo(1));
+            Assert.That(hints, Contains.Key("val"));
+        });
+    }
+
+    [TestCase("Decimal(9, 2)", "Decimal(9, 3)")]
+    [TestCase("Int32", "UInt32")]
+    [TestCase("Enum8('a' = 1)", "Enum8('A' = 1)")]
+    [TestCase("Array(Int32)", "Array(String)")]
+    [TestCase("Tuple(x Int64)", "Tuple(X Int64)")]
+    [TestCase("Tuple(`a` Int64)", "Tuple(`A` Int64)")]
+    [TestCase("Tuple(x Int64)", "Tuple(x String)")]
+    [TestCase("Enum8('a' = 1)", "Enum8('a' = 2)")]
+    [TestCase("JSON(SKIP a.b)", "JSON(SKIP A.B)")]
+    [TestCase("JSON(SKIP REGEXP '^a')", "JSON(SKIP REGEXP '^A')")]
+    [TestCase("JSON(SKIP REGEXP '^a b')", "JSON(SKIP REGEXP '^a B')")]
+    [TestCase("JSON(SKIP `a b`)", "JSON(SKIP `a B`)")]
+    [TestCase("JSON(SKIP regexp)", "JSON(SKIP REGEXP)")]
+    [TestCase("JSON(a.b Int64)", "JSON(A.B Int64)")]
+    [TestCase("JSON(`a b` Int64)", "JSON(`a B` Int64)")]
+    [TestCase("JSON(max_dynamic_paths=8)", "JSON(max_dynamic_paths=9)")]
+    [TestCase("JSON(max_dynamic_paths=8)", "JSON(max_dynamic_types=8)")]
+    [TestCase("Tuple(x\nInt64)", "Tuple(X\nInt64)")]
+    [TestCase("Tuple(SKIP Int64)", "Tuple(skip Int64)")]
+    public void ExtractTypeHints_SameParameterWithDifferentTypesOfSimilarSpelling_ThrowsArgumentException(string first, string second)
+    {
+        ArgumentException ex = Assert.Throws<ArgumentException>(
+            () => SqlParameterTypeExtractor.ExtractTypeHints($"SELECT {{val:{first}}}, {{val:{second}}}"));
+
+        Assert.That(ex.Message, Does.Contain("Parameter 'val' has conflicting type hints"));
+    }
+
     // A commented-out hint must not override, or conflict with, the real one.
     [TestCase("SELECT {val:Int32} -- {val:String}")]
     [TestCase("SELECT {val:Int32} --{val:String}")]
@@ -339,5 +398,18 @@ public class SqlParameterTypeExtractorTests
             Assert.That(hints, Has.Count.EqualTo(1));
             Assert.That(hints["p"], Is.EqualTo("Int32"));
         });
+    }
+
+    [Test]
+    public void ExtractTypeHints_SameTypeWithTextAfterTheArgumentList_IsTreatedAsConflicting()
+    {
+        // A hint with text after a closing parenthesis, such as the MySQL style INT(11) UNSIGNED, is only
+        // equal to an identical hint. Telling its spellings apart is not supported, so the check stays strict.
+        var ex = Assert.Throws<ArgumentException>(
+            () => SqlParameterTypeExtractor.ExtractTypeHints("SELECT {val:INT(11) UNSIGNED}, {val:int(11) unsigned}"));
+        Assert.That(ex.Message, Does.Contain("Parameter 'val' has conflicting type hints"));
+
+        var hints = SqlParameterTypeExtractor.ExtractTypeHints("SELECT {val:INT(11) UNSIGNED}, {val:INT(11) UNSIGNED}");
+        Assert.That(hints["val"], Is.EqualTo("INT(11) UNSIGNED"));
     }
 }

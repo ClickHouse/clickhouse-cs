@@ -634,6 +634,14 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+A parameter can appear more than once. Repeated hints for one name must describe the same type. Spelling
+does not matter: the case of the type name, spaces, and aliases (`Int64` and `BIGINT`, `Bool` and `Boolean`)
+give equal hints. The same holds for the types inside `Array`, `Tuple`, `Map` and similar, and for the spaces
+around `=` in `Enum` values. Names and labels are compared exactly: the field names of a `Tuple` and the
+labels of an `Enum` are case-sensitive. In `JSON` types, keywords such as `SKIP` and `max_dynamic_paths` can
+be written in any case, while paths and `SKIP REGEXP` patterns are compared exactly. Hints for different
+types, such as `Int32` and `UInt32`, throw an `ArgumentException`. Hints with text after a closing parenthesis, such as the MySQL style `INT(11) UNSIGNED`, are only equal to an identical hint, so `INT(11) UNSIGNED` and `int(11) unsigned` conflict.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When
