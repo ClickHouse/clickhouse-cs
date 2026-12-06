@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
 using ClickHouse.Driver.Diagnostic;
+using ClickHouse.Driver.Tests.Attributes;
 
 namespace ClickHouse.Driver.Tests;
 
@@ -97,9 +98,18 @@ public class ActivitySourceHelperTests : AbstractConnectionTestFixture
     [TestCase("default", null, null, null, "system")]
     [TestCase("default", "default", "system", null, null)]
     [TestCase("default", null, "default", null, "system")]
-    [TestCase("system", null, null, null, "")]
     [TestCase("default", null, null, null, " system ")]
-    public async Task ExecuteScalarAsync_DatabaseCustomSettingOrHeader_SetsDbNameToDatabaseServerSelects(
+    public Task ExecuteScalarAsync_DatabaseCustomSettingOrHeader_SetsDbNameToDatabaseServerSelects(
+        string queryDatabase, string clientSetting, string querySetting, string clientHeader, string queryHeader) =>
+        AssertDbNameIsSystemDatabaseAsync(queryDatabase, clientSetting, querySetting, clientHeader, queryHeader);
+
+    // ClickHouse 26.3 does not ignore an empty header: it selects no database.
+    [Test]
+    [FromVersion(26, 8)]
+    public Task ExecuteScalarAsync_EmptyDatabaseHeader_SetsDbNameToUrlDatabase() =>
+        AssertDbNameIsSystemDatabaseAsync("system", null, null, null, "");
+
+    private static async Task AssertDbNameIsSystemDatabaseAsync(
         string queryDatabase, string clientSetting, string querySetting, string clientHeader, string queryHeader)
     {
         var customHeaders = new Dictionary<string, string>(TestUtilities.GetTestCustomHeaders());
