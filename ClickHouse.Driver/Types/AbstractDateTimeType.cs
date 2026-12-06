@@ -92,21 +92,23 @@ internal abstract class AbstractDateTimeType : ParameterizedType,
     private DateTimeOffset CoerceToDateTimeOffset(string value)
     {
         var text = TruncateFraction(value);
-        if (!DateTime.TryParseExact(text, StringFormats, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
-            throw new FormatException($"Cannot parse '{value}' as {this}: expected yyyy-MM-dd or yyyy-MM-dd HH:mm:ss[.fffffff][Z|±hh:mm]");
+        // AdjustToUniversal: a string with an offset or 'Z' gives a Utc kind, never a machine-local time (which
+        // can fall outside the DateTime range); a string with neither keeps the Unspecified kind.
+        if (!DateTime.TryParseExact(text, StringFormats, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsed))
+            throw new FormatException($"Cannot parse '{value}' as {this}: expected yyyy-MM-dd or yyyy-MM-dd[ |T]HH:mm:ss[.fraction][Z|±hh:mm]");
 
-        // RoundtripKind leaves the kind Unspecified only for a string carrying neither an offset nor 'Z'.
-        // Such a string is wall-clock time, which the DateTime overload resolves in the column timezone.
-        // A string that does carry an offset denotes an instant, so read it as a DateTimeOffset to keep
-        // that offset rather than the machine-local one DateTime.Parse converts it to.
+        // An Unspecified string is wall-clock time, which the DateTime overload resolves in the column timezone.
+        // A string with an offset denotes an instant: read it as a DateTimeOffset, which also keeps the string's
+        // own offset, so that a Date column takes the date of that offset, as for a DateTimeOffset value.
         return parsed.Kind == DateTimeKind.Unspecified
             ? CoerceToDateTimeOffset(parsed)
             : DateTimeOffset.ParseExact(text, StringFormats, CultureInfo.InvariantCulture, DateTimeStyles.None);
     }
 
     /// <summary>
-    /// Cuts fractional seconds to the 7 digits (100 ns) that <see cref="DateTime"/> holds. The parser would
-    /// round the surplus digits instead, which can move the value into the next second, or the next day.
+    /// Cuts fractional seconds to the 7 digits (100 ns) that <see cref="DateTime"/> holds, so that a
+    /// <c>DateTime64(8)</c> or <c>DateTime64(9)</c> string parses. Cutting, not rounding, keeps a value such as
+    /// <c>23:59:59.999999999</c> in its own second and day.
     /// </summary>
     private static string TruncateFraction(string value)
     {
