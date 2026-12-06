@@ -105,7 +105,7 @@ public class ActivitySourceHelperTests : AbstractConnectionTestFixture
 
     // ClickHouse 26.3 does not ignore an empty header: it selects no database.
     [Test]
-    [FromVersion(26, 8)]
+    [IgnoreInVersion(26, 3)]
     public Task ExecuteScalarAsync_EmptyDatabaseHeader_SetsDbNameToUrlDatabase() =>
         AssertDbNameIsSystemDatabaseAsync("system", null, null, null, "");
 
