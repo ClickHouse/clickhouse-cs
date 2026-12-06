@@ -48,7 +48,7 @@ internal class DateTime64Type : AbstractDateTimeType, IInstantReader
     // shares one wire read.
     private Instant ReadInstant(ExtendedBinaryReader reader) => ToInstant(reader.ReadInt64());
 
-    Instant IInstantReader.ReadInstant(ExtendedBinaryReader reader) => ReadInstant(reader);
+    long IInstantReader.ReadWireValue(ExtendedBinaryReader reader) => reader.ReadInt64();
 
     // Scales finer than a .NET tick reach the Int64 limit inside the DateTime range (DateTime64(9): 1677 to 2262),
     // so check before scaling up: an unchecked multiply would wrap and write a different instant.

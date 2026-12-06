@@ -262,17 +262,19 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         if (GetEffectiveClickHouseType(ordinal) is not AbstractDateTimeType adt)
             throw new InvalidCastException();
 
-        // Prefer the instant the column's slot kept while decoding. Coercing the wall-clock DateTime back
-        // into the column timezone cannot recover it: during a DST fall-back hour the same wall clock
+        // A Utc or Local value names one instant, so coercing it loses nothing; a column timezone at offset zero
+        // decodes to Utc. An Unspecified wall clock does not: during a DST fall-back hour the same wall clock
         // occurs at two offsets, and the lenient resolution used for a wall clock always picks the earlier
-        // one, returning a different instant for the second occurrence. A read-value converter can replace
-        // the decoded value, so pass what the caller sees when one is in play.
-        var visibleValue = readValueConverter == null ? (DateTime?)null : GetDateTime(ordinal);
-        if (CapturingReader(Slot(ordinal)) is InstantCapturingReader capturing &&
-            capturing.TryGetDateTimeOffset(visibleValue, out var dto))
+        // one, returning a different instant for the second occurrence. For such a value, prefer the instant
+        // the column's slot kept while decoding. A read-value converter can replace the decoded value, so pass
+        // what the caller sees when one is in play.
+        var value = GetDateTime(ordinal);
+        if (value.Kind == DateTimeKind.Unspecified &&
+            CapturingReader(Slot(ordinal)) is InstantCapturingReader capturing &&
+            capturing.TryGetDateTimeOffset(readValueConverter == null ? null : value, out var dto))
             return dto;
 
-        return adt.CoerceToDateTimeOffset(visibleValue ?? GetDateTime(ordinal));
+        return adt.CoerceToDateTimeOffset(value);
     }
 
     // Only a column that decodes an instant has one; Date/Date32 and a NULL cell have none, and both fall

@@ -1405,6 +1405,15 @@ public class ReadDateTimeOffsetAmbiguousDstTests : AbstractConnectionTestFixture
             $"SELECT CAST(toTimeZone(toDateTime({SecondOccurrence}, 'UTC'), 'America/New_York') AS Nullable(DateTime('America/New_York')))",
             SecondOccurrence, TimeSpan.FromHours(-5))
             .SetName("ReadDateTimeOffset_NullableDateTime_SecondOccurrence");
+        // Wire-transparent wrappers decode through the same slot as the type they wrap.
+        yield return new TestCaseData(
+            $"SELECT toLowCardinality(toTimeZone(toDateTime({SecondOccurrence}, 'UTC'), 'America/New_York')) SETTINGS allow_suspicious_low_cardinality_types = 1",
+            SecondOccurrence, TimeSpan.FromHours(-5))
+            .SetName("ReadDateTimeOffset_LowCardinalityDateTime_SecondOccurrence");
+        yield return new TestCaseData(
+            $"SELECT CAST(toTimeZone(toDateTime({SecondOccurrence}, 'UTC'), 'America/New_York') AS SimpleAggregateFunction(max, DateTime('America/New_York')))",
+            SecondOccurrence, TimeSpan.FromHours(-5))
+            .SetName("ReadDateTimeOffset_SimpleAggregateFunctionDateTime_SecondOccurrence");
 
         // Contrast cases: the first occurrence of the same wall clock already agreed with the
         // stored instant and must keep its -04:00 offset.
@@ -1540,6 +1549,45 @@ public class ReadDateTimeOffsetAmbiguousDstTests : AbstractConnectionTestFixture
         {
             Assert.That(reader.IsDBNull(0), Is.True);
             Assert.That(() => reader.GetDateTimeOffset(0), Throws.InstanceOf<InvalidCastException>());
+        });
+    }
+
+    // (Kind the converter gives the value, expected result as a function of the converted wall clock)
+    private static IEnumerable<TestCaseData> KindConverterCases()
+    {
+        // A Utc or Local value names one instant: GetDateTimeOffset returns that instant, as it did before the fix.
+        yield return new TestCaseData(DateTimeKind.Utc, new DateTimeOffset(DateTime.SpecifyKind(AmbiguousWallClock, DateTimeKind.Utc)))
+            .SetName("ReadDateTimeOffset_WithConverterToUtc_ReturnsTheConvertedInstant");
+        yield return new TestCaseData(DateTimeKind.Local, new DateTimeOffset(DateTime.SpecifyKind(AmbiguousWallClock, DateTimeKind.Local)))
+            .SetName("ReadDateTimeOffset_WithConverterToLocal_ReturnsTheConvertedInstant");
+        // Contrast case: a converter that leaves the value as decoded keeps the stored instant and its offset.
+        yield return new TestCaseData(DateTimeKind.Unspecified, DateTimeOffset.FromUnixTimeSeconds(SecondOccurrence).ToOffset(TimeSpan.FromHours(-5)))
+            .SetName("ReadDateTimeOffset_WithConverterKeepingUnspecified_ReturnsTheStoredInstant");
+    }
+
+    /// <summary>
+    /// A read-value converter that changes only the <see cref="DateTime.Kind"/> of the decoded wall clock gives
+    /// the caller a different instant, so GetDateTimeOffset must agree with that converted value and not report
+    /// the stored instant behind it.
+    /// </summary>
+    [TestCaseSource(nameof(KindConverterCases))]
+    public async Task ReadDateTimeOffset_WithConverterChangingOnlyKind_FollowsTheConvertedValue(DateTimeKind kind, DateTimeOffset expected)
+    {
+        var settings = new ClickHouseClientSettings(TestUtilities.GetTestClickHouseClientSettings())
+        {
+            ReadValueConverter = new DictionaryReadValueConverter().For<DateTime>(dt => DateTime.SpecifyKind(dt, kind)),
+        };
+        using var client = new ClickHouseClient(settings);
+        using var reader = (ClickHouseDataReader)await client.ExecuteReaderAsync(
+            $"SELECT toTimeZone(toDateTime({SecondOccurrence}, 'UTC'), 'America/New_York')");
+        Assert.That(reader.Read(), Is.True);
+
+        var dto = reader.GetDateTimeOffset(0);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(dto.UtcDateTime, Is.EqualTo(expected.UtcDateTime), "instant");
+            Assert.That(dto.Offset, Is.EqualTo(expected.Offset), "offset");
         });
     }
 

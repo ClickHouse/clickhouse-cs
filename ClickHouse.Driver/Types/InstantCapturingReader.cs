@@ -1,6 +1,5 @@
 using System;
 using ClickHouse.Driver.Formats;
-using NodaTime;
 
 namespace ClickHouse.Driver.Types;
 
@@ -20,7 +19,8 @@ internal sealed class InstantCapturingReader : ITypedReader<DateTime>
     private readonly AbstractDateTimeType type;
     private readonly IInstantReader instantReader; // Same object as type; typed separately to avoid a per-row cast
 
-    private Instant captured;
+    // The current row's wire count, converted to an instant only when one is asked for (see IInstantReader).
+    private long capturedWireValue;
 
     private InstantCapturingReader(AbstractDateTimeType type, IInstantReader instantReader)
     {
@@ -45,8 +45,9 @@ internal sealed class InstantCapturingReader : ITypedReader<DateTime>
     /// </summary>
     public DateTime ReadValue(ExtendedBinaryReader reader)
     {
-        captured = instantReader.ReadInstant(reader);
-        return type.ToDateTime(captured);
+        var wireValue = instantReader.ReadWireValue(reader);
+        capturedWireValue = wireValue;
+        return type.ToDateTime(instantReader.ToInstant(wireValue));
     }
 
     /// <summary>
@@ -54,17 +55,24 @@ internal sealed class InstantCapturingReader : ITypedReader<DateTime>
     /// instant and giving it the offset that instant actually had.
     /// <paramref name="visibleValue"/> is the value the caller sees when it can differ from the decoded one
     /// (an <see cref="ADO.Readers.IReadValueConverter"/> can replace it); the captured instant is used only
-    /// while it still describes that value, so a converter that changes the value falls back to coercion.
+    /// while that value is still exactly the decoded one, so a converter that changes the value or only its
+    /// <see cref="DateTime.Kind"/> falls back to coercion. <see cref="DateTime"/> equality ignores
+    /// <see cref="DateTime.Kind"/>, so the kind is compared on its own.
     /// </summary>
     internal bool TryGetDateTimeOffset(DateTime? visibleValue, out DateTimeOffset result)
     {
-        if (visibleValue is DateTime visible && type.ToDateTime(captured) != visible)
+        var instant = instantReader.ToInstant(capturedWireValue);
+        if (visibleValue is DateTime visible)
         {
-            result = default;
-            return false;
+            var decoded = type.ToDateTime(instant);
+            if (decoded != visible || decoded.Kind != visible.Kind)
+            {
+                result = default;
+                return false;
+            }
         }
 
-        result = type.ToDateTimeOffset(captured);
+        result = type.ToDateTimeOffset(instant);
         return true;
     }
 }

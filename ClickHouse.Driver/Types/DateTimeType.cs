@@ -25,7 +25,9 @@ internal class DateTimeType : AbstractDateTimeType, IInstantReader
 
     protected override DateTimeOffset ReadDateTimeOffset(ExtendedBinaryReader reader) => ToDateTimeOffset(ReadInstant(reader));
 
-    Instant IInstantReader.ReadInstant(ExtendedBinaryReader reader) => ReadInstant(reader);
+    long IInstantReader.ReadWireValue(ExtendedBinaryReader reader) => reader.ReadUInt32();
+
+    Instant IInstantReader.ToInstant(long wireValue) => Instant.FromUnixTimeSeconds(wireValue);
 
     private static Instant ReadInstant(ExtendedBinaryReader reader) => Instant.FromUnixTimeSeconds(reader.ReadUInt32());
 

@@ -1763,6 +1763,26 @@ var dt = reader.GetDateTime(0);    // 2024-06-15 14:30:00, Kind=Unspecified
 var dto = reader.GetDateTimeOffset(0); // 2024-06-15 14:30:00 +02:00 (CEST)
 ```
 
+When the clocks go back, one wall-clock time occurs twice. `GetDateTime` returns the same value for the
+two occurrences. `GetDateTimeOffset` returns the stored instant with its own offset, so use it when you
+must tell them apart:
+
+```csharp
+var reader = (ClickHouseDataReader)await connection.ExecuteReaderAsync(@"
+    SELECT toTimeZone(toDateTime(ts, 'UTC'), 'America/New_York')
+    FROM values('ts UInt32', (1762061400), (1762065000))");
+
+reader.Read();
+reader.GetDateTime(0);       // 2025-11-02 01:30:00
+reader.GetDateTimeOffset(0); // 2025-11-02 01:30:00 -04:00 (EDT, 05:30 UTC)
+reader.Read();
+reader.GetDateTime(0);       // 2025-11-02 01:30:00
+reader.GetDateTimeOffset(0); // 2025-11-02 01:30:00 -05:00 (EST, 06:30 UTC)
+```
+
+When a read-value converter changes the `DateTime` value, or only its `Kind`, `GetDateTimeOffset`
+converts the value that the converter returned.
+
 `GetSchemaTable()` reports the scale of `DateTime64` columns through the same wrappers.
 
 For columns **without** an explicit timezone (i.e., `DateTime` instead of `DateTime('Europe/Amsterdam')`), the driver returns a `DateTime` with `Kind=Unspecified`. This preserves the wall-clock time exactly as stored without making assumptions about timezone.
