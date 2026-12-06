@@ -3450,4 +3450,11 @@ To select:
 SELECT uniqMerge(c) FROM t;
 ```
 
+A state held in a `Dynamic` value can't be read directly either, and `-Merge` does not accept a
+`Dynamic` argument. To read the state's value, use `finalizeAggregation()`:
+
+```sql
+SELECT finalizeAggregation(d) FROM t;
+```
+
 ---

@@ -661,21 +661,40 @@ public class DynamicTests : AbstractConnectionTestFixture
 
     [Test]
     [RequiredFeature(Feature.Dynamic)]
-    [TestCase("sumState(number)", "sum")]
-    [TestCase("quantilesState(0.5, 0.9)(number)", "quantiles")]
-    // A non-zero state serialization version leaves the header layout unchanged, so it decodes too.
-    [TestCase("CAST(uniqExactState(number), 'AggregateFunction(1, uniqExact, UInt64)')", "uniqExact")]
-    public async Task Read_AggregateFunctionInDynamic_ThrowsAggregateFunctionException(string stateSql, string expectedFunction)
+    [TestCase("sumState(number)", "sum", 1UL)]
+    [TestCase("quantilesState(0.5, 0.9)(number)", "quantiles", new[] { 0.5, 0.9 })]
+    // A non-zero state serialization version leaves the header layout unchanged, so it decodes too,
+    // also when the version does not fit in 32 bits.
+    [TestCase("CAST(uniqExactState(number), 'AggregateFunction(1, uniqExact, UInt64)')", "uniqExact", 2UL)]
+    [TestCase("CAST(uniqExactState(number), 'AggregateFunction(4294967296, uniqExact, UInt64)')", "uniqExact", 2UL)]
+    public async Task Read_AggregateFunctionInDynamic_ThrowsAggregateFunctionException(string stateSql, string expectedFunction, object expectedFinalized)
     {
-        using var reader = await connection.ExecuteReaderAsync(
-            $"SELECT CAST({stateSql} AS Dynamic) AS value FROM numbers(2)");
+        var query = $"SELECT CAST({stateSql} AS Dynamic) AS value FROM numbers(2)";
+        using var reader = await connection.ExecuteReaderAsync(query);
 
         var exception = Assert.Throws<AggregateFunctionType.AggregateFunctionException>(() =>
         {
             reader.Read();
             reader.GetValue(0);
         });
-        Assert.That(exception.Message, Does.Contain($"{expectedFunction}Merge()"));
+        Assert.That(exception.Message, Does.Contain($"AggregateFunction({expectedFunction})"));
+        Assert.That(exception.Message, Does.Contain("finalizeAggregation()"));
+
+        // The function that the error names reads the state from the Dynamic column.
+        TestUtilities.AssertEqual(expectedFinalized, await connection.ExecuteScalarAsync($"SELECT finalizeAggregation(value) FROM ({query})"));
+    }
+
+    [Test]
+    public async Task Read_AggregateFunctionColumn_ThrowsAggregateFunctionExceptionThatPointsAtMerge()
+    {
+        using var reader = await connection.ExecuteReaderAsync("SELECT sumState(number) AS value FROM numbers(2)");
+
+        var exception = Assert.Throws<AggregateFunctionType.AggregateFunctionException>(() =>
+        {
+            reader.Read();
+            reader.GetValue(0);
+        });
+        Assert.That(exception.Message, Is.EqualTo("Unable to directly query column with type AggregateFunction(sum). Use sumMerge() function to query this value"));
     }
 
     [Test]

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using ClickHouse.Driver.Formats;
 
@@ -298,8 +298,9 @@ internal static class BinaryTypeDecoder
         // AggregateFunction(1, uniqExact, UInt64) spells out explicitly). It selects how the state
         // VALUES are serialized, not how this header is laid out, and it is deliberately not validated
         // here: the header layout below is identical for every version, and the states themselves are
-        // never deserialized (AggregateFunctionType throws, pointing at the -Merge combinator).
-        _ = reader.Read7BitEncodedInt();
+        // never deserialized (AggregateFunctionType throws when the value is accessed). It is a 64-bit
+        // value, so it is skipped rather than read as an Int32.
+        SkipVarInt(reader);
         var functionName = reader.ReadString();
         SkipAggregateFunctionParameters(reader);
 
@@ -310,8 +311,8 @@ internal static class BinaryTypeDecoder
         }
 
         // The values are aggregation states, which cannot be read directly. AggregateFunctionType
-        // reports that (pointing at the -Merge combinator) when the value is accessed.
-        return new AggregateFunctionType { Function = functionName };
+        // reports that when the value is accessed.
+        return new AggregateFunctionType { Function = functionName, IsDynamicValue = true };
     }
 
     private static SimpleAggregateFunctionType DecodeSimpleAggregateFunction(ExtendedBinaryReader reader, TypeSettings typeSettings)
@@ -556,6 +557,6 @@ internal static class BinaryTypeDecoder
             }
         }
 
-        throw new FormatException("Malformed variable-length integer in aggregate function parameter.");
+        throw new FormatException("Malformed variable-length integer in an aggregate function type header.");
     }
 }

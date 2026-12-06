@@ -146,6 +146,18 @@ public class BinaryTypeDecoderTests
         BinaryTypeIndex.UInt64,
     ];
 
+    // AggregateFunction(4294967296, uniqExact, UInt64): the version is a 64-bit varint, here one that
+    // does not fit in 32 bits.
+    private static readonly byte[] AggregateFunctionUniqExactVersion2Pow32Header =
+    [
+        BinaryTypeIndex.AggregateFunction,
+        0x80, 0x80, 0x80, 0x80, 0x10,  // serialization version 4294967296
+        0x09, (byte)'u', (byte)'n', (byte)'i', (byte)'q', (byte)'E', (byte)'x', (byte)'a', (byte)'c', (byte)'t',
+        0x00,                          // no parameters
+        0x01,                          // one argument type
+        BinaryTypeIndex.UInt64,
+    ];
+
     [Test]
     public void FromByteCode_SimpleAggregateFunction_DecodesFunctionNameAndStorageType()
     {
@@ -197,6 +209,7 @@ public class BinaryTypeDecoderTests
         (AggregateFunctionSumHeader, "sum"),
         (AggregateFunctionQuantilesHeader, "quantiles"),
         (AggregateFunctionUniqExactVersion1Header, "uniqExact"),
+        (AggregateFunctionUniqExactVersion2Pow32Header, "uniqExact"),
     ];
 
     [Test]
