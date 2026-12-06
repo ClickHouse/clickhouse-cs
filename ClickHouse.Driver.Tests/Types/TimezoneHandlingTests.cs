@@ -1535,11 +1535,13 @@ public class ReadDateTimeOffsetAmbiguousDstTests : AbstractConnectionTestFixture
     [Test]
     public async Task ReadDateTimeOffset_FromNullAfterValue_DoesNotReportTheEarlierRowInstant()
     {
+        // ORDER BY inside a UNION applies to its last SELECT only, so the union goes in a subquery to fix the row order.
         using var reader = (ClickHouseDataReader)await connection.ExecuteReaderAsync($@"
-            SELECT CAST(toTimeZone(toDateTime({SecondOccurrence}, 'UTC'), 'America/New_York') AS Nullable(DateTime('America/New_York'))) AS dt
-            UNION ALL
-            SELECT CAST(NULL AS Nullable(DateTime('America/New_York'))) AS dt
-            ORDER BY dt DESC");
+            SELECT dt FROM (
+                SELECT CAST(toTimeZone(toDateTime({SecondOccurrence}, 'UTC'), 'America/New_York') AS Nullable(DateTime('America/New_York'))) AS dt
+                UNION ALL
+                SELECT CAST(NULL AS Nullable(DateTime('America/New_York'))) AS dt)
+            ORDER BY dt DESC NULLS LAST");
 
         Assert.That(reader.Read(), Is.True);
         Assert.That(reader.GetDateTimeOffset(0).ToUnixTimeSeconds(), Is.EqualTo(SecondOccurrence));
