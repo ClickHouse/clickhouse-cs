@@ -979,6 +979,30 @@ public class JsonTypeTests : AbstractConnectionTestFixture
     }
 
     [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Write_WithUnhintedDecimalScaleAbove9_ShouldPreserveAllFractionalDigits()
+    {
+        using var binaryClient = TestUtilities.GetTestClickHouseClient(jsonWriteMode: JsonWriteMode.Binary, jsonReadMode: JsonReadMode.Binary);
+        binaryClient.RegisterJsonSerializationType<UnhintedDecimalData>();
+        var targetTable = CreateTableName();
+        await binaryClient.ExecuteNonQueryAsync($"CREATE TABLE {targetTable} (id UInt32, data JSON) ENGINE = Memory");
+
+        var data = new UnhintedDecimalData { Price = 0.0123456789012345m };
+
+        using var bulkCopy = new ClickHouseBulkCopy(binaryClient.CreateConnection())
+        {
+            DestinationTableName = targetTable,
+        };
+        await bulkCopy.WriteToServerAsync([new object[] { 1u, data }]);
+
+        using var reader = await binaryClient.ExecuteReaderAsync($"SELECT data, dynamicType(data.Price) FROM {targetTable}");
+        ClassicAssert.IsTrue(reader.Read());
+        Assert.That(reader.GetString(1), Is.EqualTo("Decimal(18, 18)"));
+        var actualDecimal = ClickHouseDecimal.Parse(((JsonObject)reader.GetValue(0))["Price"].GetValue<string>());
+        Assert.That(actualDecimal, Is.EqualTo(new ClickHouseDecimal(0.0123456789012345m)));
+    }
+
+    [Test]
     public async Task Write_WithNoHints_ShouldUseExistingBehavior()
     {
         var targetTable = CreateTableName();
@@ -1142,6 +1166,448 @@ public class JsonTypeTests : AbstractConnectionTestFixture
         public long UserId { get; set; }
     }
 
+    public static IEnumerable<TestCaseData> TypedPathNullValueTestCases()
+    {
+        yield return new TestCaseData("x Nullable(Int64)", "{\"x\": null}", "{\"x\":null}")
+            .SetName("TypedNullableInt64PathWithNullValue");
+
+        yield return new TestCaseData("s Nullable(String)", "{\"s\": null}", "{\"s\":null}")
+            .SetName("TypedNullableStringPathWithNullValue");
+
+        yield return new TestCaseData("x Nullable(Int64)", "{}", "{\"x\":null}")
+            .SetName("TypedNullablePathAbsentFromDocument");
+
+        yield return new TestCaseData("a.b Nullable(Int64)", "{\"a\": {\"b\": null}}", "{\"a\":{\"b\":null}}")
+            .SetName("NestedTypedNullablePathWithNullValue");
+
+        yield return new TestCaseData("a.b.c Nullable(Int64)", "{\"a\": {\"b\": {\"c\": null}}}", "{\"a\":{\"b\":{\"c\":null}}}")
+            .SetName("DeeplyNestedTypedNullablePathWithNullValue");
+
+        yield return new TestCaseData("x Dynamic", "{\"x\": null}", "{\"x\":null}")
+            .SetName("TypedDynamicPathWithNullValue");
+
+        yield return new TestCaseData("x Nullable(Int64)", "{\"x\": 42}", "{\"x\":42}")
+            .SetName("TypedNullablePathWithNonNullValue");
+
+        yield return new TestCaseData("arr Array(Nullable(Int32))", "{\"arr\": [1, null, 3]}", "{\"arr\":[1,null,3]}")
+            .SetName("TypedArrayPathWithNullElement");
+
+        yield return new TestCaseData("m Map(String, Nullable(Int64))", "{\"m\": {\"k\": null}}", "{\"m\":{\"k\":null}}")
+            .SetName("TypedMapPathWithNullValue");
+
+        // A typed leaf path may overlap a typed subtree, and the server renders both under the same
+        // key (`{"a":null,"a":{"b":null}}`), which a single JsonObject cannot represent; the subtree
+        // is kept because it is the one that can still carry a value.
+        yield return new TestCaseData(
+                "a Nullable(Int64), a.b Nullable(Int64)",
+                "{\"a\": null}",
+                "{\"a\":{\"b\":null}}")
+            .SetName("TypedLeafPathOverlappingTypedSubtreeWithNullValues");
+
+        // Mirror of the case above: the value belongs to the leaf, and the overlapping subtree
+        // (`{"b":null}`) carries none, so the leaf's value replaces it.
+        yield return new TestCaseData(
+                "a Nullable(Int64), a.b Nullable(Int64)",
+                "{\"a\": 5}",
+                "{\"a\":5}")
+            .SetName("TypedLeafPathOverlappingTypedSubtreeWithLeafValue");
+
+        // Same, with the overlapping subtree two levels deep: it is all-null throughout, so the
+        // leaf's value still replaces it.
+        yield return new TestCaseData(
+                "a Nullable(Int64), a.b.c Nullable(Int64)",
+                "{\"a\": 5}",
+                "{\"a\":5}")
+            .SetName("TypedLeafPathOverlappingDeeperTypedSubtreeWithLeafValue");
+
+        // Both `a` and `a.b` are typed and the value belongs to the subtree. Descending into an
+        // object at a path that overlaps a typed leaf was added after 25.8: 26.3 and later route
+        // the value to `a.b`, while 25.8 parses `{"b":7}` against `a Nullable(Int64)` and rejects
+        // the insert with INCORRECT_DATA. (The exact boundary is somewhere in between; 26.3 is the
+        // oldest server in the test matrix, so the gate uses it.) The flattened key is the stand-in
+        // where the nested document is not accepted — the two are indistinguishable once stored,
+        // both giving `{"a":null,"a":{"b":7}}`, so the read path under test and the expectation
+        // below are the same either way.
+        var overlappingSubtreeDocument = TestUtilities.ServerVersion >= Version.Parse("26.3")
+            ? "{\"a\": {\"b\": 7}}"
+            : "{\"a.b\": 7}";
+
+        yield return new TestCaseData(
+                "a Nullable(Int64), a.b Nullable(Int64)",
+                overlappingSubtreeDocument,
+                "{\"a\":{\"b\":7}}")
+            .SetName("TypedLeafPathOverlappingTypedSubtreeWithValue");
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    [TestCaseSource(nameof(TypedPathNullValueTestCases))]
+    public async Task Read_WithTypedPathAndNullValue_ShouldMaterializeJsonNull(string jsonDefinition, string jsonData, string expectedJson)
+    {
+        var targetTable = CreateTableName();
+
+        await connection.ExecuteStatementAsync(
+            $"CREATE OR REPLACE TABLE {targetTable} (data JSON({jsonDefinition})) ENGINE = Memory;");
+        await connection.ExecuteStatementAsync($"INSERT INTO {targetTable} VALUES ('{jsonData}')");
+
+        using var reader = await connection.ExecuteReaderAsync($"SELECT data FROM {targetTable}");
+        ClassicAssert.IsTrue(reader.Read());
+
+        var result = (JsonObject)reader.GetValue(0);
+
+        Assert.That(result.ToJsonString(), Is.EqualTo(expectedJson));
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Read_WithUntypedPathAndNullValue_ShouldOmitPath()
+    {
+        var targetTable = CreateTableName();
+
+        await connection.ExecuteStatementAsync(
+            $"CREATE OR REPLACE TABLE {targetTable} (data JSON) ENGINE = Memory;");
+        await connection.ExecuteStatementAsync($"INSERT INTO {targetTable} VALUES ('{{\"x\": null}}')");
+
+        using var reader = await connection.ExecuteReaderAsync($"SELECT data FROM {targetTable}");
+        ClassicAssert.IsTrue(reader.Read());
+
+        var result = (JsonObject)reader.GetValue(0);
+
+        Assert.That(result.ContainsKey("x"), Is.False);
+        Assert.That(result.ToJsonString(), Is.EqualTo("{}"));
+    }
+
+    public static IEnumerable<TestCaseData> TypedPathNullValueOmitTestCases()
+    {
+        yield return new TestCaseData("x Nullable(Int64)", "{\"x\": null}", "{}")
+            .SetName("OmittedTypedNullableInt64PathWithNullValue");
+
+        yield return new TestCaseData("s Nullable(String)", "{\"s\": null}", "{}")
+            .SetName("OmittedTypedNullableStringPathWithNullValue");
+
+        yield return new TestCaseData("x Nullable(Int64)", "{}", "{}")
+            .SetName("OmittedTypedNullablePathAbsentFromDocument");
+
+        // A nested path takes its parent object with it: nothing is left to put the object under.
+        yield return new TestCaseData("a.b Nullable(Int64)", "{\"a\": {\"b\": null}}", "{}")
+            .SetName("OmittedNestedTypedNullablePathWithNullValue");
+
+        yield return new TestCaseData("a.b.c Nullable(Int64)", "{\"a\": {\"b\": {\"c\": null}}}", "{}")
+            .SetName("OmittedDeeplyNestedTypedNullablePathWithNullValue");
+
+        yield return new TestCaseData("x Dynamic", "{\"x\": null}", "{}")
+            .SetName("OmittedTypedDynamicPathWithNullValue");
+
+        // A sibling which holds a value keeps the parent object; only the null path goes.
+        yield return new TestCaseData(
+                "a.b Nullable(Int64), a.c Nullable(Int64)",
+                "{\"a\": {\"b\": 1}}",
+                "{\"a\":{\"b\":1}}")
+            .SetName("OmittedNestedTypedNullablePathBesideSiblingWithValue");
+
+        // A path which holds a value is untouched by the setting.
+        yield return new TestCaseData("x Nullable(Int64)", "{\"x\": 42}", "{\"x\":42}")
+            .SetName("OmittedModeKeepsTypedNullablePathWithNonNullValue");
+
+        // Scope limit: the setting drops a null *path*, not a null inside a container. Both of
+        // these read the same in either mode.
+        yield return new TestCaseData("arr Array(Nullable(Int32))", "{\"arr\": [1, null, 3]}", "{\"arr\":[1,null,3]}")
+            .SetName("OmittedModeKeepsNullElementInsideArray");
+
+        yield return new TestCaseData("m Map(String, Nullable(Int64))", "{\"m\": {\"k\": null}}", "{\"m\":{\"k\":null}}")
+            .SetName("OmittedModeKeepsNullValueInsideMap");
+
+        // Overlapping paths whose value is representable read the same in either mode, because
+        // whichever side holds the value survives.
+        yield return new TestCaseData(
+                "a Nullable(Int64), a.b Nullable(Int64)",
+                "{\"a\": null}",
+                "{}")
+            .SetName("OmittedTypedLeafPathOverlappingTypedSubtreeWithNullValues");
+
+        yield return new TestCaseData(
+                "a Nullable(Int64), a.b Nullable(Int64)",
+                "{\"a\": 5}",
+                "{\"a\":5}")
+            .SetName("OmittedTypedLeafPathOverlappingTypedSubtreeWithLeafValue");
+
+        // See TypedPathNullValueTestCases for why the flattened key stands in before 26.3.
+        var overlappingSubtreeDocument = TestUtilities.ServerVersion >= Version.Parse("26.3")
+            ? "{\"a\": {\"b\": 7}}"
+            : "{\"a.b\": 7}";
+
+        yield return new TestCaseData(
+                "a Nullable(Int64), a.b Nullable(Int64)",
+                overlappingSubtreeDocument,
+                "{\"a\":{\"b\":7}}")
+            .SetName("OmittedTypedLeafPathOverlappingTypedSubtreeWithValue");
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    [TestCaseSource(nameof(TypedPathNullValueOmitTestCases))]
+    public async Task Read_WithJsonNullPathModeOmit_ShouldLeaveOutTypedNullPath(string jsonDefinition, string jsonData, string expectedJson)
+    {
+        var targetTable = CreateTableName();
+
+        await connection.ExecuteStatementAsync(
+            $"CREATE TABLE {targetTable} (data JSON({jsonDefinition})) ENGINE = Memory;");
+        await connection.ExecuteStatementAsync($"INSERT INTO {targetTable} VALUES ('{jsonData}')");
+
+        using var omitClient = TestUtilities.GetTestClickHouseClient(jsonNullPathMode: JsonNullPathMode.Omit);
+        using var reader = await omitClient.ExecuteReaderAsync($"SELECT data FROM {targetTable}");
+        ClassicAssert.IsTrue(reader.Read());
+
+        var result = (JsonObject)reader.GetValue(0);
+
+        Assert.That(result.ToJsonString(), Is.EqualTo(expectedJson));
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Read_WithJsonNullPathModeOmitAndOverlappingPathsHoldingValues_ShouldThrow()
+    {
+        var targetTable = CreateTableName();
+
+        await connection.ExecuteStatementAsync(
+            $"CREATE TABLE {targetTable} (data JSON(a Int64, a.b Int64)) ENGINE = Memory;");
+
+        // Flattened key: see OverlappingPathsHoldingValuesTestCases for why the nested form is
+        // not used here.
+        await connection.ExecuteStatementAsync($"INSERT INTO {targetTable} VALUES ('{{\"a.b\": 7}}')");
+
+        using var omitClient = TestUtilities.GetTestClickHouseClient(jsonNullPathMode: JsonNullPathMode.Omit);
+        using var reader = await omitClient.ExecuteReaderAsync($"SELECT data FROM {targetTable}");
+
+        // Neither path is null, so there is nothing for the setting to leave out and the row stays
+        // unrepresentable in either mode.
+        Assert.Throws<SerializationException>(() => reader.Read());
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    [TestCase(JsonNullPathMode.Include, "{\"sub\":{\"a\":1,\"b\":2}}", "{\"sub\":{\"a\":null}}", "{\"sub\":{\"a\":null}}", "{\"sub\":{\"a\":null,\"b\":5}}")]
+    // Nothing is left under `sub` in rows 2 and 3, so `sub` itself goes too: the shape that a caller
+    // deserializing into a POCO reads back as a null sub-object. In row 4 a dynamic sibling keeps `sub`.
+    [TestCase(JsonNullPathMode.Omit, "{\"sub\":{\"a\":1,\"b\":2}}", "{}", "{}", "{\"sub\":{\"b\":5}}")]
+    public async Task Read_WithJsonNullPathMode_ShouldShapeAnOptionalSubObject(
+        JsonNullPathMode nullPathMode, string row1, string row2, string row3, string row4)
+    {
+        var targetTable = CreateTableName();
+
+        await connection.ExecuteStatementAsync(
+            $"CREATE TABLE {targetTable} (id UInt8, data JSON(sub.a Nullable(Int64))) ENGINE = Memory;");
+        await connection.ExecuteStatementAsync(
+            $"INSERT INTO {targetTable} VALUES " +
+            "(1, '{\"sub\": {\"a\": 1, \"b\": 2}}'), " +
+            "(2, '{\"sub\": null}'), " +
+            "(3, '{}'), " +
+            "(4, '{\"sub\": {\"b\": 5}}')");
+
+        using var modeClient = TestUtilities.GetTestClickHouseClient(jsonNullPathMode: nullPathMode);
+        using var reader = await modeClient.ExecuteReaderAsync($"SELECT data FROM {targetTable} ORDER BY id");
+
+        var rows = new List<string>();
+        while (reader.Read())
+        {
+            rows.Add(((JsonObject)reader.GetValue(0)).ToJsonString());
+        }
+
+        Assert.That(rows, Is.EqualTo(new[] { row1, row2, row3, row4 }));
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    [TestCase(JsonNullPathMode.Include)]
+    [TestCase(JsonNullPathMode.Omit)]
+    public async Task Read_WithJsonReadModeString_ShouldIgnoreJsonNullPathMode(JsonNullPathMode nullPathMode)
+    {
+        var targetTable = CreateTableName();
+
+        await connection.ExecuteStatementAsync(
+            $"CREATE TABLE {targetTable} (data JSON(x Nullable(Int64))) ENGINE = Memory;");
+        await connection.ExecuteStatementAsync($"INSERT INTO {targetTable} VALUES ('{{\"x\": null}}')");
+
+        using var stringClient = TestUtilities.GetTestClickHouseClient(
+            jsonReadMode: JsonReadMode.String,
+            jsonNullPathMode: nullPathMode);
+        using var reader = await stringClient.ExecuteReaderAsync($"SELECT data FROM {targetTable}");
+        ClassicAssert.IsTrue(reader.Read());
+
+        // String mode hands back the server's own JSON text, which always spells out a typed null.
+        Assert.That(reader.GetValue(0), Is.EqualTo("{\"x\":null}"));
+    }
+
+    /// <param name="whenAllowed">
+    /// Document read when <c>AllowDuplicateJsonKeys</c> is set, which keeps whichever of the two
+    /// values the row carries last; <c>null</c> where the overlap stays unreadable because the
+    /// parent holds a scalar or an array, which no subtree can be placed under.
+    /// </param>
+    private static IEnumerable<(string Name, string ColumnType, string JsonData, string NestedPath, string WhenAllowed)> OverlappingPathShapes()
+    {
+        // The documents below reach a path under `a` through a flattened key rather than a nested
+        // object, because 25.8 parses `{"b": 7}` against the overlapping `a Int64` and rejects the
+        // insert with INCORRECT_DATA. The two forms are indistinguishable once stored — both give
+        // `{"a":0,"a":{"b":7}}` — so the read path under test is the same either way. See
+        // TypedPathNullValueTestCases for the same limitation.
+
+        // A non-Nullable typed path is never absent — an absent path materializes as 0 — so `a`
+        // always holds a value and always collides with the `a.b` subtree, whichever of the two
+        // the document fills in.
+        yield return ("OverlappingNonNullableTypedPathsWithValueInSubtree",
+            "JSON(a Int64, a.b Int64)", "{\"a.b\": 7}", "a.b", "{\"a\":0}");
+
+        yield return ("OverlappingNonNullableTypedPathsWithValueInLeaf",
+            "JSON(a Int64, a.b Int64)", "{\"a\": 5}", "a.b", "{\"a\":5}");
+
+        // The value is deeper than the path it collides with, so the error has to walk down to it
+        // rather than name the first key under `a`.
+        yield return ("OverlappingNonNullableTypedPathsWithValueInDeeperSubtree",
+            "JSON(a Int64, a.b.c Int64)", "{\"a.b.c\": 7}", "a.b.c", "{\"a\":0}");
+
+        // Nullable typed paths only collide where the document itself carries both, which needs a
+        // duplicate key. 26.3 and later accept the document and keep both values; 25.8 rejects it
+        // with INCORRECT_DATA unless duplicated paths are skipped, which would drop one of the two
+        // values and so remove the very thing under test.
+        if (TestUtilities.ServerVersion >= Version.Parse("26.3"))
+        {
+            yield return ("OverlappingNullableTypedPathsWithDuplicateKeyDocument",
+                "JSON(a Nullable(Int64), a.b Nullable(Int64))", "{\"a\": 5, \"a\": {\"b\": 7}}", "a.b", "{\"a\":5}");
+
+            // The same collision with no hints at all: `a` and `a.b` are both dynamic paths. The
+            // scalar `a` is sent first here, so the subtree has nowhere to go even when duplicate
+            // keys are allowed.
+            yield return ("OverlappingDynamicPathsWithDuplicateKeyDocument",
+                "JSON", "{\"a\": 5, \"a\": {\"b\": 7}}", "a.b", null);
+        }
+
+        // A Map path decodes to a JsonObject, which looks exactly like a subtree built for a
+        // deeper path. The map's entries are a value of `a` all the same, and the server sends
+        // them under a key of their own, so merging `a.b` into them would drop one of the two.
+        yield return ("OverlappingMapPathAndDeeperPathWithDisjointKeys",
+            "JSON(a Map(String, Int64))", "{\"a\": {\"x\": 1}, \"a.b\": 7}", "a.b", "{\"a\":{\"x\":1,\"b\":7}}");
+
+        // The same, where the map's own key is the one the deeper path would take.
+        yield return ("OverlappingMapPathAndDeeperPathWithTheSameKey",
+            "JSON(a Map(String, Int64))", "{\"a\": {\"b\": 1}, \"a.b\": 7}", "a.b", "{\"a\":{\"b\":7}}");
+
+        // An array value cannot hold a subtree at all.
+        yield return ("OverlappingArrayPathAndDeeperPath",
+            "JSON(a Array(Int64))", "{\"a\": [1, 2], \"a.b\": 7}", "a.b", null);
+    }
+
+    public static IEnumerable<TestCaseData> OverlappingPathsHoldingValuesTestCases()
+    {
+        foreach (var (name, columnType, jsonData, nestedPath, whenAllowed) in OverlappingPathShapes())
+        {
+            yield return new TestCaseData(columnType, jsonData, false, nestedPath, null)
+                .SetName(name);
+
+            yield return new TestCaseData(columnType, jsonData, true, nestedPath, whenAllowed)
+                .SetName($"{name}_DuplicateKeysAllowed");
+        }
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    [TestCaseSource(nameof(OverlappingPathsHoldingValuesTestCases))]
+    public async Task Read_WithOverlappingPathsHoldingValues_ShouldThrowUnlessDuplicateKeysAreAllowed(
+        string columnType, string jsonData, bool allowDuplicateJsonKeys, string expectedNestedPath, string expectedJson)
+    {
+        var targetTable = CreateTableName();
+
+        await connection.ExecuteStatementAsync(
+            $"CREATE OR REPLACE TABLE {targetTable} (data {columnType}) ENGINE = Memory;");
+        await connection.ExecuteStatementAsync($"INSERT INTO {targetTable} VALUES ('{jsonData}')");
+
+        var settings = new ClickHouseClientSettings(TestUtilities.GetTestClickHouseClientSettings())
+        {
+            AllowDuplicateJsonKeys = allowDuplicateJsonKeys,
+        };
+        using var overlapClient = new ClickHouseClient(settings);
+
+        using var reader = await overlapClient.ExecuteReaderAsync($"SELECT data FROM {targetTable}");
+
+        if (expectedJson is not null)
+        {
+            ClassicAssert.IsTrue(reader.Read());
+            Assert.That(((JsonObject)reader.GetValue(0)).ToJsonString(), Is.EqualTo(expectedJson));
+            return;
+        }
+
+        // The column is decoded by Read, so the throw lands there rather than on GetValue.
+        var exception = Assert.Throws<SerializationException>(() => reader.Read());
+
+        Assert.That(exception.Message, Does.Contain("'a'"), exception.Message);
+        Assert.That(exception.Message, Does.Contain($"'{expectedNestedPath}'"), exception.Message);
+        Assert.That(exception.Message, Does.Contain("JsonReadMode.String"), exception.Message);
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Read_WithOverlappingEmptyObjectValue_ShouldKeepTheSubtree()
+    {
+        var targetTable = CreateTableName();
+
+        // The row fills in the typed `a.b` and leaves the map at `a` empty, so the server renders
+        // it as `{"a":{},"a":{"b":7}}` — an overlap where only one side holds a value.
+        await connection.ExecuteStatementAsync(
+            $"CREATE OR REPLACE TABLE {targetTable} (data JSON(a Map(String, Int64), `a.b` Int64)) ENGINE = Memory;");
+        await connection.ExecuteStatementAsync($"INSERT INTO {targetTable} VALUES ('{{\"a.b\": 7}}')");
+
+        using var reader = await connection.ExecuteReaderAsync($"SELECT data FROM {targetTable}");
+        ClassicAssert.IsTrue(reader.Read());
+
+        var result = (JsonObject)reader.GetValue(0);
+
+        // An empty map holds no value, so it neither collides with the subtree nor erases it.
+        Assert.That(result.ToJsonString(), Is.EqualTo("{\"a\":{\"b\":7}}"));
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Read_WithOverlappingPathsHoldingValues_ShouldBeReadableAsString()
+    {
+        var targetTable = CreateTableName();
+
+        await connection.ExecuteStatementAsync(
+            $"CREATE OR REPLACE TABLE {targetTable} (data JSON(a Int64, a.b Int64)) ENGINE = Memory;");
+        await connection.ExecuteStatementAsync($"INSERT INTO {targetTable} VALUES ('{{\"a.b\": 7}}')");
+
+        using var stringClient = TestUtilities.GetTestClickHouseClient(jsonReadMode: JsonReadMode.String);
+
+        using var reader = await stringClient.ExecuteReaderAsync($"SELECT data FROM {targetTable}");
+        ClassicAssert.IsTrue(reader.Read());
+
+        Assert.That(reader.GetValue(0), Is.EqualTo("{\"a\":0,\"a\":{\"b\":7}}"));
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Read_WithNestedPathsThatDoNotOverlap_ShouldReadEveryPath()
+    {
+        var targetTable = CreateTableName();
+
+        await connection.ExecuteStatementAsync(
+            $"CREATE OR REPLACE TABLE {targetTable} " +
+            "(data JSON(a.b Int64, a.c Nullable(Int64), a.d.e String, f Int64)) ENGINE = Memory;");
+        await connection.ExecuteStatementAsync(
+            $"INSERT INTO {targetTable} VALUES ('{{\"a\": {{\"b\": 1, \"d\": {{\"e\": \"x\"}}}}, \"f\": 2}}')");
+
+        using var reader = await connection.ExecuteReaderAsync($"SELECT data FROM {targetTable}");
+        ClassicAssert.IsTrue(reader.Read());
+
+        var result = (JsonObject)reader.GetValue(0);
+
+        // The server sends the paths in its own order, so assert per path rather than on the
+        // rendered document.
+        var a = (JsonObject)result["a"];
+        Assert.That((long)a["b"], Is.EqualTo(1L));
+        Assert.That(a["c"], Is.Null);
+        Assert.That((string)((JsonObject)a["d"])["e"], Is.EqualTo("x"));
+        Assert.That((long)result["f"], Is.EqualTo(2L));
+    }
+
     private class NullableHintedData
     {
         public int? Value { get; set; }
@@ -1175,6 +1641,7 @@ public class JsonTypeTests : AbstractConnectionTestFixture
         using var reader = await client.ExecuteReaderAsync($"SELECT data FROM {targetTable}");
         ClassicAssert.IsTrue(reader.Read());
         var result = (JsonObject)reader.GetValue(0);
+        Assert.That(result.ContainsKey("Value"), Is.True);
         Assert.That(result["Value"], Is.Null);
         Assert.That(result["Name"].GetValue<string>(), Is.EqualTo("test"));
     }
@@ -1568,6 +2035,25 @@ public class JsonTypeTests : AbstractConnectionTestFixture
 
         Assert.That(ex.InnerException, Is.TypeOf<InvalidOperationException>());
         Assert.That(ex.InnerException.Message, Does.Contain("Circular reference detected"));
+    }
+
+    private class ObjectArrayData { public object[] Items { get; set; } }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Write_UnhintedPathWithSystemObjectElement_ThrowsUnknownType()
+    {
+        using var binaryClient = TestUtilities.GetTestClickHouseClient(jsonWriteMode: JsonWriteMode.Binary, jsonReadMode: JsonReadMode.Binary);
+        binaryClient.RegisterJsonSerializationType<ObjectArrayData>();
+        var targetTable = CreateTableName();
+        await client.ExecuteNonQueryAsync($"CREATE TABLE {targetTable} (id UInt32, data JSON) ENGINE = Memory");
+
+        var data = new ObjectArrayData { Items = [new object()] };
+        var ex = Assert.ThrowsAsync<ClickHouseBulkCopySerializationException>(() =>
+            binaryClient.InsertBinaryAsync(targetTable, ["id", "data"], [new object[] { 1u, data }]));
+
+        Assert.That(ex.InnerException, Is.TypeOf<ArgumentOutOfRangeException>());
+        Assert.That(ex.InnerException.Message, Is.EqualTo("Unknown type: System.Object (Parameter 'value')"));
     }
 
     [Test]

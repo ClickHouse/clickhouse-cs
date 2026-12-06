@@ -137,7 +137,7 @@ internal static class HttpParameterFormatter
                 // Unspecified: send as-is so ClickHouse interprets in parameter timezone
                 // UTC/Local: convert to parameter timezone (or UTC if not specified) to preserve instant
                 if (dtv.Kind == DateTimeKind.Unspecified)
-                    return QuoteIfNeeded($"{dtv:yyyy-MM-dd HH:mm:ss.fffffff}", quote);
+                    return QuoteIfNeeded(dtv.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture), quote);
                 return QuoteIfNeeded(FormatDateTime64InTargetTimezone(new DateTimeOffset(dtv), d64t.TimeZoneOrUtc), quote);
 
             case DateTime64Type d64t when value is DateTimeOffset dto:
@@ -189,9 +189,9 @@ internal static class HttpParameterFormatter
             case TupleType tupleType when value is IList list:
                 return $"({string.Join(",", tupleType.UnderlyingTypes.Select((x, i) => Format(x, list[i], true, customFormatter, parameterName)))})";
 
-            case MapType mapType when value is IDictionary dict:
-                var strings = string.Join(",", dict.Keys.Cast<object>().Select(k => $"{Format(mapType.KeyType, k, true, customFormatter, parameterName)} : {Format(mapType.ValueType, dict[k], true, customFormatter, parameterName)}"));
-                return $"{{{string.Join(",", strings)}}}";
+            case MapType mapType when MapType.IsMapValue(value):
+                var strings = string.Join(",", MapType.EnumerateEntries(value).Select(entry => $"{Format(mapType.KeyType, entry.Key, true, customFormatter, parameterName)} : {Format(mapType.ValueType, entry.Value, true, customFormatter, parameterName)}"));
+                return $"{{{strings}}}";
 
             case VariantType variantType:
                 if (value is null or DBNull)
@@ -279,6 +279,8 @@ internal static class HttpParameterFormatter
     {
         var instant = NodaTime.Instant.FromDateTimeOffset(dto);
         var zonedDateTime = instant.InZone(targetTimezone);
-        return $"{zonedDateTime.ToDateTimeUnspecified():yyyy-MM-dd HH:mm:ss.fffffff}";
+        return zonedDateTime
+            .ToDateTimeUnspecified()
+            .ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture);
     }
 }

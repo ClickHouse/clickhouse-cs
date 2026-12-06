@@ -54,8 +54,7 @@ internal static class SchemaDescriber
             row["IsKey"] = false;
             row["IsAutoIncrement"] = false;
 
-            // Numeric precision/scale describe the underlying type, so unwrap Nullable(...)
-            // exactly as the DataType column above does.
+            // Numeric precision and scale describe the underlying type of wrapped columns.
             var effectiveType = reader.GetEffectiveClickHouseType(ordinal);
             if (effectiveType is DecimalType dt)
             {
@@ -129,7 +128,7 @@ internal static class SchemaDescriber
 
         foreach (var row in result.Rows.Cast<DataRow>())
         {
-            var clickHouseType = TypeConverter.ParseClickHouseType((string)row["ProviderType"], TypeSettings.Default);
+            var clickHouseType = TypeConverter.ParseClickHouseType((string)row["ProviderType"], connection.ClickHouseClient.TypeSettings);
             row["ProviderType"] = clickHouseType.ToString();
             // TODO: this should return actual framework type like other implementations do
             row["DataType"] = clickHouseType.FrameworkType.ToString().Replace("System.", string.Empty);

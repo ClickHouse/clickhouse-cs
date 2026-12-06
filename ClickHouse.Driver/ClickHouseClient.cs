@@ -11,6 +11,7 @@ using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
@@ -53,6 +54,16 @@ public sealed class ClickHouseClient : IClickHouseClient
     private const int DefaultMemoryStreamBlockSize = 256 * 1024; // 256 KB
     private const int DefaultMaxSmallPoolFreeBytes = 128 * 1024 * 1024; // 128 MB
     private const int DefaultMaxLargePoolFreeBytes = 512 * 1024 * 1024; // 512 MB
+
+    // Default of the server setting http_max_field_value_size, its limit on the size of one form field value.
+    private const int MaxFormFieldValueSize = 128 * 1024; // 128 KB
+
+    // The part of an error body that is kept: much more than a server message, which is at the end of the body.
+    private const int MaxErrorBodyBytes = 1024 * 1024;
+
+    // In a server message, after "Code: <code>. ": the name of the exception class (DB::Exception, DB::NetException,
+    // Coordination::Exception, ...), then ": " and the text, or "." when the server wrote no text.
+    private static readonly Regex ExceptionClassName = new(@"\G[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+[:.]");
 
     private readonly List<IDisposable> disposables = new();
     private readonly ConcurrentDictionary<string, Lazy<ILogger>> loggerCache = new();
@@ -162,6 +173,8 @@ public sealed class ClickHouseClient : IClickHouseClient
         {
             var builder = ConnectionStringBuilder;
             builder.Password = "****";
+            if (!string.IsNullOrEmpty(builder.BearerToken))
+                builder.BearerToken = "****";
             return builder.ToString();
         }
     }
@@ -171,7 +184,7 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// <summary>
     /// Gets the type settings for serialization.
     /// </summary>
-    internal TypeSettings TypeSettings => new(Settings.UseCustomDecimals, Settings.ReadStringsAsByteArrays, jsonTypeRegistry, Settings.JsonReadMode, Settings.JsonWriteMode);
+    internal TypeSettings TypeSettings => new(Settings.UseCustomDecimals, Settings.ReadStringsAsByteArrays, jsonTypeRegistry, Settings.JsonReadMode, Settings.JsonWriteMode, Settings.MapReadMode, Settings.AllowDuplicateJsonKeys, Settings.JsonNullPathMode);
 
     /// <summary>
     /// Gets the per-client POCO type registry shared by binary insert and read materialization.
@@ -188,7 +201,10 @@ public sealed class ClickHouseClient : IClickHouseClient
     {
         try
         {
-            var pingUri = new Uri(serverUri, "ping");
+            // Append to the configured path instead of resolving "ping" as a relative reference:
+            // relative resolution replaces the last segment, dropping a reverse-proxy prefix
+            // configured via the Path setting (e.g. http://host:8123/ch -> http://host:8123/ping).
+            var pingUri = new UriBuilder(serverUri) { Path = serverUri.AbsolutePath.TrimEnd('/') + "/ping" }.Uri;
             using var request = new HttpRequestMessage(HttpMethod.Get, pingUri);
             AddDefaultHttpHeaders(request.Headers, queryOptions);
 
@@ -243,16 +259,30 @@ public sealed class ClickHouseClient : IClickHouseClient
         // the pooled connection) before returning. ExtendedBinaryReader does not propagate Dispose to the
         // response stream, so relying on the reader is not enough.
         using var response = result.HttpResponseMessage;
+        return await ReadNonQueryResultAsync(response, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Reads the response of a statement executed for its effect. Reads the body to its end: a statement with output (a
+    /// SELECT, a DDL query with ON CLUSTER) can fail after the server has sent the start of the output, and the server
+    /// then writes its error at the end of the body.
+    /// </summary>
+    /// <exception cref="ClickHouseServerException">The server wrote an error into the body.</exception>
+    internal static async Task<int> ReadNonQueryResultAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
         var rawStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
 
-        // leaveOpen: the HTTP response owns the transport stream; we only own the decoder we add.
+        // leaveOpen: the HTTP response owns the transport stream; we only own the streams we add.
         var plaintext = ResponseDecompression.Wrap(rawStream, response, leaveOpen: true);
         var decompressor = ReferenceEquals(plaintext, rawStream) ? null : plaintext;
+        var exceptionTag = ExceptionTagAwareStream.GetExceptionTag(response);
+        using var body = string.IsNullOrEmpty(exceptionTag) ? null : new ExceptionTagAwareStream(plaintext, exceptionTag, leaveOpen: true);
         try
         {
-            using var reader = new ExtendedBinaryReader(plaintext);
-
-            return reader.PeekChar() != -1 ? reader.Read7BitEncodedInt() : 0;
+            using var reader = new ExtendedBinaryReader(body ?? plaintext);
+            var result = reader.PeekChar() != -1 ? reader.Read7BitEncodedInt() : 0;
+            await (body ?? plaintext).CopyToAsync(Stream.Null, cancellationToken).ConfigureAwait(false);
+            return result;
         }
         finally
         {
@@ -405,9 +435,7 @@ public sealed class ClickHouseClient : IClickHouseClient
             }
         }
 
-        content.Add(
-            content: new StringContent(sqlQuery),
-            name: "query");
+        AddQueryFormFields(content, sqlQuery);
 
         var uri = uriBuilder.ToString();
 
@@ -418,6 +446,31 @@ public sealed class ClickHouseClient : IClickHouseClient
         postMessage.Content = content;
 
         return postMessage;
+    }
+
+    /// <summary>
+    /// Adds the SQL text as one or more <c>query</c> form fields of at most <see cref="MaxFormFieldValueSize"/>
+    /// bytes each. The server concatenates all <c>query</c> fields in order, so the SQL text is not limited
+    /// to the size of one field.
+    /// </summary>
+    private static void AddQueryFormFields(MultipartFormDataContent content, string sqlQuery)
+    {
+        var bytes = Encoding.UTF8.GetBytes(sqlQuery);
+        var offset = 0;
+        do
+        {
+            var end = Math.Min(offset + MaxFormFieldValueSize, bytes.Length);
+
+            // Do not split a multi-byte character: UTF-8 continuation bytes have the form 10xxxxxx.
+            while (end < bytes.Length && (bytes[end] & 0xC0) == 0x80)
+                end--;
+
+            var field = new ByteArrayContent(bytes, offset, end - offset);
+            field.Headers.ContentType = new MediaTypeHeaderValue("text/plain") { CharSet = "utf-8" };
+            content.Add(field, "query");
+            offset = end;
+        }
+        while (offset < bytes.Length);
     }
 
     private static void LogQuerySuccess(Stopwatch stopwatch, string queryId, ILogger logger, QueryStats queryStats)
@@ -441,12 +494,24 @@ public sealed class ClickHouseClient : IClickHouseClient
         var reader = await ExecuteReaderAsync(sql, parameters, options, cancellationToken).ConfigureAwait(false);
         try
         {
-            // reader.Read() is sync because ClickHouseDataReader has no async overload — the
-            // underlying HTTP stream is buffered, so per-row reads do not perform real I/O.
-            while (reader.Read())
+            // reader.Read()/TryMaterializeNextRow are sync because ClickHouseDataReader has no async overload —
+            // the underlying HTTP stream is buffered, so per-row reads do not perform real I/O.
+            if (reader.TryGetRowMaterializer<T>(out var materializers, out var constructor))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                yield return reader.MapTo<T>();
+                // Bypasses the reader's column slots and the boxing/unboxing MapTo<T> setter.
+                while (reader.TryMaterializeNextRow(materializers, constructor, out var row))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    yield return row;
+                }
+            }
+            else
+            {
+                while (reader.Read())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    yield return reader.MapTo<T>();
+                }
             }
         }
         finally
@@ -481,17 +546,22 @@ public sealed class ClickHouseClient : IClickHouseClient
             // first materializing the whole payload into a rented MemoryStream and seeking back to the
             // start. A serialization failure is captured and rethrown so callers still observe the
             // original ClickHouseBulkCopySerializationException rather than a transport-level wrapper.
+            // With InsertQueryPlacement.Url the statement travels as the query URL parameter, where
+            // proxies and access logs can read it, and the serializer leaves it out of the body.
+            var queryPlacement = insertOptions.QueryPlacement;
+            var urlQuery = queryPlacement == InsertQueryPlacement.Url ? batch.Query : null;
+
             ExceptionDispatchInfo serializationError = null;
             try
             {
                 using var response = await PostStreamAsync(
-                    null,
+                    urlQuery,
                     (stream, ct) =>
                     {
                         ct.ThrowIfCancellationRequested();
                         try
                         {
-                            serializer.Serialize(batch, stream, compressor);
+                            serializer.Serialize(batch, stream, compressor, queryPlacement);
                         }
                         catch (Exception ex)
                         {
@@ -640,6 +710,12 @@ public sealed class ClickHouseClient : IClickHouseClient
             throw new ArgumentOutOfRangeException(nameof(options), "BatchSize must be greater than zero");
         if (options.MaxDegreeOfParallelism <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxDegreeOfParallelism must be greater than zero");
+        // A cast or a configuration binding can put a value outside the enum into QueryPlacement. Both
+        // send paths derive the URL parameter and the body framing from it separately, so a value that
+        // is neither Body nor Url would leave the statement out of both. Reject it here, where every
+        // insert passes, rather than sending a request the server cannot read.
+        if (options.QueryPlacement is not InsertQueryPlacement.Body and not InsertQueryPlacement.Url)
+            throw new ArgumentOutOfRangeException(nameof(options), options.QueryPlacement, "QueryPlacement must be InsertQueryPlacement.Body or InsertQueryPlacement.Url");
 
         var useSession = options.UseSession ?? Settings.UseSession;
         if (useSession && options.MaxDegreeOfParallelism > 1)
@@ -742,18 +818,21 @@ public sealed class ClickHouseClient : IClickHouseClient
             logger?.LogDebug("Sending batch of {Rows} rows to {Table}.", batch.Size, destinationTable);
 
             // Stream the (optionally compressed) batch straight into the request stream (see
-            // SendBatchAsync for the serialization-error capture rationale).
+            // SendBatchAsync for the serialization-error capture and query-placement rationale).
+            var queryPlacement = insertOptions.QueryPlacement;
+            var urlQuery = queryPlacement == InsertQueryPlacement.Url ? batch.Query : null;
+
             ExceptionDispatchInfo serializationError = null;
             try
             {
                 using var response = await PostStreamAsync(
-                    null,
+                    urlQuery,
                     (stream, ct) =>
                     {
                         ct.ThrowIfCancellationRequested();
                         try
                         {
-                            serializer.Serialize(batch, getters, writers, stream, compressor);
+                            serializer.Serialize(batch, getters, writers, stream, compressor, queryPlacement);
                         }
                         catch (Exception ex)
                         {
@@ -907,7 +986,7 @@ public sealed class ClickHouseClient : IClickHouseClient
 
         var builder = CreateUriBuilder(sql, queryOptions);
 
-        using var postMessage = new HttpRequestMessage(HttpMethod.Post, builder.ToString());
+        using var postMessage = CreatePostStreamRequest(builder, queryOptions);
         // rawBody: this method returns the HttpResponseMessage itself — PostStreamAsync and
         // InsertRawStreamAsync are public — so its body belongs to the caller, exactly like a raw result,
         // so it advertises no codec rather than one the caller never asked for and nothing would decode.
@@ -936,6 +1015,22 @@ public sealed class ClickHouseClient : IClickHouseClient
             response?.Dispose();
             GetLogger(ClickHouseLogCategories.Transport)?.LogError(ex, "Streamed request to {Endpoint} failed.", serverUri);
             throw;
+        }
+    }
+
+    private static HttpRequestMessage CreatePostStreamRequest(ClickHouseUriBuilder builder, QueryOptions queryOptions)
+    {
+        try
+        {
+            return new HttpRequestMessage(HttpMethod.Post, builder.ToString());
+        }
+        catch (UriFormatException ex) when (queryOptions is InsertOptions { QueryPlacement: InsertQueryPlacement.Url })
+        {
+            throw new InvalidOperationException(
+                $"The INSERT statement could not be sent in the request URL because the encoded URI is too long for this .NET runtime. " +
+                $"Set {nameof(InsertOptions)}.{nameof(InsertOptions.QueryPlacement)} to {nameof(InsertQueryPlacement)}.{nameof(InsertQueryPlacement.Body)}, " +
+                "or shorten the table, column names, and other URL parameters.",
+                ex);
         }
     }
 
@@ -1141,7 +1236,10 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// </summary>
     private static async Task<HttpResponseMessage> HandleError(HttpResponseMessage response, string query, Activity activity)
     {
-        if (response.IsSuccessStatusCode)
+        // With send_progress_in_http_headers, the server sends the status line before the query ends: an error after
+        // that comes with status 200 and only the X-ClickHouse-Exception-Code header shows it.
+        var exceptionCode = TryGetExceptionCodeHeader(response);
+        if (response.IsSuccessStatusCode && exceptionCode == null)
         {
             activity?.SetSuccess();
             return response;
@@ -1149,11 +1247,45 @@ public sealed class ClickHouseClient : IClickHouseClient
 
         var error = await ReadErrorBodyAsync(response).ConfigureAwait(false);
         var ex = string.IsNullOrWhiteSpace(error)
-            ? CreateEmptyBodyException(response, query)
-            : ClickHouseServerException.FromServerResponse(error, query);
+            ? CreateEmptyBodyException(response, query, exceptionCode)
+            : exceptionCode is int code
+                ? new ClickHouseServerException(GetServerErrorMessage(error, code), query, code)
+                : ClickHouseServerException.FromServerResponse(error, query);
         activity?.SetException(ex);
         throw ex;
     }
+
+    /// <summary>
+    /// Returns the server's error message from an error body. When the server fails after it has written the start of a
+    /// compressed result, but before it sent the response, it writes the message after that output
+    /// (WriteBufferFromHTTPServerResponse::cancelWithException): the body is then rows followed by the message, which
+    /// starts with "Code: &lt;code&gt;. " and the name of the exception class.
+    /// </summary>
+    internal static string GetServerErrorMessage(string body, int code)
+    {
+        // The server writes "Code: <code>. " and the name of the exception class before the text of a message. A Poco or std
+        // exception has another form; its body is kept whole.
+        var start = "Code: " + code.ToString(CultureInfo.InvariantCulture) + ". ";
+
+        // A body that starts with the message is all message.
+        if (IsMessageStart(body, 0, start))
+            return body;
+
+        // Rows can come before the message, but not after it, so the message starts at the last match. The text of the
+        // message can contain "Code: <code>. " too (for example the text of a throwIf, which the message repeats), but
+        // usually with no exception class name after it. A match after ": " is a nested message with the same code, for
+        // example the error of a host in a DDL query with ON CLUSTER.
+        for (int index = body.LastIndexOf(start, StringComparison.Ordinal); index > 0; index = body.LastIndexOf(start, index - 1, StringComparison.Ordinal))
+        {
+            if (IsMessageStart(body, index, start) && (index < 2 || body[index - 2] != ':' || body[index - 1] != ' '))
+                return body.Substring(index);
+        }
+
+        return body;
+    }
+
+    private static bool IsMessageStart(string body, int index, string start)
+        => body.AsSpan(index).StartsWith(start.AsSpan(), StringComparison.Ordinal) && ExceptionClassName.IsMatch(body, index + start.Length);
 
     /// <summary>
     /// Builds an exception for a non-success HTTP response whose body is empty or whitespace-only.
@@ -1162,10 +1294,8 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// parse. Surface the HTTP status line — and the <c>X-ClickHouse-Exception-Code</c> header when
     /// present — so the caller still gets actionable diagnostics instead of a blank message.
     /// </summary>
-    private static ClickHouseServerException CreateEmptyBodyException(HttpResponseMessage response, string query)
+    private static ClickHouseServerException CreateEmptyBodyException(HttpResponseMessage response, string query, int? exceptionCode)
     {
-        var exceptionCode = TryGetExceptionCodeHeader(response);
-
         var message = new StringBuilder("ClickHouse server returned HTTP ")
             .Append(((int)response.StatusCode).ToString(CultureInfo.InvariantCulture));
         if (!string.IsNullOrWhiteSpace(response.ReasonPhrase))
@@ -1209,18 +1339,18 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// transport-compressed (because the caller asked for <c>Accept-Encoding</c>), the server
     /// compresses error bodies the same way it would compress data — so we route the body through the
     /// shared <see cref="ResponseDecompression"/> resolver, and fall back to a placeholder for codecs we
-    /// can't decode (zstd, snappy, …) rather than handing back garbled binary bytes as a string. An error body must never turn a server error into an obscure
+    /// can't decode (snappy, …) rather than handing back garbled binary bytes as a string. An error body must never turn a server error into an obscure
     /// decompression crash, so this uses the non-throwing form of the resolver.
     /// </summary>
     private static async Task<string> ReadErrorBodyAsync(HttpResponseMessage response)
     {
         var encoding = ResponseDecompression.GetContentEncoding(response);
+        var rawStream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
         if (string.IsNullOrEmpty(encoding))
         {
-            return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            using (rawStream)
+                return await ReadEndAsStringAsync(rawStream, GetCharsetEncoding(response)).ConfigureAwait(false);
         }
-
-        var rawStream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
 
         if (!ResponseDecompression.TryWrap(rawStream, encoding, leaveOpen: false, out var decompressed))
         {
@@ -1230,17 +1360,14 @@ public sealed class ClickHouseClient : IClickHouseClient
             await DrainAndDisposeAsync(rawStream).ConfigureAwait(false);
             return
                 $"<server returned HTTP {(int)response.StatusCode} {response.ReasonPhrase} with unsupported Content-Encoding: {encoding}. " +
-                "The error body is compressed with a codec this client cannot decode (zstd, xz, snappy, …); " +
+                "The error body is compressed with a codec this client cannot decode (xz, snappy, …); " +
                 "please re-run the request without compression or inspect 'system.query_log' on the ClickHouse server to read the original error message.>";
         }
 
         try
         {
             using (decompressed)
-            using (var reader = new StreamReader(decompressed, GetErrorBodyEncoding(response), detectEncodingFromByteOrderMarks: true))
-            {
-                return await reader.ReadToEndAsync().ConfigureAwait(false);
-            }
+                return await ReadEndAsStringAsync(decompressed, GetCharsetEncoding(response)).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1255,7 +1382,42 @@ public sealed class ClickHouseClient : IClickHouseClient
         }
     }
 
-    private static Encoding GetErrorBodyEncoding(HttpResponseMessage response)
+    /// <summary>
+    /// Reads the stream to its end and decodes its last <see cref="MaxErrorBodyBytes"/> bytes. The message is at the end
+    /// of an error body, after the rows that the server wrote before the error (see <see cref="GetServerErrorMessage"/>),
+    /// and these can be much larger than the message.
+    /// </summary>
+    private static async Task<string> ReadEndAsStringAsync(Stream stream, Encoding encoding)
+    {
+        using var bytes = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        int read;
+        while ((read = await stream.ReadAsync(buffer.AsMemory()).ConfigureAwait(false)) > 0)
+        {
+            bytes.Write(buffer, 0, read);
+            if (bytes.Length > 2 * MaxErrorBodyBytes)
+                KeepEnd(bytes);
+        }
+
+        if (bytes.Length > MaxErrorBodyBytes)
+            KeepEnd(bytes);
+
+        // The first bytes can be row bytes, which can look like a byte order mark of another encoding.
+        bytes.Position = 0;
+        using var reader = new StreamReader(bytes, encoding, detectEncodingFromByteOrderMarks: false);
+        return await reader.ReadToEndAsync().ConfigureAwait(false);
+    }
+
+    // Keeps the last MaxErrorBodyBytes bytes.
+    private static void KeepEnd(MemoryStream bytes)
+    {
+        var data = bytes.GetBuffer();
+        Buffer.BlockCopy(data, (int)bytes.Length - MaxErrorBodyBytes, data, 0, MaxErrorBodyBytes);
+        bytes.SetLength(MaxErrorBodyBytes);
+    }
+
+    // The encoding of the charset in the Content-Type of the response; UTF-8 when it has none or the charset is not known.
+    internal static Encoding GetCharsetEncoding(HttpResponseMessage response)
     {
         var charset = response.Content.Headers.ContentType?.CharSet;
         if (string.IsNullOrWhiteSpace(charset))

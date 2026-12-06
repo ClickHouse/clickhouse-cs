@@ -47,27 +47,38 @@ internal class PocoBatchSerializer
     /// the boxed path.</param>
     /// <param name="stream">The output stream (typically a recyclable memory stream).</param>
     /// <param name="compressor">Compressor for the payload, or <c>null</c> to write uncompressed.</param>
-    public void Serialize<T>(PocoBatch<T> batch, Func<T, object>[] getters, Action<T, ExtendedBinaryWriter>[] writers, Stream stream, IClickHouseCompressor compressor)
+    /// <param name="queryPlacement">Whether the <c>INSERT</c> statement precedes the rows in the body
+    /// (<see cref="InsertQueryPlacement.Body"/>) or is sent by the caller in the URL
+    /// (<see cref="InsertQueryPlacement.Url"/>), leaving the body to the rows alone.</param>
+    public void Serialize<T>(PocoBatch<T> batch, Func<T, object>[] getters, Action<T, ExtendedBinaryWriter>[] writers, Stream stream, IClickHouseCompressor compressor, InsertQueryPlacement queryPlacement)
     {
         // See BatchSerializer.Serialize for the leaveOpen/flush rationale.
-        var compressing = compressor != null;
-        var target = compressing ? compressor.Compress(stream, leaveOpen: true) : stream;
-
-        PooledStreamWriter.WriteLine(target, batch.Query);
-
-        using var writer = new ExtendedBinaryWriter(target, leaveOpen: !compressing);
+        var target = BatchWriteTarget.Create(stream, compressor);
+        var writer = new ExtendedBinaryWriter(target, leaveOpen: false);
 
         var types = batch.Types;
 
         T current = default;
+        int currentRowIndex = 0;
+
+        // See BatchSerializer.Serialize: in URL mode the body must start at the first row, so no
+        // prologue is written and the row/prologue discriminator starts out set.
+        var writeQueryLine = queryPlacement == InsertQueryPlacement.Body;
+        var serializingRows = !writeQueryLine;
         try
         {
+            if (writeQueryLine)
+            {
+                PooledStreamWriter.WriteLine(target, batch.Query);
+                serializingRows = true;
+            }
+
             if (writers != null)
             {
                 // RowBinary path
-                for (int i = 0; i < batch.Size; i++)
+                for (; currentRowIndex < batch.Size; currentRowIndex++)
                 {
-                    current = batch.Rows[i];
+                    current = batch.Rows[currentRowIndex];
                     for (int col = 0; col < writers.Length; col++)
                         writers[col](current, writer);
                 }
@@ -75,15 +86,21 @@ internal class PocoBatchSerializer
             else
             {
                 // RowBinaryWithDefaults path
-                for (int i = 0; i < batch.Size; i++)
+                for (; currentRowIndex < batch.Size; currentRowIndex++)
                 {
-                    current = batch.Rows[i];
+                    current = batch.Rows[currentRowIndex];
                     rowSerializer.Serialize(current, getters, types, writer);
                 }
             }
         }
         catch (Exception e)
         {
+            BatchWriteTarget.DisposeSuppressingErrors(writer);
+
+            // A failure writing the query line is not a serialization fault, so it propagates as it is.
+            if (!serializingRows)
+                throw;
+
             // Best-effort: materialize the failing row for diagnostics.
             // Getters may throw again, so swallow secondary failures to preserve
             // the original exception in the wrapper.
@@ -103,7 +120,9 @@ internal class PocoBatchSerializer
                 }
             }
 
-            throw new ClickHouseBulkCopySerializationException(failedRow, e);
+            throw new ClickHouseBulkCopySerializationException(currentRowIndex, failedRow, e);
         }
+
+        writer.Dispose();
     }
 }

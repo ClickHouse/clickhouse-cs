@@ -47,6 +47,39 @@ public class ConnectionStringBuilderTests
         Assert.That(settings.AcceptEncoding, Is.Null, "null is what selects the driver's default codec list");
     }
 
+    // A JWT (base64url segments joined by dots), and an opaque token with the characters the
+    // connection string syntax must quote.
+    [TestCase("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjaS10ZXN0In0.c2ln-bmF0_dXJl")]
+    [TestCase("opaque;token=with=\"quotes\"")]
+    public void ConnectionStringBuilder_BearerToken_ShouldRoundTripThroughConnectionStringAndSettings(string bearerToken)
+    {
+        var builder = new ClickHouseConnectionStringBuilder { BearerToken = bearerToken };
+
+        var reparsed = new ClickHouseConnectionStringBuilder(builder.ConnectionString);
+        var settings = ClickHouseClientSettings.FromConnectionString(builder.ConnectionString);
+        var backToBuilder = ClickHouseConnectionStringBuilder.FromSettings(settings);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reparsed.BearerToken, Is.EqualTo(bearerToken));
+            Assert.That(settings.BearerToken, Is.EqualTo(bearerToken));
+            Assert.That(backToBuilder.BearerToken, Is.EqualTo(bearerToken));
+        });
+    }
+
+    [Test]
+    public void ConnectionStringBuilder_WithoutBearerToken_ShouldLeaveTheSettingUnset()
+    {
+        var settings = ClickHouseClientSettings.FromConnectionString("Host=localhost;Username=user;Password=secret");
+        var builder = ClickHouseConnectionStringBuilder.FromSettings(settings);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(settings.BearerToken, Is.Null, "null is what selects Basic authentication");
+            Assert.That(builder.ContainsKey("BearerToken"), Is.False);
+        });
+    }
+
     [Test]
     public void ConnectionStringBuilder_ReadBufferSize_ShouldRoundTripThroughConnectionString()
     {
@@ -79,6 +112,64 @@ public class ConnectionStringBuilderTests
         Assert.That(builder.UseFormDataParameters, Is.EqualTo(useFormDataParameters));
     }
     
+    [TestCase("true", true)]
+    [TestCase("TRUE", true)]
+    [TestCase("1", true)]
+    [TestCase("false", false)]
+    [TestCase("False", false)]
+    [TestCase("0", false)]
+    public void ConnectionStringBuilder_BooleanValue_ShouldParseAcceptedSpellings(string value, bool expected)
+    {
+        // Compression defaults to true and UseSession to false, so neither result can come from the default.
+        var settings = ClickHouseClientSettings.FromConnectionString($"Host=localhost;Compression={value};UseSession={value}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(settings.UseCompression, Is.EqualTo(expected));
+            Assert.That(settings.UseSession, Is.EqualTo(expected));
+        });
+    }
+
+    [TestCase("string")]
+    [TestCase("1")]
+    public void ConnectionStringBuilder_EnumValue_ShouldParseNameInAnyCaseOrDefinedNumber(string value)
+    {
+        var settings = ClickHouseClientSettings.FromConnectionString($"Host=localhost;JsonReadMode={value}");
+
+        Assert.That(settings.JsonReadMode, Is.EqualTo(JsonReadMode.String));
+    }
+
+    [TestCase("Compression=yes", "Compression")]
+    [TestCase("Compression=ture", "Compression")]
+    [TestCase("Compression=lz4", "Compression")]
+    [TestCase("UseSession=on", "UseSession")]
+    [TestCase("Port=abc", "Port")]
+    [TestCase("Port=65536", "Port")]
+    [TestCase("Port=-1", "Port")]
+    [TestCase("ReadBufferSize=lots", "ReadBufferSize")]
+    [TestCase("Timeout=abc", "Timeout")]
+    [TestCase("JsonReadMode=bogus", "JsonReadMode")]
+    [TestCase("JsonReadMode=42", "JsonReadMode")]
+    [TestCase("JsonWriteMode=xyz", "JsonWriteMode")]
+    [TestCase("MapReadMode=nonsense", "MapReadMode")]
+    [TestCase("JsonNullPathMode=drop", "JsonNullPathMode")]
+    public void ConnectionStringBuilder_UnparseableValue_ShouldThrowNamingTheKey(string pair, string key)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => new ClickHouseClient($"Host=localhost;{pair}"));
+
+        Assert.That(ex.Message, Does.Contain($"'{key}'"));
+    }
+
+    [Test]
+    public void ConnectionStringBuilder_JsonNullPathMode_ShouldReadAndWriteTheKey()
+    {
+        Assert.That(new ClickHouseConnectionStringBuilder("Host=localhost").JsonNullPathMode, Is.EqualTo(JsonNullPathMode.Include));
+        Assert.That(new ClickHouseConnectionStringBuilder("Host=localhost;JsonNullPathMode=Omit").JsonNullPathMode, Is.EqualTo(JsonNullPathMode.Omit));
+
+        var settings = new ClickHouseClientSettings("Host=localhost") { JsonNullPathMode = JsonNullPathMode.Omit };
+        Assert.That(ClickHouseConnectionStringBuilder.FromSettings(settings).ToSettings().JsonNullPathMode, Is.EqualTo(JsonNullPathMode.Omit));
+    }
+
     [Test]
     public void ConnectionStringBuilder_ShouldParseRoles_SingleRole()
     {

@@ -68,6 +68,21 @@ public static class ClickHouseDefaults
     public const bool ReadStringsAsByteArrays = false;
 
     /// <summary>
+    /// Default representation for Map columns when reading (Dictionary)
+    /// </summary>
+    public const MapReadMode MapReadMode = ClickHouse.Driver.MapReadMode.Dictionary;
+
+    /// <summary>
+    /// Default handling of a JSON row where two overlapping paths both hold a value (false = throw)
+    /// </summary>
+    public const bool AllowDuplicateJsonKeys = false;
+
+    /// <summary>
+    /// Default handling of a typed JSON path whose value is NULL when reading (Include)
+    /// </summary>
+    public const JsonNullPathMode JsonNullPathMode = ClickHouse.Driver.JsonNullPathMode.Include;
+
+    /// <summary>
     /// Default setting for server certificate validation (false = validate certificates)
     /// </summary>
     public const bool SkipServerCertificateValidation = false;

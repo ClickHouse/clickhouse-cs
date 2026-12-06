@@ -90,6 +90,10 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
         // Copy JSON mode settings
         JsonReadMode = other.JsonReadMode;
         JsonWriteMode = other.JsonWriteMode;
+        JsonNullPathMode = other.JsonNullPathMode;
+
+        MapReadMode = other.MapReadMode;
+        AllowDuplicateJsonKeys = other.AllowDuplicateJsonKeys;
 
         // Copy parameter type resolver
         ParameterTypeResolver = other.ParameterTypeResolver;
@@ -161,6 +165,15 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
     /// one explicitly.
     /// Default: true
     /// </summary>
+    /// <remarks>
+    /// <c>UseCompression</c> governs both directions. Besides the response negotiation, it gzip-compresses
+    /// the request body of every SQL-text request — the statement itself — so turning it off puts that body
+    /// in the clear as well; gzip is the only codec available there, since <see cref="AcceptEncoding"/>
+    /// steers the response only. The exception is <see cref="UseFormDataParameters"/>, whose multipart body
+    /// is always sent uncompressed. A binary insert does not consult this setting and uses
+    /// <see cref="InsertOptions.Compressor"/>; a raw upload (<c>InsertRawStreamAsync</c>,
+    /// <c>PostStreamAsync</c>) takes its own per-call flag.
+    /// </remarks>
     public bool UseCompression { get; init; } = ClickHouseDefaults.Compression;
 
     /// <summary>
@@ -346,6 +359,35 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
     public JsonWriteMode JsonWriteMode { get; init; } = JsonWriteMode.String;
 
     /// <summary>
+    /// Gets or sets whether a typed JSON path whose value is NULL is present in the returned JsonObject.
+    /// Include (default): The path is present, holding a JSON null, matching the server's own JSON rendering
+    /// Omit: The path is left out, as a dynamic path whose value is null already is
+    /// Applies to JsonReadMode.Binary and JsonReadMode.None. JsonReadMode.String returns the server's
+    /// JSON text, which always spells out a typed null, so this setting does not apply to it.
+    /// </summary>
+    public JsonNullPathMode JsonNullPathMode { get; init; } = ClickHouseDefaults.JsonNullPathMode;
+
+    /// <summary>
+    /// Gets or sets how Map columns are returned when reading data.
+    /// Dictionary (default): Returns Dictionary&lt;TKey, TValue&gt;; a repeated key keeps only its last value
+    /// KeyValuePairs: Returns List&lt;KeyValuePair&lt;TKey, TValue&gt;&gt;, preserving every pair the server sent
+    /// The mode selects the framework type of a Map column, so it also applies to
+    /// GetFieldValue&lt;T&gt;, reported schema types, and POCO property mapping.
+    /// </summary>
+    public MapReadMode MapReadMode { get; init; } = ClickHouseDefaults.MapReadMode;
+
+    /// <summary>
+    /// Gets or sets how to read a JSON row where one path holds a value and is also the parent of
+    /// another path which holds a value. The server sends such a row with a duplicate key, which a
+    /// JsonObject cannot hold.
+    /// false (default): throw, because either value can only be kept by dropping the other
+    /// true: keep whichever value the row carries last and drop the other
+    /// Applies to JsonReadMode.Binary and JsonReadMode.None. JsonReadMode.String returns the
+    /// server's JSON text unchanged and is unaffected.
+    /// </summary>
+    public bool AllowDuplicateJsonKeys { get; init; } = ClickHouseDefaults.AllowDuplicateJsonKeys;
+
+    /// <summary>
     /// Gets or sets a custom resolver for mapping .NET types to ClickHouse types
     /// during @-style parameter substitution. When set, this resolver is consulted
     /// after explicit ClickHouseType/SQL type hints but before default type inference.
@@ -372,8 +414,9 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
 
     /// <summary>
     /// Gets or sets the <c>Accept-Encoding</c> sent with every request, overriding the codecs the driver
-    /// advertises by default (<c>lz4, gzip, deflate</c> — see remarks). Whichever codec the server then
-    /// answers with is decoded transparently; <c>zstd</c> and <c>snappy</c> cannot be decoded and will
+    /// advertises by default (<c>zstd, lz4, gzip, deflate</c> — see remarks). Whichever codec the server then
+    /// answers with is decoded transparently, including <c>br</c>, which is decodable but — unlike
+    /// <c>zstd</c> — not advertised by default; <c>snappy</c> cannot be decoded and will
     /// fail with an actionable error. Can be overridden per query by
     /// <see cref="QueryOptions.AcceptEncoding"/>.
     /// Default: null (advertise the codecs the driver can decode)
@@ -427,6 +470,7 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
             Database = builder.Database,
             Username = builder.Username,
             Password = builder.Password,
+            BearerToken = builder.BearerToken,
             Path = builder.Path,
             UseCompression = builder.Compression,
             UseSession = builder.UseSession,
@@ -439,6 +483,9 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
             Roles = builder.Roles,
             JsonReadMode = builder.JsonReadMode,
             JsonWriteMode = builder.JsonWriteMode,
+            JsonNullPathMode = builder.JsonNullPathMode,
+            MapReadMode = builder.MapReadMode,
+            AllowDuplicateJsonKeys = builder.AllowDuplicateJsonKeys,
             AcceptEncoding = builder.AcceptEncoding,
         };
 
@@ -488,6 +535,9 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
                EnableDebugMode == other.EnableDebugMode &&
                JsonReadMode == other.JsonReadMode &&
                JsonWriteMode == other.JsonWriteMode &&
+               JsonNullPathMode == other.JsonNullPathMode &&
+               MapReadMode == other.MapReadMode &&
+               AllowDuplicateJsonKeys == other.AllowDuplicateJsonKeys &&
                ParameterTypeResolver == other.ParameterTypeResolver &&
                ParameterFormatter == other.ParameterFormatter &&
                ReadValueConverter == other.ReadValueConverter &&
@@ -531,6 +581,9 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
         hash.Add(EnableDebugMode);
         hash.Add(JsonReadMode);
         hash.Add(JsonWriteMode);
+        hash.Add(JsonNullPathMode);
+        hash.Add(MapReadMode);
+        hash.Add(AllowDuplicateJsonKeys);
         hash.Add(ParameterTypeResolver);
         hash.Add(ParameterFormatter);
         hash.Add(ReadValueConverter);
@@ -583,7 +636,15 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
                $"UseSession={UseSession};Timeout={Timeout.TotalSeconds}s;" +
                $"ReadBufferSize={ReadBufferSize};" +
                $"JsonReadMode={JsonReadMode};JsonWriteMode={JsonWriteMode};" +
+               $"JsonNullPathMode={JsonNullPathMode};" +
+               $"MapReadMode={MapReadMode};" +
+               $"AllowDuplicateJsonKeys={AllowDuplicateJsonKeys};" +
                $"UseFormDataParameters={UseFormDataParameters}";
+
+        if (!string.IsNullOrEmpty(BearerToken))
+        {
+            result += ";BearerToken=****";
+        }
 
         if (!string.IsNullOrEmpty(AcceptEncoding))
         {
