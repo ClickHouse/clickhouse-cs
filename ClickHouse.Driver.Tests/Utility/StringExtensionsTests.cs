@@ -26,6 +26,9 @@ public class StringExtensionsTests
     [TestCase("`db` . `table`", ExpectedResult = "`db`.`table`")]
     [TestCase("db . user events", ExpectedResult = "`db`.`user events`")]
     [TestCase(".table", ExpectedResult = ".`table`")]
+    [TestCase("FUNCTION remote('127.0.0.1', db, table)", ExpectedResult = "FUNCTION remote('127.0.0.1', db, table)")]
+    [TestCase(" table function s3 ('https://bucket/a.tsv')", ExpectedResult = " table function s3 ('https://bucket/a.tsv')")]
+    [TestCase("function_table.t", ExpectedResult = "`function_table`.`t`")]
     [TestCase("", ExpectedResult = "")]
     [TestCase(null, ExpectedResult = null)]
     public string EncloseQualifiedName_Name_ShouldEncloseEveryPartOnce(string name) =>
@@ -48,4 +51,17 @@ public class StringExtensionsTests
 
         Assert.That(enclosed.EncloseQualifiedName(), Is.EqualTo(enclosed));
     }
+
+    [TestCase("value", ExpectedResult = "`value`")]
+    [TestCase("value-column", ExpectedResult = "`value-column`")]
+    [TestCase("n.a", ExpectedResult = "`n.a`")]
+    [TestCase("back\\slash", ExpectedResult = "`back\\\\slash`")]
+    [TestCase("back`tick", ExpectedResult = "`back\\`tick`")]
+    [TestCase(" value ", ExpectedResult = "`value`")]
+    [TestCase("`value-column`", ExpectedResult = "`value-column`")]
+    [TestCase("\"value-column\"", ExpectedResult = "\"value-column\"")]
+    [TestCase("`n`.`a`", ExpectedResult = "`n`.`a`")]
+    [TestCase("", ExpectedResult = "")]
+    public string EncloseInsertColumnName_Name_ShouldEncloseOnce(string name) =>
+        name.EncloseInsertColumnName();
 }

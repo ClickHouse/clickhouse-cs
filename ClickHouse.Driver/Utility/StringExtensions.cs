@@ -1,11 +1,19 @@
 ﻿using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace ClickHouse.Driver.Utility;
 
 internal static class StringExtensions
 {
+    /// <summary>
+    /// The start of a table function target, <c>FUNCTION name(</c> (also after <c>TABLE</c>): SQL, not a name.
+    /// </summary>
+    private static readonly Regex TableFunction = new(
+        @"\A[ \t\n\r\f\v]*(?:TABLE[ \t\n\r\f\v]+)?FUNCTION[ \t\n\r\f\v]+[A-Za-z_][A-Za-z0-9_]*[ \t\n\r\f\v]*\(",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     public static string Escape(this string str) => str.Replace("\\", "\\\\").Replace("\'", "\\\'").Replace("\n", "\\n").Replace("\t", "\\t");
 
     [SuppressMessage("Performance", "CA1865:Use char overload", Justification = "Not available in net462")]
@@ -49,13 +57,14 @@ internal static class StringExtensions
     /// time, so that a part which is not a legal unquoted identifier still reaches the server as a
     /// single identifier. Parts that are already enclosed are left as they are, which keeps a name
     /// that a caller pre-quoted from being quoted twice. Whitespace around a part is not a part of the
-    /// name, as in SQL. An empty part stays empty, so the server rejects the name.
+    /// name, as in SQL. An empty part stays empty, so the server rejects the name. A table function
+    /// (<c>FUNCTION name(...)</c>) is SQL, not a name, so it is kept as written.
     /// </summary>
     /// <param name="str">Possibly qualified, possibly already enclosed name</param>
     /// <returns>Name with every part enclosed</returns>
     public static string EncloseQualifiedName(this string str)
     {
-        if (string.IsNullOrEmpty(str))
+        if (string.IsNullOrEmpty(str) || TableFunction.IsMatch(str))
             return str;
 
         var builder = new StringBuilder(str.Length + 4);
@@ -72,18 +81,38 @@ internal static class StringExtensions
     }
 
     /// <summary>
+    /// Encloses a column name of an INSERT column list in backticks. A name the caller already quoted
+    /// (it starts and ends with the same backtick or double quote) is kept as written, also when it is
+    /// a dotted name such as <c>`n`.`a`</c>. Whitespace around the name is not a part of it, as in SQL.
+    /// </summary>
+    /// <param name="str">Column name, possibly already quoted</param>
+    /// <returns>Enclosed column name</returns>
+    public static string EncloseInsertColumnName(this string str)
+    {
+        if (string.IsNullOrEmpty(str))
+            return str;
+
+        var name = TrimWhitespace(str, 0, str.Length);
+        return name.Length >= 2 && (name[0] == '`' || name[0] == '"') && name[name.Length - 1] == name[0]
+            ? name
+            : EncloseBareName(name);
+    }
+
+    /// <summary>
     /// Encloses one part of a qualified name. A part the caller already enclosed is left as it is —
     /// in backticks, or in the double quotes ClickHouse equally accepts around an identifier, which
-    /// is how a caller can have worked around the name not being enclosed at all. In a part that is
-    /// not enclosed, every character is a part of the name, so backslashes are escaped too.
+    /// is how a caller can have worked around the name not being enclosed at all.
     /// </summary>
-    private static string EnclosePart(string part)
-    {
-        if (part.Length == 0 || ((part[0] == '`' || part[0] == '"') && FindQuotedEnd(part, 0) == part.Length))
-            return part;
+    private static string EnclosePart(string part) =>
+        part.Length == 0 || ((part[0] == '`' || part[0] == '"') && FindQuotedEnd(part, 0) == part.Length)
+            ? part
+            : EncloseBareName(part);
 
-        return $"`{part.Replace("\\", "\\\\").Replace("`", "\\`")}`";
-    }
+    /// <summary>
+    /// Encloses a name that is not quoted. Every character is a part of the name, so backslashes are
+    /// escaped too.
+    /// </summary>
+    private static string EncloseBareName(string name) => $"`{name.Replace("\\", "\\\\").Replace("`", "\\`")}`";
 
     /// <summary>
     /// Returns the index of the separator that ends the part starting at <paramref name="start"/>, or

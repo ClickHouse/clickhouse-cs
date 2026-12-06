@@ -280,7 +280,7 @@ public class QuotedIdentifierInsertTests : AbstractConnectionTestFixture
     public async Task InsertRawStreamAsync_ColumnNameRequiringQuoting_ShouldInsertRows()
     {
         var (table, quoted) = await CreateTableRequiringQuotingAsync(
-            "{0}-hyphen", "id UInt64, `value-column` String");
+            "{0}", "id UInt64, `value-column` String");
 
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes("1\ta\n"));
         using var response = await client.InsertRawStreamAsync(
@@ -288,6 +288,29 @@ public class QuotedIdentifierInsertTests : AbstractConnectionTestFixture
 
         Assert.That(response.IsSuccessStatusCode, Is.True);
         Assert.That(await client.ExecuteScalarAsync($"SELECT `value-column` FROM {quoted}"), Is.EqualTo("a"));
+    }
+
+    /// <summary>
+    /// A table function is SQL, not a table name, so it reaches the server as written.
+    /// </summary>
+    [Test]
+    public async Task InsertRawStreamAsync_TableFunction_ShouldInsertRows()
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes("1\n"));
+        using var response = await client.InsertRawStreamAsync("FUNCTION null('id UInt64')", stream, "TSV");
+
+        Assert.That(response.IsSuccessStatusCode, Is.True);
+    }
+
+    [Test]
+    public async Task InsertBinaryAsync_TableFunction_WithColumnTypes_ShouldInsertRows()
+    {
+        var options = new InsertOptions { ColumnTypes = new Dictionary<string, string> { ["id"] = "UInt64" } };
+
+        var written = await client.InsertBinaryAsync(
+            "FUNCTION null('id UInt64')", new[] { "id" }, new[] { new object[] { 1UL } }, options);
+
+        Assert.That(written, Is.EqualTo(1));
     }
 
     /// <summary>
