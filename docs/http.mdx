@@ -736,7 +736,7 @@ give equal hints, so `{p:DateTime}` and `{p:datetime}` do not conflict. The same
 compared exactly: the field names of a `Tuple` and the labels of an `Enum` are case-sensitive. In `JSON` types,
 keywords such as `SKIP` and `max_dynamic_paths` can be written in any case, while paths and `SKIP REGEXP`
 patterns are compared exactly. Hints for different types, such as `Int32` and `UInt32`, throw an
-`ArgumentException`.
+`ArgumentException`. Hints with text after a closing parenthesis, such as the MySQL style `INT(11) UNSIGNED`, are only equal to an identical hint, so `INT(11) UNSIGNED` and `int(11) unsigned` conflict.
 
 <Note>
 SQL 'bind' parameters are passed as HTTP URI query parameters, so using too many of them may result in a "URL too long" exception. Use `InsertBinaryAsync` for bulk data insertion to avoid this limitation.

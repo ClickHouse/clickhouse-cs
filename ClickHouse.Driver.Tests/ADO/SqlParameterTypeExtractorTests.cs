@@ -689,4 +689,17 @@ public class SqlParameterTypeExtractorTests
         Assert.That(hints, Has.Count.EqualTo(1));
         Assert.That(hints[expectedName], Is.EqualTo("Int32"));
     }
+
+    [Test]
+    public void ExtractTypeHints_SameTypeWithTextAfterTheArgumentList_IsTreatedAsConflicting()
+    {
+        // A hint with text after a closing parenthesis, such as the MySQL style INT(11) UNSIGNED, is only
+        // equal to an identical hint. Telling its spellings apart is not supported, so the check stays strict.
+        var ex = Assert.Throws<ArgumentException>(
+            () => SqlParameterTypeExtractor.ExtractTypeHints("SELECT {val:INT(11) UNSIGNED}, {val:int(11) unsigned}"));
+        Assert.That(ex.Message, Does.Contain("Parameter 'val' has conflicting type hints"));
+
+        var hints = SqlParameterTypeExtractor.ExtractTypeHints("SELECT {val:INT(11) UNSIGNED}, {val:INT(11) UNSIGNED}");
+        Assert.That(hints["val"], Is.EqualTo("INT(11) UNSIGNED"));
+    }
 }
