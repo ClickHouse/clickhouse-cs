@@ -152,27 +152,27 @@ public class ClickHouseDecimalTests
     ];
 
     [Test]
-    [TestCase(0.001, ExpectedResult = 3)]
-    [TestCase(0.01, ExpectedResult = 2)]
-    [TestCase(0.1, ExpectedResult = 1)]
+    [TestCase("0.001", ExpectedResult = 3)]
+    [TestCase("0.01", ExpectedResult = 2)]
+    [TestCase("0.1", ExpectedResult = 1)]
     [TestCase(1, ExpectedResult = 0)]
     [TestCase(10, ExpectedResult = 0)]
     public int ShouldNormalizeScale(decimal @decimal) => new ClickHouseDecimal(@decimal).Scale;
 
     [Test]
-    [TestCase(0.001, ExpectedResult = 1)]
-    [TestCase(0.01, ExpectedResult = 1)]
-    [TestCase(0.1, ExpectedResult = 1)]
+    [TestCase("0.001", ExpectedResult = 1)]
+    [TestCase("0.01", ExpectedResult = 1)]
+    [TestCase("0.1", ExpectedResult = 1)]
     [TestCase(1, ExpectedResult = 1)]
     [TestCase(10, ExpectedResult = 10)]
     public long ShouldNormalizeMantissa(decimal value) => (long)((ClickHouseDecimal)value).Mantissa;
 
     [Test]
-    [TestCase(12.345, 1, ExpectedResult = 12)]
-    [TestCase(12.345, 2, ExpectedResult = 12)]
-    [TestCase(12.345, 3, ExpectedResult = 12.3)]
-    [TestCase(12.345, 4, ExpectedResult = 12.34)]
-    [TestCase(12.345, 5, ExpectedResult = 12.345)]
+    [TestCase("12.345", 1, ExpectedResult = 12)]
+    [TestCase("12.345", 2, ExpectedResult = 12)]
+    [TestCase("12.345", 3, ExpectedResult = "12.3")]
+    [TestCase("12.345", 4, ExpectedResult = "12.34")]
+    [TestCase("12.345", 5, ExpectedResult = "12.345")]
     public decimal ShouldTruncate(decimal value, int precision) => (decimal)new ClickHouseDecimal(value).Truncate(precision);
 
     [Test]

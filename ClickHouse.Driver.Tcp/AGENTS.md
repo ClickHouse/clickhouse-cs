@@ -9,7 +9,7 @@ These rules add to the root [`AGENTS.md`](../AGENTS.md). They apply to `ClickHou
 - **Experimental**: the entry points (client, data source, session, operations interfaces, and the
   dependency-injection extensions) carry `[Experimental("CHTCP0001")]`. A new entry point of that
   kind carries it too. The test, benchmark and examples projects suppress the warning.
-- **Targets**: `net8.0`, `net9.0`, `net10.0`. There is no `net6.0` build.
+- **Targets**: `net8.0`, `net9.0`, `net10.0`, `net11.0`. There is no `net6.0` build.
 - **Standalone**: this project references `ClickHouse.Driver.Common` only, never `ClickHouse.Driver`.
   `ClickHouse.Driver` packs this assembly into its NuGet package.
 - **Reference sources**: the ClickHouse server source is the authority for wire behavior.
