@@ -137,7 +137,7 @@ internal class EnumType : ParameterizedType
 
         // A member is a quoted label and an optional '= ordinal', never an argument list such as 'a'().
         if (member.HasArgumentList)
-            throw new FormatException($"Invalid enum member definition: {value}()");
+            throw new FormatException($"Invalid enum member definition: {member} is followed by an argument list.");
 
         // The '=' that separates the ordinal is outside the quoted label, which can contain '=' itself.
         var labelEnd = value.Length > 0 && value[0] == '\'' ? ClosingQuoteIndex(value) : -1;

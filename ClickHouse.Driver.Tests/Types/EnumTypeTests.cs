@@ -156,13 +156,17 @@ public class EnumTypeTests
     [TestCase("Enum8('a'(1), 'b')")]
     [TestCase("Enum8('a', 'b'())")]
     [TestCase("Enum8('a' = 1, 'b'())")]
+    [TestCase("Enum8('a' = 1(), 'b' = 2)")]
     public void ParseClickHouseType_EnumMemberWithArgumentList_ThrowsFormatException(string typeString)
     {
-        Assert.Throws<FormatException>(() => TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default));
+        Assert.That(
+            () => TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default),
+            Throws.TypeOf<FormatException>().With.Message.EndsWith("is followed by an argument list."));
     }
 
-    // Each expected type is the server's toTypeName() of the input (checked against 26.11): a bare Enum is an
-    // Enum16 when an ordinal, assigned ones included, does not fit in Int8.
+    // Each expected type has the width and the ordinals of the server's toTypeName() of the input (checked against
+    // 26.11, which lists the members by ordinal): a bare Enum is an Enum16 when an ordinal, assigned ones included,
+    // does not fit in Int8.
     [TestCase("Enum('a' = 127)", "Enum8('a' = 127)")]
     [TestCase("Enum('a' = -128)", "Enum8('a' = -128)")]
     [TestCase("Enum('a' = 128)", "Enum16('a' = 128)")]

@@ -33,10 +33,17 @@ public class EnumColumnCodecTests
 
     [TestCase("Enum8('a' 1)")]
     [TestCase("Enum8(z'a')")]
-    [TestCase("Enum8('a'(), 'b')")]
-    [TestCase("Enum8('a', 'b'(1))")]
     public void Create_MalformedMember_Throws(string type)
         => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse(type)));
+
+    // The server rejects these with SYNTAX_ERROR: a member is a quoted label and an optional ordinal.
+    [TestCase("Enum8('a'(), 'b')")]
+    [TestCase("Enum8('a', 'b'(1))")]
+    [TestCase("Enum8('a' = 1(), 'b' = 2)")]
+    public void Create_MemberWithArgumentList_Throws(string type)
+        => Assert.That(
+            () => Enum8ColumnCodec.Create(TypeParser.Parse(type)),
+            Throws.TypeOf<FormatException>().With.Message.EndsWith("expected a quoted label, not an argument list."));
 
     // The server numbers a member declared without an ordinal: the first member's ordinal (1 when the first
     // member has none) plus the member's position, counted from 0. Each case has the members that the server's
