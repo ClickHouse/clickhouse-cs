@@ -77,13 +77,23 @@ internal abstract class AbstractDateTimeType : ParameterizedType,
         };
     }
 
+    // Only formats that carry a full calendar date: a free-form parse would take a missing date or year
+    // from the machine clock. 'K' matches 'Z', an offset, or nothing.
+    private static readonly string[] StringFormats =
+    {
+        "yyyy-MM-dd",
+        "yyyy-MM-dd HH:mm:ss.FFFFFFFK",
+        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
+    };
+
     /// <summary>
     /// Coerces a date/time string culture-invariantly, as the other scalar types do for a string value.
     /// </summary>
     private DateTimeOffset CoerceToDateTimeOffset(string value)
     {
-        if (!DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
-            throw new FormatException($"Cannot parse '{value}' as {this}");
+        var text = TruncateFraction(value);
+        if (!DateTime.TryParseExact(text, StringFormats, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+            throw new FormatException($"Cannot parse '{value}' as {this}: expected yyyy-MM-dd or yyyy-MM-dd HH:mm:ss[.fffffff][Z|±hh:mm]");
 
         // RoundtripKind leaves the kind Unspecified only for a string carrying neither an offset nor 'Z'.
         // Such a string is wall-clock time, which the DateTime overload resolves in the column timezone.
@@ -91,7 +101,24 @@ internal abstract class AbstractDateTimeType : ParameterizedType,
         // that offset rather than the machine-local one DateTime.Parse converts it to.
         return parsed.Kind == DateTimeKind.Unspecified
             ? CoerceToDateTimeOffset(parsed)
-            : DateTimeOffset.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+            : DateTimeOffset.ParseExact(text, StringFormats, CultureInfo.InvariantCulture, DateTimeStyles.None);
+    }
+
+    /// <summary>
+    /// Cuts fractional seconds to the 7 digits (100 ns) that <see cref="DateTime"/> holds. The parser would
+    /// round the surplus digits instead, which can move the value into the next second, or the next day.
+    /// </summary>
+    private static string TruncateFraction(string value)
+    {
+        var dot = value.IndexOf('.');
+        if (dot < 0)
+            return value;
+
+        var end = dot + 1;
+        while (end < value.Length && value[end] >= '0' && value[end] <= '9')
+            end++;
+
+        return end - dot - 1 <= 7 ? value : value.Substring(0, dot + 8) + value.Substring(end);
     }
 
     /// <summary>

@@ -1939,11 +1939,11 @@ When you write a `ClickHouseDecimal` to an `Int8`, `UInt8`, `Int16`, `UInt16`, `
 
 | ClickHouse Type | Accepted .NET Types | Notes |
 |-----------------|---------------------|-------|
-| Date | `DateTime`, `DateTimeOffset`, `DateOnly`, `string`, NodaTime types | Converted to Unix days as UInt16; supported range `[1970-01-01, 2149-06-06]` |
-| Date32 | `DateTime`, `DateTimeOffset`, `DateOnly`, `string`, NodaTime types | Converted to Unix days as Int32; supported range `[1900-01-01, 2299-12-31]` |
-| DateTime | `DateTime`, `DateTimeOffset`, `DateOnly`, `string`, NodaTime types | See below for details; supported range `[1970-01-01, 2106-02-07 06:28:15]` UTC |
-| DateTime32 | `DateTime`, `DateTimeOffset`, `DateOnly`, `string`, NodaTime types | Same as DateTime |
-| DateTime64 | `DateTime`, `DateTimeOffset`, `DateOnly`, `string`, NodaTime types | Precision based on Scale parameter; `DateTime64(9)` accepts `[1677-09-21 00:12:43.1452242, 2262-04-11 23:47:16.8547758]` UTC, `DateTime64(8)` accepts values up to `4892-10-07 21:52:48.5477580` UTC |
+| Date | `DateTime`, `DateTimeOffset`, `DateOnly`, NodaTime types, `string` (binary insert) | Converted to Unix days as UInt16; supported range `[1970-01-01, 2149-06-06]` |
+| Date32 | `DateTime`, `DateTimeOffset`, `DateOnly`, NodaTime types, `string` (binary insert) | Converted to Unix days as Int32; supported range `[1900-01-01, 2299-12-31]` |
+| DateTime | `DateTime`, `DateTimeOffset`, `DateOnly`, NodaTime types, `string` (binary insert) | See below for details; supported range `[1970-01-01, 2106-02-07 06:28:15]` UTC |
+| DateTime32 | `DateTime`, `DateTimeOffset`, `DateOnly`, NodaTime types, `string` (binary insert) | Same as DateTime |
+| DateTime64 | `DateTime`, `DateTimeOffset`, `DateOnly`, NodaTime types, `string` (binary insert) | Precision based on Scale parameter; `DateTime64(9)` accepts `[1677-09-21 00:12:43.1452242, 2262-04-11 23:47:16.8547758]` UTC, `DateTime64(8)` accepts values up to `4892-10-07 21:52:48.5477580` UTC |
 | Time | `TimeSpan`, `TimeOnly`, `int` | Clamped to ±999:59:59; int treated as seconds |
 | Time64 | `TimeSpan`, `TimeOnly`, `decimal`, `double`, `float`, `int`, `long`, `string` | String parsed as `[-]HHH:MM:SS[.fraction]`; clamped to ±999:59:59.999999999 |
 
@@ -1963,13 +1963,16 @@ The driver respects `DateTime.Kind` when writing values:
 
 `DateTimeOffset` values always preserve the exact instant.
 
-A `string` value is parsed culture-invariantly. A string with an offset or `Z` (`2024-01-15T14:30:00+01:00`)
-preserves the instant; a string without one (`2024-01-15 14:30:00`) is wall-clock time, treated like an
-`Unspecified` `DateTime`. Sub-second precision beyond 7 fractional digits (100 ns) is truncated. That
-limit is not specific to a string: the write path coerces every accepted .NET type (the NodaTime types
-included) to a `DateTimeOffset`, whose resolution is 100 ns, so a `DateTime64(8)` or `DateTime64(9)`
-column keeps at most 7 fractional digits whichever type you write. An unparseable string throws
-`FormatException`.
+A binary insert also accepts a `string` value in one of these forms: `yyyy-MM-dd`, or
+`yyyy-MM-dd HH:mm:ss` (a `T` in place of the space is permitted), with optional fractional seconds and an
+optional `Z` or `±hh:mm` offset. A string with an offset or `Z` (`2024-01-15T14:30:00+01:00`) preserves the
+instant; a string without one (`2024-01-15 14:30:00`) is wall-clock time, treated like an `Unspecified`
+`DateTime`. Fractional digits beyond 7 (100 ns) are truncated. That limit is not specific to a string: the
+write path coerces every accepted .NET type (the NodaTime types included) to a `DateTimeOffset`, whose
+resolution is 100 ns, so a `DateTime64(8)` or `DateTime64(9)` column keeps at most 7 fractional digits
+whichever type you write. A string in another form (for example one with no date) causes a
+`FormatException`; `InsertBinaryAsync` throws it as the inner exception of a
+`ClickHouseBulkCopySerializationException`.
 
 **Example: UTC DateTime (instant preserved)**
 ```csharp
