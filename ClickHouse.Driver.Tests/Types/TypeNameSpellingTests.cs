@@ -55,6 +55,15 @@ public class TypeNameSpellingTests
     [TestCase("Nullable(INT(11) UNSIGNED)", "Nullable(UInt32)")]
     [TestCase("Array(TINYINT(3) UNSIGNED)", "Array(UInt8)")]
     [TestCase("Tuple(a INT(11) UNSIGNED, b BIGINT SIGNED)", "Tuple(a UInt32, b Int64)")]
+    [TestCase("Tuple(a SIGNED(10))", "Tuple(a Int64)")]
+    [TestCase("Tuple(a UNSIGNED(20), b Int32)", "Tuple(a UInt64, b Int32)")]
+    [TestCase("Nested(id UNSIGNED(20))", "Nested(id UInt64)")]
+    [TestCase("Array(Tuple(a signed(10)))", "Array(Tuple(a Int64))")]
+    [TestCase("JSON(a SIGNED(10))", "JSON(a Int64)")]
+    [TestCase("JSON(a INT(11) UNSIGNED)", "JSON(a UInt32)")]
+    [TestCase("Nested(id INT UNSIGNED)", "Nested(id UInt32)")]
+    [TestCase("Nested(id TINYINT SIGNED)", "Nested(id Int8)")]
+    [TestCase("Nested(id INT(11) UNSIGNED)", "Nested(id UInt32)")]
     public void ParseClickHouseType_ResolvesTheSpellingTheServerAccepts(string spelling, string canonical)
     {
         var parsed = TypeConverter.ParseClickHouseType(spelling, TypeSettings.Default);
@@ -77,6 +86,10 @@ public class TypeNameSpellingTests
     [TestCase("Float64(5) UNSIGNED")]
     [TestCase("Decimal(9, 2) SIGNED")]
     [TestCase("INT(11) UNSIGNED(3)")]
+    [TestCase("VARCHAR() UNSIGNED")]
+    [TestCase("Tuple(a VARCHAR(255) UNSIGNED)")]
+    [TestCase("Nested(a VARCHAR(255) UNSIGNED)")]
+    [TestCase("JSON(a VARCHAR(255) UNSIGNED)")]
     public void ParseClickHouseType_StillRejectsNamesTheServerRejects(string spelling)
     {
         Assert.That(

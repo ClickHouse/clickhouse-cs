@@ -255,6 +255,7 @@ internal class JsonType : ParameterizedType
                 var hintTypeSyntaxTreeNode = new SyntaxTreeNode
                 {
                     Value = hintedTypeName,
+                    HasTrailingSign = childNode.HasTrailingSign,
                 };
 
                 foreach (var childNodeChildNode in childNode.ChildNodes)

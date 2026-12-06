@@ -32,6 +32,7 @@ public static class Parser
                     // A sign after a closed parameter list, as in INT(11) UNSIGNED, belongs to the type
                     // before it. Without this it would replace that type and drop the type name.
                     current.Value += " " + modifier;
+                    current.HasTrailingSign = true;
                     break;
                 default:
                     current = new SyntaxTreeNode { Value = token };

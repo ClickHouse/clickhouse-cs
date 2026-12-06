@@ -10,6 +10,9 @@ public class SyntaxTreeNode
 
     public IList<SyntaxTreeNode> ChildNodes { get; } = new List<SyntaxTreeNode>();
 
+    // Whether SIGNED or UNSIGNED followed the parameter list, as in INT(11) UNSIGNED
+    internal bool HasTrailingSign { get; set; }
+
     public SyntaxTreeNode SingleChild => ChildNodes.Count == 1 ? ChildNodes[0] : throw new ArgumentOutOfRangeException();
 
     public override string ToString()
