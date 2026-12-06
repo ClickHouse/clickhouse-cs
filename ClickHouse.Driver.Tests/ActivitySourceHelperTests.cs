@@ -103,7 +103,7 @@ public class ActivitySourceHelperTests : AbstractConnectionTestFixture
         string queryDatabase, string clientSetting, string querySetting, string clientHeader, string queryHeader) =>
         AssertDbNameIsSystemDatabaseAsync(queryDatabase, clientSetting, querySetting, clientHeader, queryHeader);
 
-    // ClickHouse 26.3 does not ignore an empty header: it selects no database.
+    // ClickHouse 26.3 does not ignore an empty header: it uses the user's default database.
     [Test]
     [IgnoreInVersion(26, 3)]
     public Task ExecuteScalarAsync_EmptyDatabaseHeader_SetsDbNameToUrlDatabase() =>

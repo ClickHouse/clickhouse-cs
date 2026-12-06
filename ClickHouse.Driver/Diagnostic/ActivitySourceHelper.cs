@@ -53,7 +53,8 @@ internal static class ActivitySourceHelper
     /// Sets <c>db.name</c> to the database that <paramref name="request"/> selects: its trimmed
     /// <c>X-ClickHouse-Database</c> header when that is not empty, because the server prefers the header to
     /// the URL parameter, else the <c>database</c> URL parameter of <paramref name="uriBuilder"/>. An empty
-    /// header follows the newer servers, which ignore it (ClickHouse 26.3 selects no database for it).
+    /// header follows the newer servers, which ignore it (for it, ClickHouse 26.3 ignores the URL parameter and
+    /// uses the user's default database).
     /// </summary>
     internal static void SetDatabase(this Activity activity, HttpRequestMessage request, ClickHouseUriBuilder uriBuilder)
     {
