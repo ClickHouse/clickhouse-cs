@@ -11,7 +11,8 @@ You will need:
 
 - **.NET SDK 11.0+** (the projects target .NET 6.0, 8.0, 9.0, 10.0 and 11.0)
 - The .NET runtime of each framework that you run tests on. The .NET 11 SDK contains only the .NET 11
-  runtime. The unit test commands below use `net9.0`. The integration tests target only `net10.0`.
+  runtime. The unit test commands below use `net9.0`. The integration tests and the benchmarks target
+  only `net10.0`.
 
 You can verify your .NET installation:
 

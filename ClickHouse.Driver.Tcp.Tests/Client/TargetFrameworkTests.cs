@@ -18,7 +18,9 @@ public class TargetFrameworkTests
         var assembly = driverType.Assembly;
 
         Assert.That(assembly.GetName().Name, Is.EqualTo(assemblyName));
-        Assert.That(FrameworkOf(assembly), Is.EqualTo(FrameworkOf(typeof(TargetFrameworkTests).Assembly)));
+        var testFramework = FrameworkOf(typeof(TargetFrameworkTests).Assembly);
+        Assert.That(testFramework, Is.Not.Null);
+        Assert.That(FrameworkOf(assembly), Is.EqualTo(testFramework));
     }
 
     private static string FrameworkOf(Assembly assembly) =>
