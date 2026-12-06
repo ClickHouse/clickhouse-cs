@@ -113,6 +113,9 @@ internal static class SqlParameterTypeExtractor
         if (string.Equals(first, second, StringComparison.Ordinal))
             return true;
 
+        if (HasTextAfterArgumentList(first) || HasTextAfterArgumentList(second))
+            return false;
+
         try
         {
             var firstNode = Parser.Parse(first);
@@ -128,31 +131,95 @@ internal static class SqlParameterTypeExtractor
     }
 
     /// <summary>
-    /// Canonicalizes one node of a type: a type name, an Enum entry, or a named element such as
-    /// <c>x Int64</c> in a Tuple, Nested or JSON type. Only the type part is folded; the name of an
-    /// element and the label of an Enum entry are case-sensitive and keep their exact text.
+    /// Canonicalizes one node of a type: a type name, an Enum entry, a named element such as
+    /// <c>x Int64</c> in a Tuple, Nested or JSON type, or a setting or SKIP clause of a JSON type.
+    /// Only type names and keywords are folded; element names, JSON paths and quoted text are
+    /// case-sensitive and keep their exact text.
     /// </summary>
-    private static string CanonicalizeToken(string value)
+    private static string CanonicalizeToken(string value, bool isJsonArgument)
     {
         value = value.Trim();
 
         if (value.StartsWith('\''))
             return CanonicalizeEnumEntry(value);
 
+        if (isJsonArgument && TryCanonicalizeJsonClause(value, out var clause))
+            return clause;
+
         if (TypeConverter.TryGetAlias(value, out var alias))
             return alias.ToUpperInvariant();
 
-        // Named element: keep the name (possibly backtick-quoted) as written, fold the type after it
-        var separator = value.IndexOfNameTypeSeparator();
+        // Named element or JSON typed path: keep the name as written, fold the type after it
+        var separator = IndexOfWhitespace(value, value.StartsWith('`') ? SkipQuotedToken(value, 0) : 0);
         if (separator > 0)
+            return value.Substring(0, separator) + " " + CanonicalizeTypeName(value.Substring(separator + 1).Trim());
+
+        // A JSON argument of no known form is left alone, because it may be a path
+        return isJsonArgument ? value : CanonicalizeTypeName(value);
+    }
+
+    private static string CanonicalizeTypeName(string typeName)
+    {
+        // Anything quoted is not a plain type name, so leave it alone
+        if (typeName.IndexOf('\'') >= 0 || typeName.IndexOf('`') >= 0)
+            return typeName;
+
+        return (TypeConverter.TryGetAlias(typeName, out var alias) ? alias : typeName).ToUpperInvariant();
+    }
+
+    /// <summary>
+    /// Canonicalizes the JSON type arguments which are not typed paths: <c>max_dynamic_paths = N</c>,
+    /// <c>max_dynamic_types = N</c>, <c>SKIP path</c> and <c>SKIP REGEXP 'pattern'</c>. The case of the
+    /// keywords and the spaces around them do not matter; the path and the pattern keep their exact text.
+    /// </summary>
+    private static bool TryCanonicalizeJsonClause(string argument, out string canonical)
+    {
+        var equals = argument.IndexOf('=');
+        if (equals > 0)
         {
-            var elementType = value.Substring(separator + 1).Trim();
-            if (TypeConverter.TryGetAlias(elementType, out alias))
-                elementType = alias;
-            return value.Substring(0, separator) + " " + elementType.ToUpperInvariant();
+            var setting = argument.Substring(0, equals).Trim().ToLowerInvariant();
+            if (setting == "max_dynamic_paths" || setting == "max_dynamic_types")
+            {
+                canonical = setting + "=" + argument.Substring(equals + 1).Trim();
+                return true;
+            }
         }
 
-        return value.IndexOf('`') >= 0 ? value : value.ToUpperInvariant();
+        if (TryReadKeyword(argument, "SKIP", out var path))
+        {
+            canonical = TryReadKeyword(path, "REGEXP", out var pattern) && pattern.StartsWith('\'')
+                ? "SKIP REGEXP " + pattern
+                : "SKIP " + path;
+            return true;
+        }
+
+        canonical = null;
+        return false;
+    }
+
+    private static bool TryReadKeyword(string text, string keyword, out string rest)
+    {
+        rest = null;
+        if (!text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) || text.Length == keyword.Length)
+            return false;
+
+        var next = text[keyword.Length];
+        if (!char.IsWhiteSpace(next) && next != '\'')
+            return false;
+
+        rest = text.Substring(keyword.Length).TrimStart();
+        return true;
+    }
+
+    private static int IndexOfWhitespace(string value, int startIndex)
+    {
+        for (var i = startIndex; i < value.Length; i++)
+        {
+            if (char.IsWhiteSpace(value[i]))
+                return i;
+        }
+
+        return -1;
     }
 
     /// <summary>
@@ -181,22 +248,41 @@ internal static class SqlParameterTypeExtractor
         }
     }
 
-    private static string Canonicalize(SyntaxTreeNode node)
+    private static string Canonicalize(SyntaxTreeNode node, bool isJsonArgument = false)
     {
-        var name = CanonicalizeToken(node.Value);
+        var name = CanonicalizeToken(node.Value, isJsonArgument);
 
         if (node.ChildNodes.Count == 0)
             return name;
 
+        var isJson = name == "JSON" || name.EndsWith(" JSON", StringComparison.Ordinal);
         var builder = new StringBuilder(name).Append('(');
         for (var i = 0; i < node.ChildNodes.Count; i++)
         {
             if (i > 0)
                 builder.Append(',');
-            builder.Append(Canonicalize(node.ChildNodes[i]));
+            builder.Append(Canonicalize(node.ChildNodes[i], isJson));
         }
 
         return builder.Append(')').ToString();
+    }
+
+    /// <summary>
+    /// Determines whether anything other than a comma or a closing parenthesis follows a closing
+    /// parenthesis, as in <c>INT(11) UNSIGNED</c>. <see cref="Parser"/> drops what precedes such text,
+    /// so the parsed trees of two different types could be equal.
+    /// </summary>
+    private static bool HasTextAfterArgumentList(string type)
+    {
+        var closed = false;
+        foreach (var token in Tokenizer.GetTokens(type))
+        {
+            if (closed && token != ")" && token != ",")
+                return true;
+            closed = token == ")";
+        }
+
+        return false;
     }
 
     /// <summary>

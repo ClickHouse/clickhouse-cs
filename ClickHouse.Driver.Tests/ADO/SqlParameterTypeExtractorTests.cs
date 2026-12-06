@@ -242,6 +242,13 @@ public class SqlParameterTypeExtractorTests
     [TestCase("Tuple(x Int64, y Array(Int32))", "tuple(x bigint, y array(int))")]
     [TestCase("Tuple(`a b` Int64)", "Tuple(`a b` BIGINT)")]
     [TestCase("Tuple(`x` Int64)", "Tuple(`x` BIGINT)")]
+    [TestCase("JSON(SKIP a.b)", "JSON(skip a.b)")]
+    [TestCase("JSON(SKIP REGEXP '^a')", "json(Skip regexp '^a')")]
+    [TestCase("JSON(max_dynamic_paths = 8)", "JSON(max_dynamic_paths=8)")]
+    [TestCase("JSON(max_dynamic_types=3)", "JSON(MAX_DYNAMIC_TYPES = 3)")]
+    [TestCase("JSON(a.b Int64, SKIP `x y`)", "JSON(a.b BIGINT, skip `x y`)")]
+    [TestCase("Array(JSON(a JSON(SKIP b)))", "array(json(a json(skip b)))")]
+    [TestCase("Tuple(x JSON(SKIP a))", "Tuple(x json(skip a))")]
     public void ExtractTypeHints_SameParameterWithDifferentSpellingOfSameType_DoesNotThrow(string first, string second)
     {
         var sql = $"SELECT {{val:{first}}}, {{val:{second}}}";
@@ -259,6 +266,19 @@ public class SqlParameterTypeExtractorTests
     [TestCase("Tuple(`a` Int64)", "Tuple(`A` Int64)")]
     [TestCase("Tuple(x Int64)", "Tuple(x String)")]
     [TestCase("Enum8('a' = 1)", "Enum8('a' = 2)")]
+    [TestCase("JSON(SKIP a.b)", "JSON(SKIP A.B)")]
+    [TestCase("JSON(SKIP REGEXP '^a')", "JSON(SKIP REGEXP '^A')")]
+    [TestCase("JSON(SKIP REGEXP '^a b')", "JSON(SKIP REGEXP '^a B')")]
+    [TestCase("JSON(SKIP `a b`)", "JSON(SKIP `a B`)")]
+    [TestCase("JSON(SKIP regexp)", "JSON(SKIP REGEXP)")]
+    [TestCase("JSON(a.b Int64)", "JSON(A.B Int64)")]
+    [TestCase("JSON(`a b` Int64)", "JSON(`a B` Int64)")]
+    [TestCase("JSON(max_dynamic_paths=8)", "JSON(max_dynamic_paths=9)")]
+    [TestCase("JSON(max_dynamic_paths=8)", "JSON(max_dynamic_types=8)")]
+    [TestCase("Tuple(x\nInt64)", "Tuple(X\nInt64)")]
+    [TestCase("Tuple(SKIP Int64)", "Tuple(skip Int64)")]
+    [TestCase("INT(11) UNSIGNED", "BIGINT(20) UNSIGNED")]
+    [TestCase("Array(Array(Int32) )", "Array(Array(String) )")]
     public void ExtractTypeHints_SameParameterWithDifferentTypesOfSimilarSpelling_ThrowsArgumentException(string first, string second)
     {
         var sql = $"SELECT {{val:{first}}}, {{val:{second}}}";

@@ -112,8 +112,8 @@ internal static class SqlParameterTypeExtractor
         try
         {
             return string.Equals(
-                Canonicalize(TypeParser.Parse(first)),
-                Canonicalize(TypeParser.Parse(second)),
+                Canonicalize(TypeParser.Parse(first), isJsonArgument: false),
+                Canonicalize(TypeParser.Parse(second), isJsonArgument: false),
                 StringComparison.Ordinal);
         }
         catch (FormatException)
@@ -123,13 +123,15 @@ internal static class SqlParameterTypeExtractor
     }
 
     /// <summary>
-    /// Canonicalizes one node of a type: a type name, an Enum entry, or a named element such as
-    /// <c>x Int64</c> in a Tuple, Nested or JSON type. Only the type part is folded; the name of an
-    /// element and the label of an Enum entry are case-sensitive and keep their exact text.
+    /// Canonicalizes one node of a type: a type name, an Enum entry, a named element such as
+    /// <c>x Int64</c> in a Tuple, Nested or JSON type, or a setting or SKIP clause of a JSON type.
+    /// Only type names and keywords are folded; element names, JSON paths and quoted text are
+    /// case-sensitive and keep their exact text.
     /// </summary>
     /// <param name="token">The raw node name.</param>
+    /// <param name="isJsonArgument">Whether the node is an argument of a JSON type.</param>
     /// <returns>The canonical text of the node.</returns>
-    private static string CanonicalizeToken(string token)
+    private static string CanonicalizeToken(string token, bool isJsonArgument)
     {
         token = token.Trim();
 
@@ -138,25 +140,94 @@ internal static class SqlParameterTypeExtractor
             return CanonicalizeEnumEntry(token);
         }
 
+        if (isJsonArgument && TryCanonicalizeJsonClause(token, out string clause))
+        {
+            return clause;
+        }
+
         if (TypeAliases.TryCanonical(token, out string alias))
         {
             return alias.ToUpperInvariant();
         }
 
-        // Named element: keep the name (possibly backtick-quoted) as written, fold the type after it.
+        // Named element or JSON typed path: keep the name as written, fold the type after it.
         int separator = IndexOfNameTypeSeparator(token);
         if (separator > 0)
         {
-            string elementType = TypeAliases.Canonical(token.Substring(separator + 1).Trim());
-            return token.Substring(0, separator) + " " + elementType.ToUpperInvariant();
+            return token.Substring(0, separator) + " " + CanonicalizeTypeName(token.Substring(separator + 1).Trim());
         }
 
-        return token.Contains('`') ? token : token.ToUpperInvariant();
+        // A JSON argument of no known form is left alone, because it may be a path.
+        return isJsonArgument ? token : CanonicalizeTypeName(token);
     }
 
-    /// <summary>Finds the space between a leading element name and its type, skipping a backtick-quoted name.</summary>
+    /// <summary>Folds the case and alias of a type name; anything quoted is left alone.</summary>
+    /// <param name="typeName">The type name.</param>
+    /// <returns>The canonical text.</returns>
+    private static string CanonicalizeTypeName(string typeName)
+        => typeName.Contains('\'') || typeName.Contains('`')
+            ? typeName
+            : TypeAliases.Canonical(typeName).ToUpperInvariant();
+
+    /// <summary>
+    /// Canonicalizes the JSON type arguments which are not typed paths: <c>max_dynamic_paths = N</c>,
+    /// <c>max_dynamic_types = N</c>, <c>SKIP path</c> and <c>SKIP REGEXP 'pattern'</c>. The case of the
+    /// keywords and the spaces around them do not matter; the path and the pattern keep their exact text.
+    /// </summary>
+    /// <param name="argument">The JSON type argument.</param>
+    /// <param name="canonical">The canonical text, or null when the argument is not such a clause.</param>
+    /// <returns>True when the argument is a setting or a SKIP clause.</returns>
+    private static bool TryCanonicalizeJsonClause(string argument, out string canonical)
+    {
+        int equals = argument.IndexOf('=');
+        if (equals > 0)
+        {
+            string setting = argument.Substring(0, equals).Trim().ToLowerInvariant();
+            if (setting is "max_dynamic_paths" or "max_dynamic_types")
+            {
+                canonical = setting + "=" + argument.Substring(equals + 1).Trim();
+                return true;
+            }
+        }
+
+        if (TryReadKeyword(argument, "SKIP", out string path))
+        {
+            canonical = TryReadKeyword(path, "REGEXP", out string pattern) && pattern.StartsWith('\'')
+                ? "SKIP REGEXP " + pattern
+                : "SKIP " + path;
+            return true;
+        }
+
+        canonical = null;
+        return false;
+    }
+
+    /// <summary>Reads a leading keyword, in any case, that more text follows.</summary>
+    /// <param name="text">The text to read.</param>
+    /// <param name="keyword">The keyword.</param>
+    /// <param name="rest">The text after the keyword, or null when the keyword is not there.</param>
+    /// <returns>True when the text starts with the keyword.</returns>
+    private static bool TryReadKeyword(string text, string keyword, out string rest)
+    {
+        rest = null;
+        if (!text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) || text.Length == keyword.Length)
+        {
+            return false;
+        }
+
+        char next = text[keyword.Length];
+        if (!char.IsWhiteSpace(next) && next != '\'')
+        {
+            return false;
+        }
+
+        rest = text.Substring(keyword.Length).TrimStart();
+        return true;
+    }
+
+    /// <summary>Finds the whitespace between a leading element name and its type, skipping a backtick-quoted name.</summary>
     /// <param name="token">The element declaration.</param>
-    /// <returns>The index of the separating space, or -1 when there is none.</returns>
+    /// <returns>The index of the separator, or -1 when there is none.</returns>
     private static int IndexOfNameTypeSeparator(string token)
     {
         int start = 0;
@@ -171,7 +242,15 @@ internal static class SqlParameterTypeExtractor
             start = close + 1;
         }
 
-        return token.IndexOf(' ', start);
+        for (int i = start; i < token.Length; i++)
+        {
+            if (char.IsWhiteSpace(token[i]))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     /// <summary>
@@ -194,16 +273,21 @@ internal static class SqlParameterTypeExtractor
             : entry;
     }
 
-    private static string Canonicalize(TypeNode node)
+    /// <summary>Canonicalizes a parsed type and its arguments.</summary>
+    /// <param name="node">The parsed node.</param>
+    /// <param name="isJsonArgument">Whether the node is an argument of a JSON type.</param>
+    /// <returns>The canonical text of the type.</returns>
+    private static string Canonicalize(TypeNode node, bool isJsonArgument)
     {
-        string name = CanonicalizeToken(node.Name);
+        string name = CanonicalizeToken(node.Name, isJsonArgument);
 
         if (!node.HasArgumentList)
         {
             return name;
         }
 
-        return name + "(" + string.Join(",", node.Arguments.Select(Canonicalize)) + ")";
+        bool isJson = name == "JSON" || name.EndsWith(" JSON", StringComparison.Ordinal);
+        return name + "(" + string.Join(",", node.Arguments.Select(argument => Canonicalize(argument, isJson))) + ")";
     }
 
     /// <summary>Extracts a parameter at the given position, or returns null values when it is invalid.</summary>

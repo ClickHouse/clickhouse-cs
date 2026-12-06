@@ -638,8 +638,9 @@ A parameter can appear more than once. Repeated hints for one name must describe
 does not matter: the case of the type name, spaces, and aliases (`Int64` and `BIGINT`, `Bool` and `Boolean`)
 give equal hints. The same holds for the types inside `Array`, `Tuple`, `Map` and similar, and for the spaces
 around `=` in `Enum` values. Names and labels are compared exactly: the field names of a `Tuple` and the
-labels of an `Enum` are case-sensitive. Hints for different types, such as `Int32` and `UInt32`, throw an
-`ArgumentException`.
+labels of an `Enum` are case-sensitive. In `JSON` types, keywords such as `SKIP` and `max_dynamic_paths` can
+be written in any case, while paths and `SKIP REGEXP` patterns are compared exactly. Hints for different
+types, such as `Int32` and `UInt32`, throw an `ArgumentException`.
 
 ### Query ID {#query-id}
 
