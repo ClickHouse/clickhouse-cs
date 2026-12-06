@@ -181,9 +181,9 @@ public class BulkCopyTests : AbstractConnectionTestFixture
     }
 
     [Test]
-    public async Task WriteToServerAsync_AfterConnectionSettingsReplaced_UsesNewSettings()
+    public async Task WriteToServerAsync_AfterConnectionSettingsReplaced_UsesNewSettings([Values] bool connectionOwnsClient)
     {
-        var targetTable = CreateTableName("bulk_new_settings");
+        var targetTable = CreateTableName($"bulk_new_settings_{connectionOwnsClient}");
         await connection.ExecuteStatementAsync($"CREATE TABLE {targetTable} (value UInt32) ENGINE Memory");
 
         using var oldHandler = new TrackingHandler(new HttpClientHandler
@@ -191,8 +191,10 @@ public class BulkCopyTests : AbstractConnectionTestFixture
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
         });
         using var oldHttpClient = new HttpClient(oldHandler);
-        using var oldClient = new ClickHouseClient(new ClickHouseClientSettings(client.Settings) { Database = "default", HttpClient = oldHttpClient });
-        using var conn = oldClient.CreateConnection();
+        var oldSettings = new ClickHouseClientSettings(client.Settings) { Database = "default", HttpClient = oldHttpClient };
+        using var oldClient = new ClickHouseClient(oldSettings);
+        // A connection that owns its client disposes it when the settings are replaced.
+        using var conn = connectionOwnsClient ? new ClickHouseConnection(oldSettings) : oldClient.CreateConnection();
         using var bulkCopy = new ClickHouseBulkCopy(conn) { DestinationTableName = TestUtilities.BareTableName(targetTable) };
         conn.Settings = new ClickHouseClientSettings(client.Settings) { Database = TestUtilities.TestDatabase };
 

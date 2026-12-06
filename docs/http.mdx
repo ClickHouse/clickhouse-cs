@@ -1450,8 +1450,8 @@ var count = await command.ExecuteScalarAsync();
 - `ClickHouseBulkCopy` reads the database and the settings of the connection when
   `WriteToServerAsync` runs, so a `ChangeDatabase` call or a new `Settings` value made after you
   create the bulk copy applies to the next write.
-- `connection.Database` returns the selected database. Before the first `ChangeDatabase` call, it
-  returns the `Database` setting.
+- `connection.Database` returns the selected database, also after you replace `Settings`. Before
+  the first `ChangeDatabase` call, it returns the `Database` setting.
 - `ChangeDatabase` does not change the settings of the `ClickHouseClient` or of other connections.
 - A `database` custom setting (`set_database` in a connection string) overrides the selected
   database. To set the default database, use the `Database` setting.
