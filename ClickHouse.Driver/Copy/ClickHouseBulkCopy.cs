@@ -21,7 +21,7 @@ namespace ClickHouse.Driver.Copy;
 public class ClickHouseBulkCopy : IDisposable
 {
     private readonly ClickHouseConnection connection;
-    private readonly ClickHouseClient client;
+    private readonly ClickHouseClient client; // Only for Dispose; writes use the connection's current client.
     private readonly BatchSerializer batchSerializer;
     private readonly RowBinaryFormat rowBinaryFormat;
     private readonly bool ownsConnection;
@@ -129,12 +129,13 @@ public class ClickHouseBulkCopy : IDisposable
     {
         var options = new InsertOptions
         {
+            Database = connection.Database,
             BatchSize = BatchSize,
             MaxDegreeOfParallelism = MaxDegreeOfParallelism,
             Format = rowBinaryFormat,
         };
 
-        await client.InsertBinaryAsync(
+        await connection.ClickHouseClient.InsertBinaryAsync(
             DestinationTableName,
             ColumnNames,
             rows,
