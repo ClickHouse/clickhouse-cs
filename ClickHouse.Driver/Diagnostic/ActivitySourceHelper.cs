@@ -50,7 +50,7 @@ internal static class ActivitySourceHelper
     }
 
     /// <summary>
-    /// Sets <c>db.name</c> to the database that <paramref name="request"/> selects: its
+    /// Sets <c>db.name</c> to the database that <paramref name="request"/> selects: its trimmed
     /// <c>X-ClickHouse-Database</c> header when that is not empty, because the server prefers the header to
     /// the URL parameter, else the <c>database</c> URL parameter of <paramref name="uriBuilder"/>.
     /// </summary>
@@ -59,7 +59,7 @@ internal static class ActivitySourceHelper
         if (activity is null || !activity.IsAllDataRequested)
             return;
 
-        var header = request.Headers.TryGetValues(DatabaseHeader, out var values) ? values.FirstOrDefault() : null;
+        var header = request.Headers.TryGetValues(DatabaseHeader, out var values) ? values.FirstOrDefault()?.Trim() : null;
         activity.SetTag(TagDbName, string.IsNullOrEmpty(header) ? uriBuilder.EffectiveDatabase : header);
     }
 

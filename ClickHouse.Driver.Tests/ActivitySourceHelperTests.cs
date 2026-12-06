@@ -91,38 +91,31 @@ public class ActivitySourceHelperTests : AbstractConnectionTestFixture
         Assert.That(spans.Single().GetTagItem("db.name"), Is.EqualTo(expectedDbName));
     }
 
-    public enum DatabaseOverride
-    {
-        ClientCustomSetting,
-        ClientCustomHeader,
-        QueryCustomSetting,
-        QueryCustomHeader,
-    }
-
-    [TestCase(DatabaseOverride.ClientCustomSetting)]
-    [TestCase(DatabaseOverride.ClientCustomHeader)]
-    [TestCase(DatabaseOverride.QueryCustomSetting)]
-    [TestCase(DatabaseOverride.QueryCustomHeader)]
-    public async Task ExecuteScalarAsync_DatabaseCustomSettingOrHeader_SetsDbNameToDatabaseServerSelects(DatabaseOverride source)
+    [TestCase("default", "system", null, null, null)]
+    [TestCase("default", null, "system", null, null)]
+    [TestCase("default", null, null, "system", null)]
+    [TestCase("default", null, null, null, "system")]
+    [TestCase("default", "default", "system", null, null)]
+    [TestCase("default", null, "default", null, "system")]
+    [TestCase("system", null, null, null, "")]
+    [TestCase("default", null, null, null, " system ")]
+    public async Task ExecuteScalarAsync_DatabaseCustomSettingOrHeader_SetsDbNameToDatabaseServerSelects(
+        string queryDatabase, string clientSetting, string querySetting, string clientHeader, string queryHeader)
     {
         var customHeaders = new Dictionary<string, string>(TestUtilities.GetTestCustomHeaders());
-        if (source == DatabaseOverride.ClientCustomHeader)
-            customHeaders[DatabaseHeader] = "system";
+        if (clientHeader != null)
+            customHeaders[DatabaseHeader] = clientHeader;
         var settings = new ClickHouseClientSettings(TestUtilities.GetTestClickHouseClientSettings()) { CustomHeaders = customHeaders };
         settings.Database = "default";
-        if (source == DatabaseOverride.ClientCustomSetting)
-            settings.CustomSettings["database"] = "system";
+        if (clientSetting != null)
+            settings.CustomSettings["database"] = clientSetting;
         using var queryClient = new ClickHouseClient(settings);
 
         var options = new QueryOptions
         {
-            Database = "default",
-            CustomSettings = source == DatabaseOverride.QueryCustomSetting
-                ? new Dictionary<string, object> { ["database"] = "system" }
-                : null,
-            CustomHeaders = source == DatabaseOverride.QueryCustomHeader
-                ? new Dictionary<string, string> { [DatabaseHeader] = "system" }
-                : null,
+            Database = queryDatabase,
+            CustomSettings = querySetting == null ? null : new Dictionary<string, object> { ["database"] = querySetting },
+            CustomHeaders = queryHeader == null ? null : new Dictionary<string, string> { [DatabaseHeader] = queryHeader },
         };
 
         var spans = new List<Activity>();
