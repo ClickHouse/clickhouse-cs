@@ -1800,6 +1800,11 @@ var settings = new ClickHouseClientSettings("Host=localhost")
 `None` is a third mode. It reads exactly as `Binary` does, but sends no server setting with the
 query — use it on a connection that is not allowed to set one.
 
+In `Binary` mode, a `Tuple` path renders as the server renders it by default: a named tuple as an
+object and an unnamed one as an array. A `Nested` path renders as an array of objects. This shape is
+fixed: the driver does not apply `output_format_json_named_tuples_as_objects`. To get the server's
+rendering with that setting, use `JsonReadMode.String`.
+
 ##### Typed paths and nulls {#type-map-reading-json-nulls}
 
 A path declared in the column type is a **typed path**; any other path in the document is a
@@ -1861,14 +1866,14 @@ null inside a container does not change, so `Array(Nullable(Int32))` still reads
 String leaves inside a `JSON` column are always returned as text, whatever
 `ReadStringsAsByteArrays` is set to — `JsonValue` has no byte-array form, so a `byte[]` would
 render as base64. This holds for `String`, `FixedString`, and for those wrapped in
-`LowCardinality`, `Nullable` or `SimpleAggregateFunction`, and for strings inside `Array` and `Map`,
-map keys included.
+`LowCardinality`, `Nullable`, `SimpleAggregateFunction`, `Variant` or `Dynamic`, and for strings
+inside `Array`, `Map`, `Tuple` and `Nested`, map keys included.
+
+A `Variant` or `Dynamic` path is read by the type of the value that it holds in each row. Under
+`Variant(Array(UInt8), String)`, a string comes back as text and an array as `[1,2]`, in both
+settings.
 
 <Note>
-A byte array the JSON reader cannot see the type of does still render as base64: a
-`Variant` or `Dynamic` typed path holds a value whose type is known only for each row, so a string
-under `Variant(Array(UInt8), String)` comes back base64-encoded. That is the same in both settings.
-
 A JSON map key type other than exactly `String` — `Map(LowCardinality(String), String)`, for
 example — throws `NotSupportedException`.
 </Note>
@@ -1947,7 +1952,7 @@ Both representations are accepted on the write path in either mode — see [writ
 | IPv4 | `IPAddress` |
 | IPv6 | `IPAddress` |
 | Nothing | `DBNull` |
-| Dynamic | See note |
+| Dynamic, Dynamic(max_types=N) | See note |
 | Array(T) | `T[]` (nested `Array(Array(T))` reads as jagged `T[][]`; use `reader.GetFieldValue<T[,]>(ordinal)` to materialize rectangular data as a multidimensional CLR array) |
 | Tuple(T1, T2, ...) | `Tuple<T1, T2, ...>` / `LargeTuple` |
 | Map(K, V) | `Dictionary<K, V>`, or `List<KeyValuePair<K, V>>` when `MapReadMode=KeyValuePairs` — see [Map type](#type-map-reading-map) |
@@ -1962,6 +1967,8 @@ Both representations are accepted on the write path in either mode — see [writ
 
 <Note>
 The Dynamic and Variant types will be converted to the corresponding type for the actual underlying type in each row.
+`Dynamic(max_types=N)` reads and writes as `Dynamic`: `max_types` limits how many types the server
+stores as separate subcolumns, and it does not change the values.
 </Note>
 
 ---
@@ -2239,7 +2246,7 @@ Property name matching with column type hints is case-sensitive. A property `Use
 | IPv4 | `IPAddress`, `string` | Must be IPv4; string parsed via `IPAddress.Parse()` |
 | IPv6 | `IPAddress`, `string` | Must be IPv6; string parsed via `IPAddress.Parse()` |
 | Nothing | Any | Writes nothing (no-op) |
-| Dynamic | Scalar .NET types such as `int`, `string`, `Guid` and `DateTime`; arrays, `List<T>`, `Dictionary<K, V>` and tuples of these; `null`, `DBNull` | The ClickHouse type is inferred from the .NET type of each value. For example, `int` is written as `Int32` and `int[]` as `Array(Int32)`. `DateTime` and `DateTimeOffset` are written as `DateTime`, which has second precision. For `decimal` and `ClickHouseDecimal`, see [Decimal types](#type-map-writing-decimal). `null` and `DBNull` write `NULL`. Other .NET types, including enums and other collection types, throw `ArgumentOutOfRangeException`. For query parameters, see [Not supported for writing](#type-map-writing-not-supported). |
+| Dynamic, Dynamic(max_types=N) | Scalar .NET types such as `int`, `string`, `Guid` and `DateTime`; arrays, `List<T>`, `Dictionary<K, V>` and tuples of these; `null`, `DBNull` | The ClickHouse type is inferred from the .NET type of each value. For example, `int` is written as `Int32` and `int[]` as `Array(Int32)`. `DateTime` and `DateTimeOffset` are written as `DateTime`, which has second precision. For `decimal` and `ClickHouseDecimal`, see [Decimal types](#type-map-writing-decimal). `null` and `DBNull` write `NULL`. Other .NET types, including enums and other collection types, throw `ArgumentOutOfRangeException`. For query parameters, see [Not supported for writing](#type-map-writing-not-supported). |
 | Array(T) | `IList`, `null` | Null writes empty array. For nested types (`Array(Array(T))` and deeper) both jagged shapes (`T[][]`, `List<List<T>>`) and rectangular multidimensional CLR arrays (`T[,]`, `T[,,]`, …) are accepted; the CLR rank must match the ClickHouse nesting depth. |
 | Tuple(T1, T2, ...) | `ITuple`, `IList` | Element count must match tuple arity. See [ValueTuple caveat](#valuetuple-caveat) for >7 elements. |
 | Map(K, V) | `IDictionary`, `IEnumerable<KeyValuePair<K, V>>` | A pair sequence (for example the `List<KeyValuePair<K, V>>` produced by `MapReadMode=KeyValuePairs`) is accepted in either read mode, and can repeat a key. Applies to binary inserts and to query parameters |
@@ -2272,7 +2279,7 @@ Property name matching with column type hints is case-sensitive. A property `Use
 
 | ClickHouse Type | Notes |
 |-----------------|-------|
-| Dynamic | Query parameters only: the default parameter formatter throws `ArgumentException` for a non-null `{name:Dynamic}` value, and for `Dynamic` elements of a container parameter such as `{name:Array(Dynamic)}`. Binary inserts are supported. |
+| Dynamic, Dynamic(max_types=N) | Query parameters only: the default parameter formatter throws `ArgumentException` for a non-null `{name:Dynamic}` value, and for `Dynamic` elements of a container parameter such as `{name:Array(Dynamic)}`. Binary inserts are supported. |
 | AggregateFunction | Throws `AggregateFunctionException` |
 
 ---
