@@ -1219,6 +1219,13 @@ column timezone, or in the session timezone when the column does not declare one
 
 An unknown label is rejected before data is sent.
 
+An enum type string that you give the client can omit the ordinals, as on the server. A member with
+no ordinal gets the ordinal of the first member (1 when the first member has none) plus its
+position, counted from 0: `Enum8('a', 'b')` is `Enum8('a' = 1, 'b' = 2)`, and `Enum8('a' = 5, 'b')`
+is `Enum8('a' = 5, 'b' = 6)`. After the first member, either every member declares an ordinal or
+none does. A bare `Enum` is an `Enum8` when every ordinal fits in `Int8`, and an `Enum16`
+otherwise: `Enum('a' = 127, 'b')` is `Enum16('a' = 127, 'b' = 128)`.
+
 #### Other scalar types {#type-map-writing-other-scalar}
 
 | ClickHouse type | Accepted .NET type |

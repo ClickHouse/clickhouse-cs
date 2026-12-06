@@ -2147,6 +2147,8 @@ Property name matching with column type hints is case-sensitive. A property `Use
 | Variant(T1, T2, ...) | Value matching one of T1, T2, ... | Throws `ArgumentException` if no type match |
 | QBit(T, dim) | `IList` | Delegates to Array; dimension is metadata only |
 
+An enum type string that you write, for example in `InsertOptions.ColumnTypes` or in a query parameter type hint, can omit the ordinals, as on the server. A member with no ordinal gets the ordinal of the first member (1 when the first member has none) plus its position, counted from 0: `Enum8('a', 'b')` is `Enum8('a' = 1, 'b' = 2)`, and `Enum8('a' = 5, 'b')` is `Enum8('a' = 5, 'b' = 6)`. After the first member, either every member declares an ordinal or none does. A bare `Enum` is an `Enum8` when every ordinal fits in `Int8`, and an `Enum16` otherwise: `Enum('a' = 127, 'b')` is `Enum16('a' = 127, 'b' = 128)`.
+
 ---
 
 #### Geometry types {#type-map-writing-geometry}
