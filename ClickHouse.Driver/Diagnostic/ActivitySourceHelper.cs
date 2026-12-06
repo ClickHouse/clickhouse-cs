@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
+using System.Net.Http;
 using System.Reflection;
 using ClickHouse.Driver.ADO;
 
@@ -23,6 +25,7 @@ internal static class ActivitySourceHelper
     private const string TagResultRows = "db.clickhouse.result_rows";
     private const string TagResultBytes = "db.clickhouse.result_bytes";
     private const string TagElapsedNs = "db.clickhouse.elapsed_ns";
+    private const string DatabaseHeader = "X-ClickHouse-Database";
 
     internal static ActivitySource ActivitySource { get; } = CreateActivitySource();
 
@@ -44,6 +47,22 @@ internal static class ActivitySourceHelper
         }
 
         return activity;
+    }
+
+    /// <summary>
+    /// Sets <c>db.name</c> to the database that <paramref name="request"/> selects: its trimmed
+    /// <c>X-ClickHouse-Database</c> header when that is not empty, because the server prefers the header to
+    /// the URL parameter, else the <c>database</c> URL parameter of <paramref name="uriBuilder"/>. An empty
+    /// header follows the newer servers, which ignore it (for it, ClickHouse 26.3 ignores the URL parameter and
+    /// uses the user's default database).
+    /// </summary>
+    internal static void SetDatabase(this Activity activity, HttpRequestMessage request, ClickHouseUriBuilder uriBuilder)
+    {
+        if (activity is null || !activity.IsAllDataRequested)
+            return;
+
+        var header = request.Headers.TryGetValues(DatabaseHeader, out var values) ? values.FirstOrDefault()?.Trim() : null;
+        activity.SetTag(TagDbName, string.IsNullOrEmpty(header) ? uriBuilder.EffectiveDatabase : header);
     }
 
     internal static void SetQuery(this Activity activity, string sql)
