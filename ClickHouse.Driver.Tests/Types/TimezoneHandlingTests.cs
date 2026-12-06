@@ -1365,7 +1365,7 @@ public class ResolveTimezoneParseTests
 
 /// <summary>
 /// Regression tests for GitHub issue #515: GetDateTimeOffset returned the wrong instant for
-/// timestamps falling in the later half of a DST fall-back hour, because it re-interpreted the
+/// timestamps in the second occurrence of a repeated hour (when the clocks go back), because it re-interpreted the
 /// wall-clock DateTime in the column timezone instead of using the offset of the stored instant.
 /// </summary>
 [TestFixture]
@@ -1552,34 +1552,51 @@ public class ReadDateTimeOffsetAmbiguousDstTests : AbstractConnectionTestFixture
         });
     }
 
-    // (Kind the converter gives the value, expected result as a function of the converted wall clock)
-    private static IEnumerable<TestCaseData> KindConverterCases()
+    private static readonly string SecondOccurrenceNewYork = $"SELECT toTimeZone(toDateTime({SecondOccurrence}, 'UTC'), 'America/New_York')";
+
+    // (query, the read-value converter for DateTime, expected result)
+    private static IEnumerable<TestCaseData> ConverterCases()
     {
         // A Utc or Local value names one instant: GetDateTimeOffset returns that instant, as it did before the fix.
-        yield return new TestCaseData(DateTimeKind.Utc, new DateTimeOffset(DateTime.SpecifyKind(AmbiguousWallClock, DateTimeKind.Utc)))
+        yield return new TestCaseData(SecondOccurrenceNewYork, (Func<DateTime, DateTime>)(dt => DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+                new DateTimeOffset(DateTime.SpecifyKind(AmbiguousWallClock, DateTimeKind.Utc)))
             .SetName("ReadDateTimeOffset_WithConverterToUtc_ReturnsTheConvertedInstant");
-        yield return new TestCaseData(DateTimeKind.Local, new DateTimeOffset(DateTime.SpecifyKind(AmbiguousWallClock, DateTimeKind.Local)))
+        yield return new TestCaseData(SecondOccurrenceNewYork, (Func<DateTime, DateTime>)(dt => DateTime.SpecifyKind(dt, DateTimeKind.Local)),
+                new DateTimeOffset(DateTime.SpecifyKind(AmbiguousWallClock, DateTimeKind.Local)))
             .SetName("ReadDateTimeOffset_WithConverterToLocal_ReturnsTheConvertedInstant");
+        // A converter that changes the wall clock: the converted wall clock is read in the column timezone, as before
+        // the fix. 02:30 on the New York fall-back day is after the repeated hour, in EST.
+        yield return new TestCaseData(SecondOccurrenceNewYork, (Func<DateTime, DateTime>)(dt => dt.AddHours(1)),
+                new DateTimeOffset(2025, 11, 2, 2, 30, 0, TimeSpan.FromHours(-5)))
+            .SetName("ReadDateTimeOffset_WithConverterChangingTheWallClock_ReturnsTheConvertedValue");
+        // A converter that changes only Utc to Unspecified (DateTime equality ignores Kind): the Unspecified wall clock
+        // is read in the column timezone, as before the fix. 2025-10-26 01:30:00Z decodes to Kind=Utc in Europe/London
+        // (the second 01:30, GMT); as an Unspecified 01:30 the lenient resolution picks the first one, BST.
+        yield return new TestCaseData(
+                "SELECT toTimeZone(toDateTime('2025-10-26 01:30:00', 'UTC'), 'Europe/London')",
+                (Func<DateTime, DateTime>)(dt => DateTime.SpecifyKind(dt, DateTimeKind.Unspecified)),
+                new DateTimeOffset(2025, 10, 26, 1, 30, 0, TimeSpan.FromHours(1)))
+            .SetName("ReadDateTimeOffset_WithConverterFromUtcToUnspecified_ReturnsTheConvertedValue");
         // Contrast case: a converter that leaves the value as decoded keeps the stored instant and its offset.
-        yield return new TestCaseData(DateTimeKind.Unspecified, DateTimeOffset.FromUnixTimeSeconds(SecondOccurrence).ToOffset(TimeSpan.FromHours(-5)))
+        yield return new TestCaseData(SecondOccurrenceNewYork, (Func<DateTime, DateTime>)(dt => DateTime.SpecifyKind(dt, DateTimeKind.Unspecified)),
+                DateTimeOffset.FromUnixTimeSeconds(SecondOccurrence).ToOffset(TimeSpan.FromHours(-5)))
             .SetName("ReadDateTimeOffset_WithConverterKeepingUnspecified_ReturnsTheStoredInstant");
     }
 
     /// <summary>
-    /// A read-value converter that changes only the <see cref="DateTime.Kind"/> of the decoded wall clock gives
-    /// the caller a different instant, so GetDateTimeOffset must agree with that converted value and not report
-    /// the stored instant behind it.
+    /// A read-value converter that changes the decoded value, or only its <see cref="DateTime.Kind"/>, gives the
+    /// caller a different value, so GetDateTimeOffset must agree with that converted value and not report the
+    /// stored instant behind it.
     /// </summary>
-    [TestCaseSource(nameof(KindConverterCases))]
-    public async Task ReadDateTimeOffset_WithConverterChangingOnlyKind_FollowsTheConvertedValue(DateTimeKind kind, DateTimeOffset expected)
+    [TestCaseSource(nameof(ConverterCases))]
+    public async Task ReadDateTimeOffset_WithConverter_FollowsTheConvertedValue(string sql, Func<DateTime, DateTime> convert, DateTimeOffset expected)
     {
         var settings = new ClickHouseClientSettings(TestUtilities.GetTestClickHouseClientSettings())
         {
-            ReadValueConverter = new DictionaryReadValueConverter().For<DateTime>(dt => DateTime.SpecifyKind(dt, kind)),
+            ReadValueConverter = new DictionaryReadValueConverter().For(convert),
         };
         using var client = new ClickHouseClient(settings);
-        using var reader = (ClickHouseDataReader)await client.ExecuteReaderAsync(
-            $"SELECT toTimeZone(toDateTime({SecondOccurrence}, 'UTC'), 'America/New_York')");
+        using var reader = (ClickHouseDataReader)await client.ExecuteReaderAsync(sql);
         Assert.That(reader.Read(), Is.True);
 
         var dto = reader.GetDateTimeOffset(0);
