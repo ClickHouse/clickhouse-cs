@@ -1,6 +1,8 @@
+using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using ClickHouse.Driver.Copy;
+using ClickHouse.Driver.Types;
 using ClickHouse.Driver.Utility;
 
 namespace ClickHouse.Driver.Tests.Types;
@@ -85,6 +87,8 @@ public class DateTimeStringCoercionTests : AbstractConnectionTestFixture
     [TestCase("January 15")]
     // Culture-shaped: the order of day and month is not defined.
     [TestCase("01/02/2020 12:34:56")]
+    // Before year 1 in UTC.
+    [TestCase("0001-01-01T00:30:00+01:00")]
     public void InsertBinaryAsync_UnparseableString_ThrowsWithValueAndColumnType(string value)
     {
         var table = CreateTableName();
@@ -95,6 +99,23 @@ public class DateTimeStringCoercionTests : AbstractConnectionTestFixture
 
         Assert.That(ex.InnerException, Is.TypeOf<System.FormatException>());
         Assert.That(ex.InnerException.Message, Does.Contain(value).And.Contain("DateTime('UTC')"));
+    }
+
+    public static IEnumerable<TestCaseData> OffsetStringsAtDateTimeLimits()
+    {
+        yield return new TestCaseData("9999-12-31T23:59:59.9999999+00:00", DateTimeOffset.MaxValue);
+        yield return new TestCaseData("0001-01-02T00:00:00+14:00", new DateTimeOffset(1, 1, 2, 0, 0, 0, TimeSpan.FromHours(14)));
+    }
+
+    // The instant must not depend on the machine timezone: in machine-local time, these values are outside
+    // the DateTime range east of UTC (the first) or far west of UTC (the second).
+    [Test]
+    [TestCaseSource(nameof(OffsetStringsAtDateTimeLimits))]
+    public void CoerceToDateTimeOffset_OffsetStringAtDateTimeLimit_KeepsInstant(string value, DateTimeOffset expected)
+    {
+        var type = (AbstractDateTimeType)TypeConverter.ParseClickHouseType("DateTime64(7, 'UTC')", TypeSettings.Default);
+
+        Assert.That(type.CoerceToDateTimeOffset(value), Is.EqualTo(expected));
     }
 
     [Test]

@@ -95,15 +95,21 @@ internal abstract class AbstractDateTimeType : ParameterizedType,
         // AdjustToUniversal: a string with an offset or 'Z' gives a Utc kind, never a machine-local time (which
         // can fall outside the DateTime range); a string with neither keeps the Unspecified kind.
         if (!DateTime.TryParseExact(text, StringFormats, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsed))
-            throw new FormatException($"Cannot parse '{value}' as {this}: expected yyyy-MM-dd or yyyy-MM-dd[ |T]HH:mm:ss[.fraction][Z|±hh:mm]");
+            throw StringFormatError(value);
 
         // An Unspecified string is wall-clock time, which the DateTime overload resolves in the column timezone.
+        if (parsed.Kind == DateTimeKind.Unspecified)
+            return CoerceToDateTimeOffset(parsed);
+
         // A string with an offset denotes an instant: read it as a DateTimeOffset, which also keeps the string's
         // own offset, so that a Date column takes the date of that offset, as for a DateTimeOffset value.
-        return parsed.Kind == DateTimeKind.Unspecified
-            ? CoerceToDateTimeOffset(parsed)
-            : DateTimeOffset.ParseExact(text, StringFormats, CultureInfo.InvariantCulture, DateTimeStyles.None);
+        if (!DateTimeOffset.TryParseExact(text, StringFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var instant))
+            throw StringFormatError(value);
+        return instant;
     }
+
+    private FormatException StringFormatError(string value) =>
+        new($"Cannot parse '{value}' as {this}: expected yyyy-MM-dd or yyyy-MM-dd[ |T]HH:mm:ss[.fraction][Z|±hh:mm]");
 
     /// <summary>
     /// Cuts fractional seconds to the 7 digits (100 ns) that <see cref="DateTime"/> holds, so that a
