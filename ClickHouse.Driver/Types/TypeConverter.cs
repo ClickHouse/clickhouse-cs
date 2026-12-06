@@ -77,7 +77,6 @@ internal static class TypeConverter
         { "NVARCHAR", "String" },
         { "REAL", "Float32" },
         { "SET", "UInt64" },
-        { "SIGNED", "Int64" },
         { "SINGLE", "Float32" },
         { "SMALLINT", "Int16" },
         { "SMALLINT SIGNED", "Int16" },
@@ -89,7 +88,6 @@ internal static class TypeConverter
         { "TINYINT SIGNED", "Int8" },
         { "TINYINT UNSIGNED", "UInt8" },
         { "TINYTEXT", "String" },
-        { "UNSIGNED", "UInt64" },
         { "VARBINARY", "String" },
         { "VARCHAR", "String" },
         { "VARCHAR2", "String" },
@@ -298,11 +296,8 @@ internal static class TypeConverter
         return CaseInsensitiveFamilies.TryGetValue(typeName, out var family) ? family : typeName;
     }
 
-    internal static ClickHouseType ParseClickHouseType(SyntaxTreeNode node, TypeSettings settings, bool isElement = false)
+    internal static ClickHouseType ParseClickHouseType(SyntaxTreeNode node, TypeSettings settings)
     {
-        if (IsSignWithoutIntegerType(node, isElement))
-            throw new ArgumentException("Unknown type: " + node.ToString());
-
         var typeName = ExtractTypeName(node);
 
         // The server accepts one number after a String or an integer type and ignores it, for example
@@ -330,24 +325,10 @@ internal static class TypeConverter
 
         if (ParameterizedTypes.TryGetValue(typeName, out var value))
         {
-            var hasElements = typeName is "Tuple" or "Nested";
-            return value.Parse(node, (n) => ParseClickHouseType(n, settings, hasElements), settings);
+            return value.Parse(node, (n) => ParseClickHouseType(n, settings), settings);
         }
 
         throw new ArgumentException("Unknown type: " + node.ToString());
-    }
-
-    // SIGNED and UNSIGNED after another word are only valid in an integer alias such as INT UNSIGNED, or as
-    // the type of a Tuple or Nested element such as a UNSIGNED. Anything else, for example Float64 UNSIGNED,
-    // must not fall through to the named element rule and resolve to UInt64. A sign after a parameter list,
-    // as in VARCHAR(255) UNSIGNED, never starts an element type.
-    private static bool IsSignWithoutIntegerType(SyntaxTreeNode node, bool isElement)
-    {
-        if ((isElement && !node.HasTrailingSign) || Aliases.ContainsKey(node.Value.ToUpperInvariant()))
-            return false;
-
-        var separator = node.Value.IndexOfNameTypeSeparator();
-        return separator > 0 && node.Value.Substring(separator + 1).Trim().ToUpperInvariant() is "SIGNED" or "UNSIGNED";
     }
 
     private static bool IsIgnoredWidth(string typeName, SyntaxTreeNode node)

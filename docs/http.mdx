@@ -738,7 +738,6 @@ SQL 'bind' parameters are passed as HTTP URI query parameters, so using too many
 The driver reads type names in `{name:Type}` placeholders and in `ColumnTypes` the way the server does:
 
 * The families `Date`, `Date32`, `DateTime`, `DateTime32`, `DateTime64`, `Decimal`, `Decimal32`, `Decimal64`, `Decimal128`, `Decimal256`, `Time` and `Time64` are case-insensitive. `datetime`, `DATETIME` and `decimal(9, 2)` work.
-* `SIGNED` and `UNSIGNED` are aliases of `Int64` and `UInt64`. A sign after an integer alias works too: `BIGINT UNSIGNED`, `INT(11) UNSIGNED` and `TINYINT SIGNED`. A sign after any other type, as in `Float64 UNSIGNED`, is rejected.
 * One number after `String` or an integer type is ignored, as in `VARCHAR(255)` or `INT(11)`.
 * All other names stay case-sensitive. `String` and `Int32` work, `string` and `int32` do not.
 

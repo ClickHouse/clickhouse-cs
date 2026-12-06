@@ -28,12 +28,6 @@ public static class Parser
                     AddParsedNode(stack, ref current);
                     current = stack.Pop();
                     break;
-                case var modifier when current != null && IsSignModifier(modifier):
-                    // A sign after a closed parameter list, as in INT(11) UNSIGNED, belongs to the type
-                    // before it. Without this it would replace that type and drop the type name.
-                    current.Value += " " + modifier;
-                    current.HasTrailingSign = true;
-                    break;
                 default:
                     current = new SyntaxTreeNode { Value = token };
                     break;
@@ -41,10 +35,6 @@ public static class Parser
         }
         return current;
     }
-
-    private static bool IsSignModifier(string token) =>
-        token.Equals("SIGNED", System.StringComparison.OrdinalIgnoreCase)
-        || token.Equals("UNSIGNED", System.StringComparison.OrdinalIgnoreCase);
 
     private static void AddParsedNode(Stack<SyntaxTreeNode> stack, ref SyntaxTreeNode current)
     {
