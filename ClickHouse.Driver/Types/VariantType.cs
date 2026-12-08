@@ -35,21 +35,41 @@ internal class VariantType : ParameterizedType
     public override ParameterizedType Parse(SyntaxTreeNode node, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings)
     {
         // The server numbers the members in the order of their type names, whatever their order in the
-        // type text, and a value's discriminator is that number. A member without arguments sorts by its
-        // parsed name, so an alias sorts as the type it stands for. A type name from the server is already
-        // in this order.
+        // type text, and a value's discriminator is that number. Members sort by the name the server gives
+        // the type, so an alias sorts as the type it stands for, also inside Array, Tuple, Map and so on.
+        // A type name from the server is already in this order.
         return new VariantType
         {
             UnderlyingTypes = node.ChildNodes
                 .Select(child =>
                 {
                     var type = parseClickHouseTypeFunc(child);
-                    return (Type: type, SortKey: child.ChildNodes.Count == 0 ? type.ToString() : child.ToString());
+                    return (Type: type, SortKey: ServerTypeName(child, type, parseClickHouseTypeFunc));
                 })
                 .OrderBy(member => member.SortKey, StringComparer.Ordinal)
                 .Select(member => member.Type)
                 .ToArray(),
         };
+    }
+
+    // The type name as the server writes it: aliases resolved, Decimal32(S) and the like as Decimal(P, S),
+    // arguments separated by ", ", and the names of named elements kept.
+    private static string ServerTypeName(SyntaxTreeNode node, ClickHouseType type, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc)
+    {
+        string ChildNames() => string.Join(", ", node.ChildNodes.Select(child => ServerTypeName(child, parseClickHouseTypeFunc(child), parseClickHouseTypeFunc)));
+
+        var name = type switch
+        {
+            DecimalType decimalType => $"Decimal({decimalType.Precision}, {decimalType.Scale})",
+            _ when node.ChildNodes.Count == 0 => type.ToString(),
+            VariantType => $"Variant({string.Join(", ", node.ChildNodes.Select(child => ServerTypeName(child, parseClickHouseTypeFunc(child), parseClickHouseTypeFunc)).OrderBy(n => n, StringComparer.Ordinal))})",
+            ArrayType or NullableType or LowCardinalityType or MapType or TupleType => $"{((ParameterizedType)type).Name}({ChildNames()})",
+            EnumType or AbstractDateTimeType or FixedStringType => type.ToString(),
+            _ => TypeConverter.ExtractTypeName(node) + node.ToString().Substring(node.Value.Length),
+        };
+
+        var elementName = TypeConverter.ExtractElementName(node);
+        return elementName == null ? name : $"{elementName} {name}";
     }
 
     public override string ToString() => $"{Name}({string.Join(",", UnderlyingTypes.Select(t => t.ToString()))})";
