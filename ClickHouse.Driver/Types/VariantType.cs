@@ -75,8 +75,23 @@ internal class VariantType : ParameterizedType
             }
         }
 
-        // Small variants skip the lookup (writeLookup is null); this is also the fallback for any
-        // type whose CanWrite accepts a value whose runtime type differs from its FrameworkType.
+        // Small variants skip the lookup (writeLookup is null), so look for a member of the value's own
+        // FrameworkType first, as the lookup does. Otherwise a member whose CanWrite also accepts another
+        // representation (String takes byte[]) would win over Array(UInt8) only in a small variant.
+        if (value != null && writeLookup == null)
+        {
+            var valueType = value.GetType();
+            for (int i = 0; i < UnderlyingTypes.Length; i++)
+            {
+                if (UnderlyingTypes[i].FrameworkType == valueType && UnderlyingTypes[i].CanWrite(value))
+                {
+                    return (i, UnderlyingTypes[i]);
+                }
+            }
+        }
+
+        // The fallback for any type whose CanWrite accepts a value whose runtime type differs from its
+        // FrameworkType.
         for (int i = 0; i < UnderlyingTypes.Length; i++)
         {
             if (UnderlyingTypes[i].CanWrite(value))
