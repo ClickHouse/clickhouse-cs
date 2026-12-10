@@ -1,0 +1,1 @@
+* Added the missing `using ClickHouse.Driver.Utility;` and `using System.Data;` directives to the HTTP client documentation examples that call `AddParameter` or read a column by name, so they compile when copied (#841).
