@@ -104,12 +104,12 @@ public class ExtendedBinaryReaderTests
         Assert.That(result, Is.EqualTo(payload));
     }
 
-    // Deterministic pseudo-random payload so failures are reproducible.
+    // Seeded random payload: reproducible, and every 1 MiB segment differs, so a copy that repeats or
+    // reorders segments is detected.
     private static byte[] MakePayload(int length)
     {
         var data = new byte[length];
-        for (var i = 0; i < length; i++)
-            data[i] = (byte)(((i * 31) + 7) & 0xFF);
+        new Random(42).NextBytes(data);
         return data;
     }
 

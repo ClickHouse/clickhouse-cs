@@ -1724,6 +1724,8 @@ By default, both `String` and `FixedString(N)` columns are returned as `string`.
 The setting reaches strings nested inside other types too, so `Array(String)` reads as `byte[][]`
 and `Map(String, String)` as `Dictionary<byte[], byte[]>` — keys included. The one exception is a
 `JSON` column, whose string leaves are always text; see [JSON type](#type-map-reading-json).
+
+A `String` value above 1 MiB that is read as `byte[]` is read in 1 MiB segments. If the response ends before the declared length, the read fails and the driver does not allocate the declared length. While it reads such a value, the driver needs about twice the value size in memory, because the segments and the result array exist together. See [Buffers](#perf-buffers).
 </Note>
 
 ---
@@ -2676,6 +2678,8 @@ increases with the buffer size and with the number of concurrent readers.
 ```csharp
 var settings = new ClickHouseClientSettings("Host=localhost") { ReadBufferSize = 256 * 1024 };
 ```
+
+A `String` value above 1 MiB that is read as `byte[]` is read in separate 1 MiB segments from a shared pool. The driver allocates the result array after all bytes have arrived, so memory use for such a value is about twice its size for a short time.
 
 <Warning>
 *Always dispose readers.* A reader returns its pooled buffer and releases its HTTP connection when
