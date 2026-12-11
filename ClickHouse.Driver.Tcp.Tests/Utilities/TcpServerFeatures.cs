@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Reflection;
 using ClickHouse.Driver.Tcp.Client;
+using ClickHouse.Driver.Tcp.Tests.Integration;
 
 namespace ClickHouse.Driver.Tcp.Tests.Utilities;
 
@@ -63,7 +64,16 @@ public static class TcpServerFeatures
         // Returning null leaves the gating exactly where it was before the server was asked.
         try
         {
-            using var client = new ClickHouseTcpClient(ClickHouseTcpClientOptions.FromConnectionString(connectionString));
+            ClickHouseTcpClientOptions options = ClickHouseTcpClientOptions.FromConnectionString(connectionString);
+
+            // On Cloud this is the first connection of the run, so it is the one that waits for an idle service to
+            // wake. With the default connect timeout it can expire first, and the run then has no version to gate on.
+            if (TcpServerFixture.IsCloud)
+            {
+                options = TcpServerFixture.WithCloudWakeDialTimeout(options);
+            }
+
+            using var client = new ClickHouseTcpClient(options);
             object version = client.ExecuteScalarAsync("SELECT version()").GetAwaiter().GetResult();
             return Parse(version as string);
         }

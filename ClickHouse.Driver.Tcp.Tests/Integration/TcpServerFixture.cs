@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -106,6 +107,25 @@ public sealed class TcpServerFixture
     ];
 
     /// <summary>
+    /// The connect timeout for the first contact with a Cloud service. A service that has been idle wakes on the
+    /// first connection, and the dial blocks until it runs, which can take longer than the default
+    /// <see cref="ClickHouseTcpClientOptions.DialTimeout"/>. The ClickHouse docs give 1–2 minutes for a client that
+    /// can be the first to reach an idle service.
+    /// </summary>
+    internal static readonly TimeSpan CloudWakeDialTimeout = TimeSpan.FromMinutes(2);
+
+    /// <summary>How long <see cref="WaitForEveryReplicaAsync"/> tries again before it fails the run.</summary>
+    private static readonly TimeSpan CloudWakeLimit = TimeSpan.FromMinutes(3);
+
+    private static readonly TimeSpan CloudWakeRetryDelay = TimeSpan.FromSeconds(1);
+
+    /// <summary>Gives the options at least <see cref="CloudWakeDialTimeout"/> to connect.</summary>
+    /// <param name="options">The options to connect with.</param>
+    /// <returns>The options, with the longer connect timeout.</returns>
+    internal static ClickHouseTcpClientOptions WithCloudWakeDialTimeout(ClickHouseTcpClientOptions options)
+        => options.DialTimeout >= CloudWakeDialTimeout ? options : options with { DialTimeout = CloudWakeDialTimeout };
+
+    /// <summary>
     /// Ignores the calling test when it needs a setting Cloud locks. Keyed on the settings a test asks for
     /// rather than on a list of test names, so a new case carrying a locked setting is covered by writing it.
     /// </summary>
@@ -153,6 +173,8 @@ public sealed class TcpServerFixture
                     $"{ConnectionVariable} must not set TlsCaCertificatePath when {EnvironmentVariable}=cloud; " +
                     "the service certificate has to validate through the host's public trust store.");
             });
+
+            await WaitForEveryReplicaAsync();
         }
 
         // One factory for the whole run, disposed last. It owns the TLS configuration, so a per-connection
@@ -292,4 +314,41 @@ public sealed class TcpServerFixture
             Password = ContainerPassword,
         };
     }
+
+    /// <summary>
+    /// Waits until the Cloud service answers on every replica. A service that has been idle wakes on the first
+    /// connection, and its other replicas can start after the one that answers. Until they run, a
+    /// <c>clusterAllReplicas</c> read, which the <c>QueryLog</c> lookups use, fails with ALL_CONNECTION_TRIES_FAILED.
+    /// </summary>
+    private static async Task WaitForEveryReplicaAsync()
+    {
+        await using var client = new ClickHouseTcpClient(WithCloudWakeDialTimeout(serverOptions));
+        var waited = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                await client.ExecuteScalarAsync("SELECT count() FROM clusterAllReplicas(default, system.one)");
+                return;
+            }
+            catch (Exception e) when (IsWaking(e))
+            {
+                if (waited.Elapsed >= CloudWakeLimit)
+                {
+                    throw new InvalidOperationException(
+                        $"The Cloud service did not answer on every replica within {CloudWakeLimit.TotalMinutes:0} minutes: {e.Message}",
+                        e);
+                }
+
+                await Task.Delay(CloudWakeRetryDelay);
+            }
+        }
+    }
+
+    /// <summary>Whether an error is one that a waking service gives.</summary>
+    /// <param name="e">The error of an attempt.</param>
+    /// <returns>True for a failed connection, or for a replica that the server could not reach.</returns>
+    private static bool IsWaking(Exception e)
+        => e is ClickHouseTcpConnectionException
+            || e is ClickHouseTcpServerException { Code: ClickHouseErrorCode.AllConnectionTriesFailed };
 }
