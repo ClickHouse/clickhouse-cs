@@ -40,6 +40,9 @@ on:
         description: "Branch, tag, or commit SHA to run on"
         required: false
         type: string
+  # Every night on main, so that a failure that no push brings (a new `latest` server image) shows within a day.
+  schedule:
+    - cron: "43 0 * * *"
 
 permissions:
   contents: read
