@@ -324,7 +324,7 @@ public sealed class TcpServerFixture
     /// ALL_CONNECTION_TRIES_FAILED, sometimes with another network error.
     /// </summary>
     /// <remarks>
-    /// The run fails here only when no connection to the service succeeds (see <see cref="ScalarWhileWakingAsync"/>).
+    /// The run fails here only when the service gives no answer (see <see cref="ScalarWhileWakingAsync"/>).
     /// A server error of <c>SELECT 1</c> on a connected service, for example wrong credentials or an unknown
     /// database, does not change while the service runs, so it ends the wait at once. A replica that still fails at
     /// the limit also ends it. The tests then meet the error one by one, as they would with no wait.
@@ -387,7 +387,7 @@ public sealed class TcpServerFixture
     /// <param name="sql">The query.</param>
     /// <param name="limit">Cancelled when the wait must stop.</param>
     /// <returns>The first value of the result.</returns>
-    /// <exception cref="InvalidOperationException">No connection succeeded before <paramref name="limit"/> was cancelled.</exception>
+    /// <exception cref="InvalidOperationException">No answer came before <paramref name="limit"/> was cancelled.</exception>
     internal static async Task<object> ScalarWhileWakingAsync(ClickHouseTcpClient client, string sql, CancellationToken limit)
     {
         var waited = Stopwatch.StartNew();
@@ -410,8 +410,8 @@ public sealed class TcpServerFixture
             if (limit.IsCancellationRequested)
             {
                 throw new InvalidOperationException(
-                    $"No connection to the Cloud service after {waited.Elapsed.TotalSeconds:0} s ({attempt} attempts). " +
-                    $"Last error: {last?.Message ?? "none, the first connection did not finish"}",
+                    $"No answer from the Cloud service after {waited.Elapsed.TotalSeconds:0} s ({attempt} attempts). " +
+                    $"Last error: {last?.Message ?? "none, the last attempt did not finish"}",
                     last);
             }
         }
