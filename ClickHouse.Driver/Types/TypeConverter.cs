@@ -98,6 +98,25 @@ internal static class TypeConverter
         { "JSON", "Json" },
     };
 
+    // Type families that the server resolves without regard to letter case (the case_insensitive column
+    // of system.data_type_families), for example DATETIME or decimal(9, 2). The other families, such as
+    // String or Int32, are case-sensitive on the server, so they are not listed here.
+    private static readonly Dictionary<string, string> CaseInsensitiveFamilies = new(StringComparer.OrdinalIgnoreCase)
+    {
+        { "Date", "Date" },
+        { "Date32", "Date32" },
+        { "DateTime", "DateTime" },
+        { "DateTime32", "DateTime32" },
+        { "DateTime64", "DateTime64" },
+        { "Decimal", "Decimal" },
+        { "Decimal32", "Decimal32" },
+        { "Decimal64", "Decimal64" },
+        { "Decimal128", "Decimal128" },
+        { "Decimal256", "Decimal256" },
+        { "Time", "Time" },
+        { "Time64", "Time64" },
+    };
+
     public static IEnumerable<string> RegisteredTypes => SimpleTypes.Keys
         .Concat(ParameterizedTypes.Values.Select(t => t.Name))
         .OrderBy(x => x)
@@ -274,14 +293,16 @@ internal static class TypeConverter
                 typeName = alias;
         }
 
-        return typeName;
+        return CaseInsensitiveFamilies.TryGetValue(typeName, out var family) ? family : typeName;
     }
 
     internal static ClickHouseType ParseClickHouseType(SyntaxTreeNode node, TypeSettings settings)
     {
         var typeName = ExtractTypeName(node);
 
-        if (node.ChildNodes.Count == 0 && SimpleTypes.TryGetValue(typeName, out var typeInfo))
+        // The server accepts one number after a String or an integer type and ignores it, for example
+        // VARCHAR(255) or INT(11) (the display width of MySQL).
+        if ((node.ChildNodes.Count == 0 || IsIgnoredWidth(typeName, node)) && SimpleTypes.TryGetValue(typeName, out var typeInfo))
         {
             if (typeName == "Dynamic")
             {
@@ -308,6 +329,17 @@ internal static class TypeConverter
         }
 
         throw new ArgumentException("Unknown type: " + node.ToString());
+    }
+
+    private static bool IsIgnoredWidth(string typeName, SyntaxTreeNode node)
+    {
+        if (node.ChildNodes.Count != 1 || node.ChildNodes[0].ChildNodes.Count != 0)
+            return false;
+
+        var isStringOrInteger = typeName is "String"
+            or "Int8" or "Int16" or "Int32" or "Int64"
+            or "UInt8" or "UInt16" or "UInt32" or "UInt64";
+        return isStringOrInteger && ulong.TryParse(node.ChildNodes[0].Value, NumberStyles.None, CultureInfo.InvariantCulture, out _);
     }
 
     /// <summary>
