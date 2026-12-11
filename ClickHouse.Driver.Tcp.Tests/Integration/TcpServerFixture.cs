@@ -324,9 +324,9 @@ public sealed class TcpServerFixture
     /// ALL_CONNECTION_TRIES_FAILED, sometimes with another network error.
     /// </summary>
     /// <remarks>
-    /// The run fails here only when the service never answers, or when a connection error cannot go away (see
-    /// <see cref="IsWaking"/>). A server error ends the wait at once when it is about the credentials, and at the limit
-    /// otherwise. The tests then meet the error one by one, as they would with no wait.
+    /// The run fails here only on a connection error: at once when it cannot go away (see <see cref="IsWaking"/>), and
+    /// otherwise when it still comes at the limit. A server error ends the wait at once when it is about the
+    /// credentials, and at the limit otherwise. The tests then meet the error one by one, as they would with no wait.
     /// </remarks>
     private static async Task WaitForEveryReplicaAsync()
     {
@@ -346,7 +346,7 @@ public sealed class TcpServerFixture
                 if (waited.Elapsed >= CloudWakeLimit)
                 {
                     throw new InvalidOperationException(
-                        $"The Cloud service did not answer after {waited.Elapsed.TotalSeconds:0} s ({attempt} attempts). " +
+                        $"No connection to the Cloud service after {waited.Elapsed.TotalSeconds:0} s ({attempt} attempts). " +
                         $"Last error: {e.Message}",
                         e);
                 }
