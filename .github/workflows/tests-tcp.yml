@@ -50,6 +50,9 @@ on:
         description: "Branch, tag, or commit SHA to run on"
         required: false
         type: string
+  # Every night on main, one hour after tests.yml (see there for why).
+  schedule:
+    - cron: "23 1 * * *"
 
 permissions:
   contents: read
@@ -135,7 +138,7 @@ jobs:
     # pull requests do not get the Actions secrets. A fork gets a run from the tests:run-cloud label
     # (tests-cloud-tcp-label.yml).
     if: >-
-      github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+      github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || (github.event_name == 'pull_request'
           && github.event.pull_request.head.repo.full_name == github.repository
           && github.event.pull_request.user.login != 'dependabot[bot]')

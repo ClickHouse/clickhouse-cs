@@ -12,7 +12,10 @@ jobs:
     name: Cloud Tests - AWS
     runs-on: ubuntu-22.04
     timeout-minutes: 15
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # schedule is listed on its own: the nightly run of tests.yml has no pull_request context.
+    if: >-
+      github.event_name == 'push' || github.event_name == 'schedule'
+      || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - name: Checkout
         uses: actions/checkout@v7

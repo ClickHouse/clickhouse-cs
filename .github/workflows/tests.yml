@@ -61,6 +61,11 @@ on:
         description: "Branch, tag, or commit SHA to run on"
         required: false
         type: string
+  # Every night on main, so that a failure that no push brings (a new `latest` server image, a new server
+  # build on macOS and Windows, a change of the Cloud service) shows within a day. tests-tcp.yml runs one hour
+  # later, so that the HTTP and the TCP Cloud jobs do not use the Cloud service at the same time.
+  schedule:
+    - cron: "23 0 * * *"
 
 jobs:
   coverage:

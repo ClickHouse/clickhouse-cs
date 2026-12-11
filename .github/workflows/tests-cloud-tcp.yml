@@ -36,11 +36,12 @@ jobs:
       cancel-in-progress: false
     # Without the label, a fork PR must never reach the Cloud credentials. The pull_request trigger withholds
     # secrets from forks anyway; this makes the intent explicit and skips the job instead of failing it in a
-    # confusing way. workflow_dispatch is listed on its own: on a dispatch there is no pull_request context.
+    # confusing way. schedule and workflow_dispatch are listed on their own: they have no pull_request context.
     if: >-
       (github.event_name == 'pull_request_target' && github.event.label.name == 'tests:run-cloud')
       || (github.event_name != 'pull_request_target'
-          && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+          && (github.event_name == 'push' || github.event_name == 'schedule'
+              || github.event_name == 'workflow_dispatch'
               || github.event.pull_request.head.repo.full_name == github.repository))
     steps:
       - name: Checkout
