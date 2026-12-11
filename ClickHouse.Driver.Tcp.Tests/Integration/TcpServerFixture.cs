@@ -320,11 +320,13 @@ public sealed class TcpServerFixture
     /// <summary>
     /// Waits until the Cloud service answers on every replica. A service that has been idle wakes on the first
     /// connection, and its other replicas can start after the one that answers. Until they run, a
-    /// <c>clusterAllReplicas</c> read, which the <c>QueryLog</c> lookups use, fails with ALL_CONNECTION_TRIES_FAILED.
+    /// <c>clusterAllReplicas</c> read, which the <c>QueryLog</c> lookups use, fails: mostly with
+    /// ALL_CONNECTION_TRIES_FAILED, sometimes with another network error.
     /// </summary>
     /// <remarks>
-    /// Only a service that never answers fails the run here. Any other server error ends the wait, and the tests then
-    /// meet it one by one, as they would with no wait.
+    /// The run fails here only when the service never answers, or when a connection error cannot go away (see
+    /// <see cref="IsWaking"/>). A server error ends the wait at once when it is about the credentials, and at the limit
+    /// otherwise. The tests then meet the error one by one, as they would with no wait.
     /// </remarks>
     private static async Task WaitForEveryReplicaAsync()
     {
@@ -349,8 +351,7 @@ public sealed class TcpServerFixture
                         e);
                 }
             }
-            catch (ClickHouseTcpServerException e)
-                when (e.Code == ClickHouseErrorCode.AllConnectionTriesFailed && waited.Elapsed < CloudWakeLimit)
+            catch (ClickHouseTcpServerException e) when (!IsCredentialError(e) && waited.Elapsed < CloudWakeLimit)
             {
                 // A replica that still starts.
             }
@@ -358,13 +359,22 @@ public sealed class TcpServerFixture
             {
                 TestContext.Progress.WriteLine(
                     $"Cloud service: the replica check failed after {waited.Elapsed.TotalSeconds:0} s ({attempt} attempts); " +
-                    $"the tests start anyway. Last error: {e.Message}");
+                    $"the tests start anyway. Last error (code {e.RawCode}): {e.Message}");
                 return;
             }
 
             await Task.Delay(CloudWakeRetryDelay);
         }
     }
+
+    /// <summary>Whether a server error is about the user's credentials or rights, which waiting does not change.</summary>
+    /// <param name="e">The error of an attempt.</param>
+    /// <returns>True for an unknown user, a missing or wrong password, and a denied access.</returns>
+    private static bool IsCredentialError(ClickHouseTcpServerException e) => e.Code is
+        ClickHouseErrorCode.AuthenticationFailed
+        or ClickHouseErrorCode.UnknownUser
+        or ClickHouseErrorCode.RequiredPassword
+        or ClickHouseErrorCode.AccessDenied;
 
     /// <summary>Whether a connection error is one that a waking service gives.</summary>
     /// <param name="e">The error of an attempt.</param>
