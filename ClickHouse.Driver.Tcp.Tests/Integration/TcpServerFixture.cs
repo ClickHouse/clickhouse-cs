@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -114,7 +116,7 @@ public sealed class TcpServerFixture
     /// </summary>
     internal static readonly TimeSpan CloudWakeDialTimeout = TimeSpan.FromMinutes(2);
 
-    /// <summary>How long <see cref="WaitForEveryReplicaAsync"/> tries again before it fails the run.</summary>
+    /// <summary>How long <see cref="WaitForEveryReplicaAsync"/> tries again before it stops waiting.</summary>
     private static readonly TimeSpan CloudWakeLimit = TimeSpan.FromMinutes(3);
 
     private static readonly TimeSpan CloudWakeRetryDelay = TimeSpan.FromSeconds(1);
@@ -320,35 +322,56 @@ public sealed class TcpServerFixture
     /// connection, and its other replicas can start after the one that answers. Until they run, a
     /// <c>clusterAllReplicas</c> read, which the <c>QueryLog</c> lookups use, fails with ALL_CONNECTION_TRIES_FAILED.
     /// </summary>
+    /// <remarks>
+    /// Only a service that never answers fails the run here. Any other server error ends the wait, and the tests then
+    /// meet it one by one, as they would with no wait.
+    /// </remarks>
     private static async Task WaitForEveryReplicaAsync()
     {
         await using var client = new ClickHouseTcpClient(WithCloudWakeDialTimeout(serverOptions));
         var waited = Stopwatch.StartNew();
-        while (true)
+        for (int attempt = 1; ; attempt++)
         {
             try
             {
-                await client.ExecuteScalarAsync("SELECT count() FROM clusterAllReplicas(default, system.one)");
+                object replicas = await client.ExecuteScalarAsync("SELECT count() FROM clusterAllReplicas(default, system.one)");
+                TestContext.Progress.WriteLine(
+                    $"Cloud service: {replicas} replicas answered after {waited.Elapsed.TotalSeconds:0} s ({attempt} attempts).");
                 return;
             }
-            catch (Exception e) when (IsWaking(e))
+            catch (ClickHouseTcpConnectionException e) when (IsWaking(e))
             {
                 if (waited.Elapsed >= CloudWakeLimit)
                 {
                     throw new InvalidOperationException(
-                        $"The Cloud service did not answer on every replica within {CloudWakeLimit.TotalMinutes:0} minutes: {e.Message}",
+                        $"The Cloud service did not answer after {waited.Elapsed.TotalSeconds:0} s ({attempt} attempts). " +
+                        $"Last error: {e.Message}",
                         e);
                 }
-
-                await Task.Delay(CloudWakeRetryDelay);
             }
+            catch (ClickHouseTcpServerException e)
+                when (e.Code == ClickHouseErrorCode.AllConnectionTriesFailed && waited.Elapsed < CloudWakeLimit)
+            {
+                // A replica that still starts.
+            }
+            catch (ClickHouseTcpServerException e)
+            {
+                TestContext.Progress.WriteLine(
+                    $"Cloud service: the replica check failed after {waited.Elapsed.TotalSeconds:0} s ({attempt} attempts); " +
+                    $"the tests start anyway. Last error: {e.Message}");
+                return;
+            }
+
+            await Task.Delay(CloudWakeRetryDelay);
         }
     }
 
-    /// <summary>Whether an error is one that a waking service gives.</summary>
+    /// <summary>Whether a connection error is one that a waking service gives.</summary>
     /// <param name="e">The error of an attempt.</param>
-    /// <returns>True for a failed connection, or for a replica that the server could not reach.</returns>
-    private static bool IsWaking(Exception e)
-        => e is ClickHouseTcpConnectionException
-            || e is ClickHouseTcpServerException { Code: ClickHouseErrorCode.AllConnectionTriesFailed };
+    /// <returns>
+    /// True for a connection that failed or timed out. False for a rejected certificate and an unknown host, which do
+    /// not go away while the service wakes.
+    /// </returns>
+    private static bool IsWaking(ClickHouseTcpConnectionException e)
+        => e.InnerException is not (AuthenticationException or SocketException { SocketErrorCode: SocketError.HostNotFound });
 }
