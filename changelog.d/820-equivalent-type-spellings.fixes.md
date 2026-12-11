@@ -1,0 +1,1 @@
+* Fixed `Parameter has conflicting type hints` for a parameter that is written with two spellings of one type in a query, such as `{p:Decimal(9, 2)}` and `{p:Decimal(9,2)}`, or `Bool` and `Boolean`. Applies to the HTTP and TCP clients. (#820)

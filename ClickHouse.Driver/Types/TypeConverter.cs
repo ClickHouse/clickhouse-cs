@@ -245,6 +245,9 @@ internal static class TypeConverter
         return ParseClickHouseType(node, settings);
     }
 
+    internal static bool TryGetAlias(string name, out string canonical) =>
+        Aliases.TryGetValue(name.ToUpperInvariant(), out canonical);
+
     internal static string ExtractTypeName(SyntaxTreeNode node)
     {
         var typeName = node.Value.Trim().Trim('\'');
