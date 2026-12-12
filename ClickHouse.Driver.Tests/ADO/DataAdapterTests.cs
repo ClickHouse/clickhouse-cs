@@ -103,4 +103,108 @@ public class DataAdapterTests : AbstractConnectionTestFixture
         });
         Assert.That(table.Columns[0].ColumnName, Is.EqualTo("col"));
     }
+
+    [Test]
+    public async Task DataTableLoad_NullableInsideTransparentWrapper_MaterializesNullValues()
+    {
+        var tableName = await CreateNullableMetadataTableAsync();
+
+        using var reader = await connection.ExecuteReaderAsync(
+            $"SELECT c, s, n, u FROM {tableName} ORDER BY k");
+
+        var table = new DataTable();
+
+        table.Load(reader);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(table.Rows.Count, Is.EqualTo(2));
+            Assert.That(table.Columns.Count, Is.EqualTo(4));
+
+            Assert.That(table.Columns[0].DataType, Is.EqualTo(typeof(ulong)));
+            Assert.That(table.Columns[1].DataType, Is.EqualTo(typeof(string)));
+            Assert.That(table.Columns[2].DataType, Is.EqualTo(typeof(ulong)));
+            Assert.That(table.Columns[3].DataType, Is.EqualTo(typeof(Guid)));
+
+            Assert.That(table.Rows[0].IsNull(0), Is.True);
+            Assert.That(table.Rows[0].IsNull(1), Is.True);
+            Assert.That(table.Rows[0][2], Is.EqualTo(7UL));
+            Assert.That(table.Rows[0].IsNull(3), Is.True);
+
+            Assert.That(table.Rows[1][0], Is.EqualTo(42UL));
+            Assert.That(table.Rows[1][1], Is.EqualTo("hello"));
+            Assert.That(table.Rows[1][2], Is.EqualTo(9UL));
+            Assert.That(
+                table.Rows[1][3],
+                Is.EqualTo(Guid.Parse("11223344-5566-7788-99aa-bbccddeeff00")));
+        });
+    }
+
+    [Test]
+    public async Task DataAdapterFill_NullableInsideTransparentWrapper_MaterializesNullValues()
+    {
+        var tableName = await CreateNullableMetadataTableAsync();
+
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT c, s, n, u FROM {tableName}";
+
+        using var adapter = new ClickHouseDataAdapter
+        {
+            SelectCommand = command
+        };
+
+        var table = new DataTable();
+
+        adapter.Fill(table);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(table.Rows.Count, Is.EqualTo(2));
+            Assert.That(table.Columns.Count, Is.EqualTo(4));
+
+            Assert.That(table.Columns[0].DataType, Is.EqualTo(typeof(ulong)));
+            Assert.That(table.Columns[1].DataType, Is.EqualTo(typeof(string)));
+            Assert.That(table.Columns[2].DataType, Is.EqualTo(typeof(ulong)));
+            Assert.That(table.Columns[3].DataType, Is.EqualTo(typeof(Guid)));
+
+            Assert.That(table.Rows[0].IsNull(0), Is.True);
+            Assert.That(table.Rows[0].IsNull(1), Is.True);
+            Assert.That(table.Rows[0][2], Is.EqualTo(7UL));
+            Assert.That(table.Rows[0].IsNull(3), Is.True);
+
+            Assert.That(table.Rows[1][0], Is.EqualTo(42UL));
+            Assert.That(table.Rows[1][1], Is.EqualTo("hello"));
+            Assert.That(table.Rows[1][2], Is.EqualTo(9UL));
+            Assert.That(
+                table.Rows[1][3],
+                Is.EqualTo(Guid.Parse("11223344-5566-7788-99aa-bbccddeeff00")));
+        });
+    }
+
+    private async Task<string> CreateNullableMetadataTableAsync()
+    {
+        var table = CreateTableName("nullable_metadata");
+
+        await connection.ExecuteStatementAsync($"""
+            CREATE TABLE {table}
+            (
+                k UInt8,
+                c Nullable(UInt64),
+                s LowCardinality(Nullable(String)),
+                n SimpleAggregateFunction(anyLast, Nullable(UInt64)),
+                u LowCardinality(Nullable(UUID))
+            )
+            ENGINE = MergeTree
+            ORDER BY k
+            """);
+
+        await connection.ExecuteStatementAsync($"""
+            INSERT INTO {table}
+            VALUES
+            (1, NULL, NULL, 7, NULL),
+            (2, 42, 'hello', 9, '11223344-5566-7788-99aa-bbccddeeff00')
+            """);
+
+        return table;
+    }
 }

@@ -151,4 +151,149 @@ public class SqlSchemaTests : AbstractConnectionTestFixture
         var errors = table.GetErrors().Select(e => e.RowError).ToList();
         Assert.That(errors, Is.Empty);
     }
+
+    [Test]
+    public async Task GetFieldType_NullableInsideTransparentWrapper_ReturnsUnderlyingFrameworkType()
+    {
+        var table = await CreateNullableMetadataTableAsync();
+
+        using var reader = await connection.ExecuteReaderAsync(
+            $"SELECT c, s, n, u FROM {table}");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reader.GetDataTypeName(0), Is.EqualTo("Nullable(UInt64)"));
+            Assert.That(reader.GetFieldType(0), Is.EqualTo(typeof(ulong)));
+
+            Assert.That(reader.GetDataTypeName(1), Is.EqualTo("LowCardinality(Nullable(String))"));
+            Assert.That(reader.GetFieldType(1), Is.EqualTo(typeof(string)));
+
+            Assert.That(reader.GetDataTypeName(2), Is.EqualTo("SimpleAggregateFunction(anyLast, Nullable(UInt64))"));
+            Assert.That(reader.GetFieldType(2), Is.EqualTo(typeof(ulong)));
+
+            Assert.That(reader.GetDataTypeName(3), Is.EqualTo("LowCardinality(Nullable(UUID))"));
+            Assert.That(reader.GetFieldType(3), Is.EqualTo(typeof(Guid)));
+        });
+    }
+
+    [Test]
+    public async Task GetSchemaTable_NullableInsideTransparentWrapper_ReportsCorrectMetadata()
+    {
+        var table = await CreateNullableMetadataTableAsync();
+
+        using var reader = await connection.ExecuteReaderAsync(
+            $"SELECT c, s, n, u FROM {table}");
+
+        var schema = reader.GetSchemaTable();
+
+        var expectedTypes = new[]
+        {
+            typeof(ulong),
+            typeof(string),
+            typeof(ulong),
+            typeof(Guid)
+        };
+
+        Assert.That(schema.Rows.Count, Is.EqualTo(4));
+
+        Assert.Multiple(() =>
+        {
+            for (var ordinal = 0; ordinal < expectedTypes.Length; ordinal++)
+            {
+                var row = schema.Rows[ordinal];
+
+                Assert.That(
+                    row["DataType"],
+                    Is.EqualTo(expectedTypes[ordinal]),
+                    $"Unexpected DataType for column {ordinal}");
+
+                Assert.That(
+                    row["AllowDBNull"],
+                    Is.True,
+                    $"Expected AllowDBNull=true for column {ordinal}");
+            }
+        });
+    }
+
+    [Test]
+    public async Task GetColumnSchema_NullableInsideTransparentWrapper_ReportsCorrectMetadata()
+    {
+        var table = await CreateNullableMetadataTableAsync();
+
+        using var reader = await connection.ExecuteReaderAsync(
+            $"SELECT c, s, n, u FROM {table}");
+
+        var schema = reader.GetColumnSchema();
+
+        var expectedTypes = new[]
+        {
+            typeof(ulong),
+            typeof(string),
+            typeof(ulong),
+            typeof(Guid)
+        };
+
+        Assert.That(schema.Count, Is.EqualTo(4));
+
+        Assert.Multiple(() =>
+        {
+            for (var ordinal = 0; ordinal < expectedTypes.Length; ordinal++)
+            {
+                Assert.That(
+                    schema[ordinal].DataType,
+                    Is.EqualTo(expectedTypes[ordinal]));
+
+                Assert.That(
+                    schema[ordinal].AllowDBNull,
+                    Is.True);
+            }
+        });
+    }
+
+    [Test]
+    public async Task GetSchemaTable_NonNullableInsideTransparentWrapper_ReportsNotNullable()
+    {
+        using var reader = await connection.ExecuteReaderAsync(
+            "SELECT " +
+            "CAST('hello' AS LowCardinality(String)) AS s, " +
+            "anySimpleState(toUInt64(42)) AS n");
+
+        var schema = reader.GetSchemaTable();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(schema.Rows[0]["DataType"], Is.EqualTo(typeof(string)));
+            Assert.That(schema.Rows[0]["AllowDBNull"], Is.False);
+
+            Assert.That(schema.Rows[1]["DataType"], Is.EqualTo(typeof(ulong)));
+            Assert.That(schema.Rows[1]["AllowDBNull"], Is.False);
+        });
+    }
+
+    private async Task<string> CreateNullableMetadataTableAsync()
+    {
+        var table = CreateTableName("nullable_metadata");
+
+        await connection.ExecuteStatementAsync($"""
+            CREATE TABLE {table}
+            (
+                k UInt8,
+                c Nullable(UInt64),
+                s LowCardinality(Nullable(String)),
+                n SimpleAggregateFunction(anyLast, Nullable(UInt64)),
+                u LowCardinality(Nullable(UUID))
+            )
+            ENGINE = MergeTree
+            ORDER BY k
+            """);
+
+        await connection.ExecuteStatementAsync($"""
+            INSERT INTO {table}
+            VALUES
+            (1, NULL, NULL, 7, NULL),
+            (2, 42, 'hello', 9, '11223344-5566-7788-99aa-bbccddeeff00')
+            """);
+
+        return table;
+    }
 }
