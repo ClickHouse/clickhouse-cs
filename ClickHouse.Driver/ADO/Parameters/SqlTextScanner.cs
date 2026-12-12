@@ -177,6 +177,12 @@ internal static class SqlTextScanner
                 i = SkipParameter(sql, i);
                 previousCanPrecedeTableName = false;
             }
+            else if (c == '@')
+            {
+                // An @name placeholder is one token too, as in INSERT INTO @format FORMAT Values (@id)
+                i = ReadWord(sql, i + 1);
+                previousCanPrecedeTableName = false;
+            }
             else if (c == '(')
             {
                 depth++;

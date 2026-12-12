@@ -145,6 +145,13 @@ internal static class SqlParameterTypeExtractor
                 i = SkipParameter(sql, i);
                 previousCanPrecedeTableName = false;
             }
+            else if (c == '@')
+            {
+                // Skipped as one token so that HTTP and TCP find the same data start: as in the HTTP copy,
+                // @format in INSERT INTO @format FORMAT Values is not the FORMAT keyword.
+                i = ReadWord(sql, i + 1);
+                previousCanPrecedeTableName = false;
+            }
             else if (c is '(' or ')')
             {
                 depth += c == '(' ? 1 : -1;

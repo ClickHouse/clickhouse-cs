@@ -117,12 +117,14 @@ public class SqlPlaceholderRewriteTests
         new TestCaseData("INSERT INTO t FROM INFILE 'f' FORMAT TSV\n@id", "INSERT INTO t FROM INFILE 'f' FORMAT TSV\n@id").SetName("insert from infile"),
         new TestCaseData("INSERT INTO t (a) VALUES (@id) -- FORMAT", "INSERT INTO t (a) VALUES ({id:Int32}) -- FORMAT").SetName("insert values with a format word in a comment"),
         new TestCaseData("INSERT INTO t (a) SETTINGS s = @id FORMAT", "INSERT INTO t (a) SETTINGS s = {id:Int32} FORMAT").SetName("insert format without a format name"),
-        new TestCaseData("INSERT INTO {from:Identifier}.{values:Identifier} FORMAT TSV\n@id", "INSERT INTO {from:Identifier}.{values:Identifier} FORMAT TSV\n@id").SetName("insert format data after parameters named after keywords"),
+        new TestCaseData("INSERT INTO {from:Identifier}.{select:Identifier} FORMAT TSV\n@id", "INSERT INTO {from:Identifier}.{select:Identifier} FORMAT TSV\n@id").SetName("insert format data after parameters named after keywords"),
         new TestCaseData("INSERT INTO t SETTINGS s = {p:Enum8('}select' = 1)} FORMAT TSV\n@id", "INSERT INTO t SETTINGS s = {p:Enum8('}select' = 1)} FORMAT TSV\n@id").SetName("insert format data after a parameter with a brace in a quoted label"),
+        new TestCaseData("INSERT INTO @id_2 FORMAT TSV\n@id", "INSERT INTO {id_2:String} FORMAT TSV\n@id").SetName("insert format data after a placeholder table name"),
         new TestCaseData("INSERT INTO format FORMAT TSV\n@id", "INSERT INTO format FORMAT TSV\n@id").SetName("insert format into a table named format"),
         new TestCaseData("INSERT INTO db.format (format) FORMAT TSV\n@id", "INSERT INTO db.format (format) FORMAT TSV\n@id").SetName("insert format with a qualified table named format"),
         // VALUES rows and the Values format are SQL expressions in which parameters are valid, and an
         // INSERT ... SELECT or a SELECT ... FORMAT has no inline data
+        new TestCaseData("INSERT INTO @format FORMAT Values (@id)", "INSERT INTO @format FORMAT Values ({id:Int32})").SetName("insert format values after a placeholder named format"),
         new TestCaseData("INSERT INTO format VALUES (@id)", "INSERT INTO format VALUES ({id:Int32})").SetName("insert values"),
         new TestCaseData("INSERT INTO t FORMAT Values (@id)", "INSERT INTO t FORMAT Values ({id:Int32})").SetName("insert format values"),
         new TestCaseData("INSERT INTO t FORMAT `values` (@id)", "INSERT INTO t FORMAT `values` ({id:Int32})").SetName("insert format quoted values"),

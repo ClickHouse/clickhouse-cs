@@ -748,6 +748,12 @@ not accept those characters in a parameter name either.
 A `@name` with no matching parameter is left untouched for the server to reject. Matching is
 case-sensitive, so `@ID` does not bind a parameter named `id`.
 
+The driver does not rewrite `@name` in quoted strings and identifiers, comments, heredocs, or the
+inline data of `INSERT ... FORMAT <name>`. The server reads all text after the format name as data,
+so a value such as `bob@t.example` in that data is stored as written. The driver also does not read
+`{name:Type}` text in that data as a type hint. `INSERT ... VALUES` and `INSERT ... FORMAT Values`
+are different: their rows are SQL expressions, so placeholders in them are rewritten.
+
 <Note>
 To turn the rewrite off, set the `ClickHouse.Driver.DisableReplacingParameters` AppContext switch
 before the first use of the driver. Only the text rewrite stops; parameters are still sent, so

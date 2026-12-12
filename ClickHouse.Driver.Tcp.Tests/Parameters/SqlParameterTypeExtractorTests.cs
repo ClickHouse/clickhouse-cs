@@ -364,6 +364,7 @@ public class SqlParameterTypeExtractorTests
     [Test]
     [TestCase("INSERT INTO t VALUES ({u:UInt8})")]
     [TestCase("INSERT INTO t FORMAT Values ({u:UInt8})")]
+    [TestCase("INSERT INTO @format FORMAT Values ({u:UInt8})")]
     [TestCase("INSERT INTO t FORMAT \"Values\" ({u:UInt8})")]
     [TestCase("INSERT INTO t SELECT {u:UInt8} FORMAT TSV")]
     [TestCase("INSERT INTO FUNCTION s3('x') PARTITION BY format SELECT {u:UInt8}")]
