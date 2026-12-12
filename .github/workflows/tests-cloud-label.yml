@@ -25,6 +25,10 @@ jobs:
       CLICKHOUSE_CLOUD_USER: ${{ secrets.CLICKHOUSE_CLOUD_USER }}
       CLICKHOUSE_CLOUD_PASSWORD: ${{ secrets.CLICKHOUSE_CLOUD_PASSWORD }}
       JWT_PKEY: ${{ secrets.JWT_PKEY }}
+    with:
+      # The merge commit of the label event. Without it, the checkout uses github.ref (refs/pull/<N>/merge),
+      # which moves when the branch or its base gets a new commit while a job waits for the Cloud service.
+      ref: ${{ github.sha }}
 
   cloud-tcp:
     name: Cloud (TCP)
@@ -42,6 +46,9 @@ jobs:
       CLICKHOUSE_CLOUD_HOST: ${{ secrets.CLICKHOUSE_CLOUD_HOST }}
       CLICKHOUSE_CLOUD_USER: ${{ secrets.CLICKHOUSE_CLOUD_USER }}
       CLICKHOUSE_CLOUD_PASSWORD: ${{ secrets.CLICKHOUSE_CLOUD_PASSWORD }}
+    with:
+      # The same commit as the cloud job.
+      ref: ${{ github.sha }}
 
   remove-label:
     name: Remove the tests:run-cloud label

@@ -30,17 +30,18 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30 # the whole integration suite, every round trip over the public internet
     # One run at a time: every run shares one Cloud service, and concurrent runs made its Keeper lose the
-    # connection during DDL. The HTTP Cloud job (tests-cloud.yml) uses the same service, so it is in the same
-    # group. GitHub keeps one waiting run per group, so a newer run replaces an older waiting one. A skipped run
-    # (for example, another label on a pull request) gets a group of its own, so that it does not replace a
-    # waiting Cloud run. Keep the condition the same as the job's `if`.
+    # connection during DDL. GitHub keeps one waiting run per group, so a newer run replaces an older waiting one.
+    # The HTTP Cloud job (tests-cloud.yml) has a group of its own: in one shared group, the HTTP and the TCP job
+    # of the same push would replace each other. A skipped run (for example, another label on a pull request)
+    # gets a group of its own, so that it does not replace a waiting Cloud run. Keep the condition the same as
+    # the job's `if`.
     concurrency:
       group: >-
         ${{ (github.triggering_actor != 'dependabot[bot]' && (github.event_name == 'push' ||
         github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'pull_request' && github.event.label.name == 'tests:run-cloud' &&
         github.event.pull_request.head.repo.full_name == github.repository)))
-        && 'tests-cloud' || format('tests-cloud-skipped-{0}', github.run_id) }}
+        && 'tests-cloud-tcp' || format('tests-cloud-tcp-skipped-{0}', github.run_id) }}
       cancel-in-progress: false
     # On a pull request, only for the tests:run-cloud label (tests-cloud-label.yml) on a branch of this repository.
     if: >-

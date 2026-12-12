@@ -24,9 +24,11 @@ jobs:
     name: Cloud Tests - AWS
     runs-on: ubuntu-22.04
     timeout-minutes: 15
-    # The HTTP and the TCP Cloud jobs use one Cloud service, so they share one group (see tests-cloud-tcp.yml).
-    # A skipped run (for example, another label on a pull request) gets a group of its own, so that it does not
-    # replace a waiting Cloud run. Keep the condition the same as the job's `if`.
+    # One HTTP Cloud run at a time. GitHub keeps one waiting run per group, so a newer run replaces an older
+    # waiting one. The TCP Cloud job (tests-cloud-tcp.yml) has a group of its own: in one shared group, the HTTP
+    # and the TCP job of the same push would replace each other. A skipped run (for example, another label on a
+    # pull request) gets a group of its own, so that it does not replace a waiting Cloud run. Keep the condition
+    # the same as the job's `if`.
     concurrency:
       group: >-
         ${{ (github.triggering_actor != 'dependabot[bot]' && (github.event_name == 'push' ||
