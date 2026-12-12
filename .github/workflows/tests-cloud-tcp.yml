@@ -4,7 +4,7 @@ name: Cloud Tests (TCP)
 # native port. Separate from tests-cloud.yml so the TCP workflow can call it without also running the HTTP
 # cloud job.
 #
-# tests-cloud-tcp-label.yml also calls it, for the tests:run-cloud label on a pull request.
+# tests-cloud-label.yml also calls it, for the tests:run-cloud label on a pull request.
 on:
   workflow_call:
     inputs:
@@ -30,19 +30,28 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30 # the whole integration suite, every round trip over the public internet
     # One run at a time: every run shares one Cloud service, and concurrent runs made its Keeper lose the
-    # connection during DDL. GitHub keeps one waiting run per group, so a newer run replaces an older waiting one.
+    # connection during DDL. The HTTP Cloud job (tests-cloud.yml) uses the same service, so it is in the same
+    # group. GitHub keeps one waiting run per group, so a newer run replaces an older waiting one. A skipped run
+    # (for example, another label on a pull request) gets a group of its own, so that it does not replace a
+    # waiting Cloud run. Keep the condition the same as the job's `if`.
     concurrency:
-      group: cloud-tcp
+      group: >-
+        ${{ (github.triggering_actor != 'dependabot[bot]' && (github.event_name == 'push' ||
+        github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' && github.event.label.name == 'tests:run-cloud' &&
+        github.event.pull_request.head.repo.full_name == github.repository)))
+        && 'tests-cloud' || format('tests-cloud-skipped-{0}', github.run_id) }}
       cancel-in-progress: false
-    # Without the label, a fork PR must never reach the Cloud credentials. The pull_request trigger withholds
-    # secrets from forks anyway; this makes the intent explicit and skips the job instead of failing it in a
-    # confusing way. schedule and workflow_dispatch are listed on their own: they have no pull_request context.
+    # On a pull request, only for the tests:run-cloud label (tests-cloud-label.yml) on a branch of this repository.
     if: >-
-      (github.event_name == 'pull_request_target' && github.event.label.name == 'tests:run-cloud')
-      || (github.event_name != 'pull_request_target'
-          && (github.event_name == 'push' || github.event_name == 'schedule'
-              || github.event_name == 'workflow_dispatch'
-              || github.event.pull_request.head.repo.full_name == github.repository))
+      github.triggering_actor != 'dependabot[bot]' && (
+        github.event_name == 'push' ||
+        github.event_name == 'schedule' ||
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' &&
+         github.event.label.name == 'tests:run-cloud' &&
+         github.event.pull_request.head.repo.full_name == github.repository)
+      )
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -52,11 +61,8 @@ jobs:
           # where the test process could read it.
           persist-credentials: false
 
-      # Not on a label: a pull_request_target run shares the base branch's cache, and pull request code could
-      # write to it.
       - uses: actions/cache@v6
         name: Cache NuGet
-        if: github.event_name != 'pull_request_target'
         with:
           path: ~/.nuget/packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}

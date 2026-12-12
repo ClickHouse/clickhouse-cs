@@ -6,21 +6,51 @@ on:
       ref:
         required: false
         type: string
+    secrets:
+      CLICKHOUSE_CLOUD_HOST:
+        required: true
+      CLICKHOUSE_CLOUD_USER:
+        required: true
+      CLICKHOUSE_CLOUD_PASSWORD:
+        required: true
+      JWT_PKEY:
+        required: false
+
+permissions:
+  contents: read
 
 jobs:
   cloud:
     name: Cloud Tests - AWS
     runs-on: ubuntu-22.04
     timeout-minutes: 15
-    # schedule is listed on its own: the nightly run of tests.yml has no pull_request context.
+    # The HTTP and the TCP Cloud jobs use one Cloud service, so they share one group (see tests-cloud-tcp.yml).
+    # A skipped run (for example, another label on a pull request) gets a group of its own, so that it does not
+    # replace a waiting Cloud run. Keep the condition the same as the job's `if`.
+    concurrency:
+      group: >-
+        ${{ (github.triggering_actor != 'dependabot[bot]' && (github.event_name == 'push' ||
+        github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' && github.event.label.name == 'tests:run-cloud' &&
+        github.event.pull_request.head.repo.full_name == github.repository)))
+        && 'tests-cloud' || format('tests-cloud-skipped-{0}', github.run_id) }}
+      cancel-in-progress: false
+    # On a pull request, only for the tests:run-cloud label (tests-cloud-label.yml) on a branch of this repository.
     if: >-
-      github.event_name == 'push' || github.event_name == 'schedule'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      github.triggering_actor != 'dependabot[bot]' && (
+        github.event_name == 'push' ||
+        github.event_name == 'schedule' ||
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' &&
+         github.event.label.name == 'tests:run-cloud' &&
+         github.event.pull_request.head.repo.full_name == github.repository)
+      )
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
 
       - uses: actions/cache@v6
         name: Cache NuGet
