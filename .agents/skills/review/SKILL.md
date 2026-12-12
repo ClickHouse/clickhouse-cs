@@ -78,7 +78,7 @@ PRIORITIES
 
 ### Correctness & Safety First
 - **Protocol fidelity**: Correct serialization/deserialization of ClickHouse types across all supported versions
-- **Multi-framework compatibility**: Changes must work on every framework the project targets (HTTP: .NET 6.0 through .NET 10.0; TCP: .NET 8.0 through .NET 10.0)
+- **Multi-framework compatibility**: Changes must work on every framework the project targets (HTTP: .NET 6.0 through .NET 11.0; TCP: .NET 8.0 through .NET 11.0)
 - **Type mapping**: ClickHouse has 60+ specialized types - ensure correct mapping, no data loss. Every read and write path of the type must work (see the client sections below)
 - **Thread safety**: Database client must handle concurrent operations safely, without any race conditions
 - **Async patterns**: Maintain proper async/await, `CancellationToken` support, no sync-over-async

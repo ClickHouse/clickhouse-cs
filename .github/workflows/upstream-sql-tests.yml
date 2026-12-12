@@ -66,6 +66,7 @@ jobs:
         with:
           dotnet-version: |
             10.x
+            11.x
 
       # The server version and the upstream tests are pinned together in
       # tests/clickhouse-test-runner/clickhouse-version: the `.reference` files of another release do not
@@ -146,6 +147,7 @@ jobs:
         with:
           dotnet-version: |
             10.x
+            11.x
 
       # The shim writes DateTime values with the tz database of the system. tzdata-legacy has the old zone
       # names that some tests use (US/Samoa, Asia/Calcutta).

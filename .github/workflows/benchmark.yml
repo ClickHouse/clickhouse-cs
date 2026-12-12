@@ -55,6 +55,7 @@ jobs:
       with:
         dotnet-version: |
           10.x
+          11.x
 
     - name: Run
       env:
