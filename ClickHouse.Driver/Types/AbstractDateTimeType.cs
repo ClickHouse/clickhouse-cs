@@ -72,8 +72,61 @@ internal abstract class AbstractDateTimeType : ParameterizedType,
             OffsetDateTime o => o.ToDateTimeOffset(),
             ZonedDateTime z => z.ToDateTimeOffset(),
             Instant i => ToDateTimeOffset(i),
-            _ => throw new NotSupportedException()
+            string s => CoerceToDateTimeOffset(s),
+            _ => throw new NotSupportedException($"Cannot convert {value?.GetType().Name ?? "null"} to {this}")
         };
+    }
+
+    // Only formats that carry a full calendar date: a free-form parse would take a missing date or year
+    // from the machine clock. 'K' matches 'Z', an offset, or nothing.
+    private static readonly string[] StringFormats =
+    {
+        "yyyy-MM-dd",
+        "yyyy-MM-dd HH:mm:ss.FFFFFFFK",
+        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
+    };
+
+    /// <summary>
+    /// Coerces a date/time string culture-invariantly, as the other scalar types do for a string value.
+    /// </summary>
+    private DateTimeOffset CoerceToDateTimeOffset(string value)
+    {
+        var text = TruncateFraction(value);
+        // AdjustToUniversal: a string with an offset or 'Z' gives a Utc kind, never a machine-local time (which
+        // can fall outside the DateTime range); a string with neither keeps the Unspecified kind.
+        if (!DateTime.TryParseExact(text, StringFormats, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsed))
+            throw StringFormatError(value);
+
+        // An Unspecified string is wall-clock time, which the DateTime overload resolves in the column timezone.
+        if (parsed.Kind == DateTimeKind.Unspecified)
+            return CoerceToDateTimeOffset(parsed);
+
+        // A string with an offset denotes an instant: read it as a DateTimeOffset, which also keeps the string's
+        // own offset, so that a Date column takes the date of that offset, as for a DateTimeOffset value.
+        if (!DateTimeOffset.TryParseExact(text, StringFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var instant))
+            throw StringFormatError(value);
+        return instant;
+    }
+
+    private FormatException StringFormatError(string value) =>
+        new($"Cannot parse '{value}' as {this}: expected a valid date and time in the form yyyy-MM-dd or yyyy-MM-dd[ |T]HH:mm:ss[.fraction][Z|±hh:mm]");
+
+    /// <summary>
+    /// Cuts fractional seconds to the 7 digits (100 ns) that <see cref="DateTime"/> holds, so that a
+    /// <c>DateTime64(8)</c> or <c>DateTime64(9)</c> string parses. Cutting, not rounding, keeps a value such as
+    /// <c>23:59:59.999999999</c> in its own second and day.
+    /// </summary>
+    private static string TruncateFraction(string value)
+    {
+        var dot = value.IndexOf('.');
+        if (dot < 0)
+            return value;
+
+        var end = dot + 1;
+        while (end < value.Length && value[end] >= '0' && value[end] <= '9')
+            end++;
+
+        return end - dot - 1 <= 7 ? value : value.Substring(0, dot + 8) + value.Substring(end);
     }
 
     /// <summary>
