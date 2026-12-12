@@ -48,8 +48,9 @@ internal class DecimalType : ParameterizedType, ITypedWriter<decimal>, ITypedWri
 
     public override ParameterizedType Parse(SyntaxTreeNode node, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings)
     {
-        var precision = int.Parse(node.ChildNodes[0].Value, CultureInfo.InvariantCulture);
-        var scale = int.Parse(node.ChildNodes[1].Value, CultureInfo.InvariantCulture);
+        // Decimal(P) is Decimal(P, 0) and a bare Decimal is Decimal(10, 0), as the server reads them.
+        var precision = node.ChildNodes.Count > 0 ? int.Parse(node.ChildNodes[0].Value, CultureInfo.InvariantCulture) : 10;
+        var scale = node.ChildNodes.Count > 1 ? int.Parse(node.ChildNodes[1].Value, CultureInfo.InvariantCulture) : 0;
 
         var size = GetSizeFromPrecision(precision);
 
