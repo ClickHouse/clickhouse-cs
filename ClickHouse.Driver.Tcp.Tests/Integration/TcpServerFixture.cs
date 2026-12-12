@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -106,6 +109,25 @@ public sealed class TcpServerFixture
     ];
 
     /// <summary>
+    /// The connect timeout for the first contact with a Cloud service. A service that has been idle wakes on the
+    /// first connection, and the dial blocks until it runs, which can take longer than the default
+    /// <see cref="ClickHouseTcpClientOptions.DialTimeout"/>. The ClickHouse docs give 1–2 minutes for a client that
+    /// can be the first to reach an idle service.
+    /// </summary>
+    internal static readonly TimeSpan CloudWakeDialTimeout = TimeSpan.FromMinutes(2);
+
+    /// <summary>How long a wait for a Cloud service that is waking tries again before it stops.</summary>
+    internal static readonly TimeSpan CloudWakeLimit = TimeSpan.FromMinutes(3);
+
+    private static readonly TimeSpan CloudWakeRetryDelay = TimeSpan.FromSeconds(1);
+
+    /// <summary>Gives the options at least <see cref="CloudWakeDialTimeout"/> to connect.</summary>
+    /// <param name="options">The options to connect with.</param>
+    /// <returns>The options, with the longer connect timeout.</returns>
+    internal static ClickHouseTcpClientOptions WithCloudWakeDialTimeout(ClickHouseTcpClientOptions options)
+        => options.DialTimeout >= CloudWakeDialTimeout ? options : options with { DialTimeout = CloudWakeDialTimeout };
+
+    /// <summary>
     /// Ignores the calling test when it needs a setting Cloud locks. Keyed on the settings a test asks for
     /// rather than on a list of test names, so a new case carrying a locked setting is covered by writing it.
     /// </summary>
@@ -153,6 +175,8 @@ public sealed class TcpServerFixture
                     $"{ConnectionVariable} must not set TlsCaCertificatePath when {EnvironmentVariable}=cloud; " +
                     "the service certificate has to validate through the host's public trust store.");
             });
+
+            await WaitForEveryReplicaAsync();
         }
 
         // One factory for the whole run, disposed last. It owns the TLS configuration, so a per-connection
@@ -292,4 +316,113 @@ public sealed class TcpServerFixture
             Password = ContainerPassword,
         };
     }
+
+    /// <summary>
+    /// Waits until the Cloud service answers on every replica. A service that has been idle wakes on the first
+    /// connection, and its other replicas can start after the one that answers. Until they run, a
+    /// <c>clusterAllReplicas</c> read, which the <c>QueryLog</c> lookups use, fails: mostly with
+    /// ALL_CONNECTION_TRIES_FAILED, sometimes with another network error.
+    /// </summary>
+    /// <remarks>
+    /// The run fails here only when the service gives no answer (see <see cref="ScalarWhileWakingAsync"/>).
+    /// A server error of <c>SELECT 1</c> on a connected service, for example wrong credentials or an unknown
+    /// database, does not change while the service runs, so it ends the wait at once. A replica that still fails at
+    /// the limit also ends it. The tests then meet the error one by one, as they would with no wait.
+    /// </remarks>
+    private static async Task WaitForEveryReplicaAsync()
+    {
+        await using var client = new ClickHouseTcpClient(WithCloudWakeDialTimeout(serverOptions));
+        using var limit = new CancellationTokenSource(CloudWakeLimit);
+        var waited = Stopwatch.StartNew();
+        try
+        {
+            await ScalarWhileWakingAsync(client, "SELECT 1", limit.Token);
+        }
+        catch (ClickHouseTcpServerException e)
+        {
+            TestContext.Progress.WriteLine(
+                $"Cloud service: answered with an error after {waited.Elapsed.TotalSeconds:0} s; the tests start anyway. " +
+                $"Error (code {e.RawCode}): {e.Message}");
+            return;
+        }
+
+        Exception last = null;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                object replicas = await client.ExecuteScalarAsync(
+                    "SELECT count() FROM clusterAllReplicas(default, system.one)",
+                    cancellationToken: limit.Token);
+                TestContext.Progress.WriteLine(
+                    $"Cloud service: {replicas} replicas answered after {waited.Elapsed.TotalSeconds:0} s ({attempt} attempts).");
+                return;
+            }
+            catch (Exception e) when (e is ClickHouseTcpServerException or ClickHouseTcpConnectionException)
+            {
+                // A replica that still starts.
+                last = e;
+            }
+            catch (OperationCanceledException) when (limit.IsCancellationRequested)
+            {
+            }
+
+            await Task.Delay(CloudWakeRetryDelay, limit.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (limit.IsCancellationRequested)
+            {
+                TestContext.Progress.WriteLine(
+                    $"Cloud service: not every replica answered after {waited.Elapsed.TotalSeconds:0} s ({attempt} attempts); " +
+                    $"the tests start anyway. Last error: {last?.Message ?? "none, the last attempt did not finish"}");
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Runs a query on a Cloud service that can still be waking, and returns its first value. A connection error that
+    /// a waking service gives (see <see cref="IsWaking"/>) is tried again until <paramref name="limit"/> is cancelled.
+    /// Any other error reaches the caller.
+    /// </summary>
+    /// <param name="client">The client to run the query on.</param>
+    /// <param name="sql">The query.</param>
+    /// <param name="limit">Cancelled when the wait must stop.</param>
+    /// <returns>The first value of the result.</returns>
+    /// <exception cref="InvalidOperationException">No answer came before <paramref name="limit"/> was cancelled.</exception>
+    internal static async Task<object> ScalarWhileWakingAsync(ClickHouseTcpClient client, string sql, CancellationToken limit)
+    {
+        var waited = Stopwatch.StartNew();
+        ClickHouseTcpConnectionException last = null;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await client.ExecuteScalarAsync(sql, cancellationToken: limit);
+            }
+            catch (ClickHouseTcpConnectionException e) when (IsWaking(e) || limit.IsCancellationRequested)
+            {
+                last = e;
+            }
+            catch (OperationCanceledException) when (limit.IsCancellationRequested)
+            {
+            }
+
+            await Task.Delay(CloudWakeRetryDelay, limit).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (limit.IsCancellationRequested)
+            {
+                throw new InvalidOperationException(
+                    $"No answer from the Cloud service after {waited.Elapsed.TotalSeconds:0} s ({attempt} attempts). " +
+                    $"Last error: {last?.Message ?? "none, the last attempt did not finish"}",
+                    last);
+            }
+        }
+    }
+
+    /// <summary>Whether a connection error is one that a waking service gives.</summary>
+    /// <param name="e">The error of an attempt.</param>
+    /// <returns>
+    /// True for a connection that failed or timed out. False for a rejected certificate and an unknown host, which do
+    /// not go away while the service wakes.
+    /// </returns>
+    private static bool IsWaking(ClickHouseTcpConnectionException e)
+        => e.InnerException is not (AuthenticationException or SocketException { SocketErrorCode: SocketError.HostNotFound });
 }

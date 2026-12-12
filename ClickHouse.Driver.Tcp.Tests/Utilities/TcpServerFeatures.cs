@@ -1,7 +1,9 @@
 using System;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using ClickHouse.Driver.Tcp.Client;
+using ClickHouse.Driver.Tcp.Tests.Integration;
 
 namespace ClickHouse.Driver.Tcp.Tests.Utilities;
 
@@ -63,8 +65,21 @@ public static class TcpServerFeatures
         // Returning null leaves the gating exactly where it was before the server was asked.
         try
         {
-            using var client = new ClickHouseTcpClient(ClickHouseTcpClientOptions.FromConnectionString(connectionString));
-            object version = client.ExecuteScalarAsync("SELECT version()").GetAwaiter().GetResult();
+            ClickHouseTcpClientOptions options = ClickHouseTcpClientOptions.FromConnectionString(connectionString);
+
+            // On Cloud this is the first connection of the run, so it is the one that waits for an idle service to
+            // wake. With the default connect timeout, or with one try, it can fail first, and the run then has no
+            // version to gate on.
+            if (!TcpServerFixture.IsCloud)
+            {
+                using var client = new ClickHouseTcpClient(options);
+                return Parse(client.ExecuteScalarAsync("SELECT version()").GetAwaiter().GetResult() as string);
+            }
+
+            using var cloudClient = new ClickHouseTcpClient(TcpServerFixture.WithCloudWakeDialTimeout(options));
+            using var limit = new CancellationTokenSource(TcpServerFixture.CloudWakeLimit);
+            object version = TcpServerFixture.ScalarWhileWakingAsync(cloudClient, "SELECT version()", limit.Token)
+                .GetAwaiter().GetResult();
             return Parse(version as string);
         }
         catch (Exception)
