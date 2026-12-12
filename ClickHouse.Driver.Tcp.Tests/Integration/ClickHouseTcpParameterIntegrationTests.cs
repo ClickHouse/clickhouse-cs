@@ -651,6 +651,30 @@ public class ClickHouseTcpParameterIntegrationTests
         }
     }
 
+    [Test]
+    public async Task ExecuteAsync_TypeHintTextInInsertFormatData_StoresDataAsWritten()
+    {
+        await using var client = TcpServerFixture.CreateClient();
+        string table = $"tcp_param_format_data_{Guid.NewGuid():N}";
+        await client.ExecuteAsync($"CREATE TABLE {table} (k String, s String) ENGINE = Memory", cancellationToken: None);
+        try
+        {
+            var options = new ClickHouseTcpQueryOptions
+            {
+                Parameters = new ClickHouseTcpParameterCollection { { "t", table } },
+            };
+
+            await client.ExecuteAsync("INSERT INTO {t:Identifier} FORMAT TSV\nx\tbob{t:String}.example\n", options, None);
+            object stored = await ScalarAsync(client, $"SELECT s FROM {table}", null);
+
+            Assert.That(stored, Is.EqualTo("bob{t:String}.example"));
+        }
+        finally
+        {
+            await client.ExecuteAsync($"DROP TABLE IF EXISTS {table}", cancellationToken: None);
+        }
+    }
+
     // Exercise both insert paths by parameterizing the target; ExecuteAsync uses a different path.
     [Test]
     public async Task InsertRowsAsync_ParameterizedTarget_WritesToTheNamedTable()

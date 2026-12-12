@@ -5,8 +5,9 @@ namespace ClickHouse.Driver.ADO.Parameters;
 
 /// <summary>
 /// Rewrites ADO.NET-style <c>@name</c> placeholders into ClickHouse-native <c>{name:Type}</c> syntax.
-/// Only occurrences in code positions are rewritten: quoted strings and identifiers, heredocs and
-/// comments are left untouched, since the server does not substitute parameters there either.
+/// Only occurrences in code positions are rewritten: quoted strings and identifiers, heredocs,
+/// comments and the inline data of INSERT ... FORMAT are left untouched, since the server does not
+/// substitute parameters there either.
 /// </summary>
 internal static class SqlPlaceholderRewriter
 {
@@ -24,8 +25,9 @@ internal static class SqlPlaceholderRewriter
         StringBuilder builder = null;
         var copiedUpTo = 0;
         var i = 0;
+        var end = SqlTextScanner.FindInsertFormatDataStart(sql);
 
-        while (i < sql.Length)
+        while (i < end)
         {
             var c = sql[i];
 

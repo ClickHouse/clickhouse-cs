@@ -618,4 +618,38 @@ public class SqlParameterTypeExtractorTests
         Assert.That(hints, Has.Count.EqualTo(1));
         Assert.That(hints[expectedName], Is.EqualTo("Int32"));
     }
+
+    [Test]
+    [TestCase("INSERT INTO {t:Identifier} FORMAT TSV\nx\t{t:String}\n")]
+    [TestCase("INSERT INTO {t:Identifier} (a) FORMAT CSV\n\"{u:UInt8}\",{t:String}\n")]
+    [TestCase("INSERT INTO {t:Identifier} SETTINGS async_insert = 1 FORMAT JSONEachRow {\"a\": \"{u:UInt8}\"}")]
+    public void ExtractTypeHints_BraceTextInInsertFormatData_IgnoresIt(string sql)
+    {
+        var hints = SqlParameterTypeExtractor.ExtractTypeHints(sql);
+
+        Assert.That(hints, Has.Count.EqualTo(1));
+        Assert.That(hints["t"], Is.EqualTo("Identifier"));
+    }
+
+    [Test]
+    [TestCase("INSERT INTO t VALUES ({u:UInt8})")]
+    [TestCase("INSERT INTO t FORMAT Values ({u:UInt8})")]
+    [TestCase("INSERT INTO t FORMAT \"Values\" ({u:UInt8})")]
+    [TestCase("INSERT INTO t SELECT {u:UInt8} FORMAT TSV")]
+    [TestCase("INSERT INTO FUNCTION s3('x') PARTITION BY format SELECT {u:UInt8}")]
+    public void ExtractTypeHints_InsertWithoutFormatData_ReturnsType(string sql)
+    {
+        var hints = SqlParameterTypeExtractor.ExtractTypeHints(sql);
+
+        Assert.That(hints, Has.Count.EqualTo(1));
+        Assert.That(hints["u"], Is.EqualTo("UInt8"));
+    }
+
+    [Test]
+    public void ExtractTypeHints_InsertFormatDataIntoTableNamedFormat_ReturnsNoHints()
+    {
+        var hints = SqlParameterTypeExtractor.ExtractTypeHints("INSERT INTO format FORMAT TSV\n{t:String}\n");
+
+        Assert.That(hints, Is.Empty);
+    }
 }

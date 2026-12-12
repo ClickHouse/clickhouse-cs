@@ -106,6 +106,29 @@ public class SqlPlaceholderRewriteTests
         new TestCaseData("SELECT '@id", "SELECT '@id").SetName("unterminated literal"),
         new TestCaseData("SELECT \"@id", "SELECT \"@id").SetName("unterminated double-quoted identifier"),
         new TestCaseData("SELECT /* @id", "SELECT /* @id").SetName("unterminated block comment"),
+        // The server reads everything after INSERT ... FORMAT <name> as data and does not substitute
+        // parameters there, so the data is sent as written
+        new TestCaseData("INSERT INTO t FORMAT TSV\nbob@id\n", "INSERT INTO t FORMAT TSV\nbob@id\n").SetName("insert format data"),
+        new TestCaseData("INSERT INTO @id (a, b) FORMAT CSV\nx,a@id\n", "INSERT INTO {id:Int32} (a, b) FORMAT CSV\nx,a@id\n").SetName("insert format data after a placeholder"),
+        new TestCaseData("insert into t format TSKV a=@id", "insert into t format TSKV a=@id").SetName("insert format data on the same line"),
+        new TestCaseData("-- @id\nINSERT INTO t FORMAT /* c */ `TSV`\n@id", "-- @id\nINSERT INTO t FORMAT /* c */ `TSV`\n@id").SetName("insert format with comments and a quoted format name"),
+        new TestCaseData("INSERT INTO t SETTINGS async_insert = 1 FORMAT TSV\n@id", "INSERT INTO t SETTINGS async_insert = 1 FORMAT TSV\n@id").SetName("insert format data after settings"),
+        new TestCaseData("INSERT INTO `t@id` SETTINGS s = $$@id$$ FORMAT TSV\r\n@id", "INSERT INTO `t@id` SETTINGS s = $$@id$$ FORMAT TSV\r\n@id").SetName("insert format data after quoted text and a CRLF"),
+        new TestCaseData("INSERT INTO t FROM INFILE 'f' FORMAT TSV\n@id", "INSERT INTO t FROM INFILE 'f' FORMAT TSV\n@id").SetName("insert from infile"),
+        new TestCaseData("INSERT INTO t (a) VALUES (@id) -- FORMAT", "INSERT INTO t (a) VALUES ({id:Int32}) -- FORMAT").SetName("insert values with a format word in a comment"),
+        new TestCaseData("INSERT INTO t (a) SETTINGS s = @id FORMAT", "INSERT INTO t (a) SETTINGS s = {id:Int32} FORMAT").SetName("insert format without a format name"),
+        new TestCaseData("INSERT INTO format FORMAT TSV\n@id", "INSERT INTO format FORMAT TSV\n@id").SetName("insert format into a table named format"),
+        new TestCaseData("INSERT INTO db.format (format) FORMAT TSV\n@id", "INSERT INTO db.format (format) FORMAT TSV\n@id").SetName("insert format with a qualified table named format"),
+        // VALUES rows and the Values format are SQL expressions in which parameters are valid, and an
+        // INSERT ... SELECT or a SELECT ... FORMAT has no inline data
+        new TestCaseData("INSERT INTO format VALUES (@id)", "INSERT INTO format VALUES ({id:Int32})").SetName("insert values"),
+        new TestCaseData("INSERT INTO t FORMAT Values (@id)", "INSERT INTO t FORMAT Values ({id:Int32})").SetName("insert format values"),
+        new TestCaseData("INSERT INTO t FORMAT `values` (@id)", "INSERT INTO t FORMAT `values` ({id:Int32})").SetName("insert format quoted values"),
+        new TestCaseData("INSERT INTO t SELECT @id AS format FROM s", "INSERT INTO t SELECT {id:Int32} AS format FROM s").SetName("insert select"),
+        new TestCaseData("INSERT INTO t WITH @id AS x SELECT x", "INSERT INTO t WITH {id:Int32} AS x SELECT x").SetName("insert with select"),
+        new TestCaseData("INSERT INTO t FROM s WHERE x = @id", "INSERT INTO t FROM s WHERE x = {id:Int32}").SetName("insert from select"),
+        new TestCaseData("SELECT @id FORMAT TSV", "SELECT {id:Int32} FORMAT TSV").SetName("select format"),
+        new TestCaseData("INSERT INTO FUNCTION s3('x') PARTITION BY format SELECT @id", "INSERT INTO FUNCTION s3('x') PARTITION BY format SELECT {id:Int32}").SetName("insert select after a column named format"),
     ];
 
     [Test]

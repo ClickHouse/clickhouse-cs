@@ -126,6 +126,191 @@ internal static class SqlTextScanner
         return sql.Length;
     }
 
+    /// <summary>
+    /// Finds where the inline data of an <c>INSERT ... FORMAT &lt;name&gt;</c> statement starts. The server
+    /// reads everything after the format name as data and does not substitute parameters there, so the
+    /// placeholder scanners must stop at this index.
+    /// Returns sql.Length when the statement has no such data: it is not an INSERT, it is an
+    /// INSERT ... VALUES or INSERT ... SELECT, or its format is Values (whose rows are parsed as SQL
+    /// expressions, like those of VALUES).
+    /// </summary>
+    public static int FindInsertFormatDataStart(string sql)
+    {
+        if (string.IsNullOrEmpty(sql))
+            return 0;
+
+        var i = SkipWhitespaceAndComments(sql, 0);
+        var wordEnd = ReadWord(sql, i);
+        if (!IsKeyword(sql, i, wordEnd, "INSERT"))
+            return sql.Length;
+
+        // The token before the current one decides whether a FORMAT word is the keyword or a name:
+        // in INSERT INTO format, INSERT INTO TABLE format and INSERT INTO db.format it is the table name
+        var previousCanPrecedeTableName = true;
+        var depth = 0;
+        i = wordEnd;
+
+        while (i < sql.Length)
+        {
+            var c = sql[i];
+
+            if (char.IsWhiteSpace(c) || StartsComment(sql, i))
+            {
+                i = SkipWhitespaceAndComments(sql, i);
+                continue;
+            }
+
+            if (c == '\'' || c == '"' || c == '`')
+            {
+                i = SkipQuoted(sql, i);
+                previousCanPrecedeTableName = false;
+            }
+            else if (c == '$')
+            {
+                var afterHeredoc = TrySkipHeredoc(sql, i);
+                i = afterHeredoc < 0 ? i + 1 : afterHeredoc;
+                previousCanPrecedeTableName = false;
+            }
+            else if (c == '(')
+            {
+                depth++;
+                i++;
+                previousCanPrecedeTableName = false;
+            }
+            else if (c == ')')
+            {
+                depth--;
+                i++;
+                previousCanPrecedeTableName = false;
+            }
+            else if (IsWordStart(c))
+            {
+                wordEnd = ReadWord(sql, i);
+                if (depth == 0)
+                {
+                    // After these keywords the data is SQL expressions (VALUES) in which parameters are
+                    // valid, or the statement has no data after a FORMAT clause (except a SELECT that
+                    // reads input(), which is not handled)
+                    if (IsKeyword(sql, i, wordEnd, "VALUES") || IsKeyword(sql, i, wordEnd, "SELECT") || IsKeyword(sql, i, wordEnd, "WITH"))
+                        return sql.Length;
+
+                    if (IsKeyword(sql, i, wordEnd, "FROM"))
+                    {
+                        // INSERT INTO t FROM INFILE has no inline data; INSERT INTO t FROM s starts a SELECT
+                        var next = SkipWhitespaceAndComments(sql, wordEnd);
+                        if (!IsKeyword(sql, next, ReadWord(sql, next), "INFILE"))
+                            return sql.Length;
+                    }
+
+                    if (!previousCanPrecedeTableName && IsKeyword(sql, i, wordEnd, "FORMAT"))
+                    {
+                        var dataStart = TryGetDataStartAfterFormat(sql, wordEnd);
+                        if (dataStart >= 0)
+                            return dataStart;
+                    }
+                }
+
+                previousCanPrecedeTableName = IsKeyword(sql, i, wordEnd, "INTO")
+                    || IsKeyword(sql, i, wordEnd, "TABLE")
+                    || IsKeyword(sql, i, wordEnd, "FUNCTION");
+                i = wordEnd;
+            }
+            else
+            {
+                previousCanPrecedeTableName = c == '.';
+                i++;
+            }
+        }
+
+        return sql.Length;
+    }
+
+    /// <summary>
+    /// Reads the format name after a FORMAT keyword that ends at <paramref name="startIndex"/>.
+    /// Returns the index where the data starts, sql.Length for the Values format, or -1 when no format
+    /// name follows (the word is then not the FORMAT clause, as in PARTITION BY format SELECT ...).
+    /// Like the server, it skips the spaces, tabs and form feeds after the name and then one line break.
+    /// </summary>
+    private static int TryGetDataStartAfterFormat(string sql, int startIndex)
+    {
+        var nameStart = SkipWhitespaceAndComments(sql, startIndex);
+        if (nameStart >= sql.Length)
+            return -1;
+
+        int nameEnd;
+        if (sql[nameStart] == '`' || sql[nameStart] == '"')
+        {
+            nameEnd = SkipQuoted(sql, nameStart);
+            if (nameEnd - nameStart == 8 && IsKeyword(sql, nameStart + 1, nameEnd - 1, "Values"))
+                return sql.Length;
+        }
+        else if (IsWordStart(sql[nameStart]))
+        {
+            nameEnd = ReadWord(sql, nameStart);
+            if (IsKeyword(sql, nameStart, nameEnd, "Values"))
+                return sql.Length;
+            if (IsKeyword(sql, nameStart, nameEnd, "SELECT") || IsKeyword(sql, nameStart, nameEnd, "WITH") || IsKeyword(sql, nameStart, nameEnd, "FROM"))
+                return -1;
+        }
+        else
+        {
+            return -1;
+        }
+
+        var i = nameEnd;
+        while (i < sql.Length && (sql[i] == ' ' || sql[i] == '\t' || sql[i] == '\f'))
+            i++;
+        if (i < sql.Length && sql[i] == '\r')
+            i++;
+        if (i < sql.Length && sql[i] == '\n')
+            i++;
+        return i;
+    }
+
+    private static int SkipWhitespaceAndComments(string sql, int startIndex)
+    {
+        var i = startIndex;
+        while (i < sql.Length)
+        {
+            if (char.IsWhiteSpace(sql[i]))
+                i++;
+            else if (sql[i] == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+                i = SkipBlockComment(sql, i + 2);
+            else if (StartsComment(sql, i))
+                i = SkipToEndOfLine(sql, i + 2);
+            else
+                break;
+        }
+
+        return i;
+    }
+
+    /// <summary>Determines whether a comment starts at the index: --, //, "# ", "#!" or /*.</summary>
+    private static bool StartsComment(string sql, int i)
+    {
+        if (i + 1 >= sql.Length)
+            return false;
+
+        var c = sql[i];
+        var next = sql[i + 1];
+        return (c == '-' && next == '-')
+            || (c == '/' && (next == '/' || next == '*'))
+            || (c == '#' && (next == ' ' || next == '!'));
+    }
+
+    private static bool IsWordStart(char c) => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or '_';
+
+    private static int ReadWord(string sql, int startIndex)
+    {
+        var i = startIndex;
+        while (i < sql.Length && IsTokenChar(sql[i]))
+            i++;
+        return i;
+    }
+
+    private static bool IsKeyword(string sql, int start, int end, string keyword) =>
+        end - start == keyword.Length && string.Compare(sql, start, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0;
+
     private static bool IsTagChar(char c) => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_';
 
     /// <summary>
