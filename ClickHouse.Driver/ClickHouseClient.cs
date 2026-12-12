@@ -352,6 +352,7 @@ public sealed class ClickHouseClient : IClickHouseClient
                 options,
                 rawBody);
 
+        activity.SetDatabase(postMessage, uriBuilder);
         activity.SetQuery(sql);
 
         HttpResponseMessage response = null;
@@ -991,6 +992,7 @@ public sealed class ClickHouseClient : IClickHouseClient
         // InsertRawStreamAsync are public — so its body belongs to the caller, exactly like a raw result,
         // so it advertises no codec rather than one the caller never asked for and nothing would decode.
         AddDefaultHttpHeaders(postMessage.Headers, queryOptions, rawBody: true);
+        activity.SetDatabase(postMessage, builder);
 
         postMessage.Content = content;
         postMessage.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
