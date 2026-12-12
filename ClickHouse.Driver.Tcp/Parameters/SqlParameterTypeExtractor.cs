@@ -139,6 +139,12 @@ internal static class SqlParameterTypeExtractor
                 i = TrySkipHeredoc(sql, i, out int afterHeredoc) ? afterHeredoc : i + 1;
                 previousCanPrecedeTableName = false;
             }
+            else if (c == '{')
+            {
+                // A {name:Type} parameter is one token: a keyword such as {from:Identifier} inside it is a name.
+                i = SkipParameter(sql, i);
+                previousCanPrecedeTableName = false;
+            }
             else if (c is '(' or ')')
             {
                 depth += c == '(' ? 1 : -1;
@@ -255,6 +261,24 @@ internal static class SqlParameterTypeExtractor
         }
 
         return i;
+    }
+
+    /// <summary>
+    /// Skips a <c>{name:Type}</c> parameter starting at the opening brace. Quoted text in the type, such as an Enum
+    /// label, can hold a closing brace.
+    /// </summary>
+    /// <param name="sql">The SQL query.</param>
+    /// <param name="startIndex">The index of the opening brace.</param>
+    /// <returns>The index after the closing brace, or the end of the SQL.</returns>
+    private static int SkipParameter(string sql, int startIndex)
+    {
+        int i = startIndex + 1;
+        while (i < sql.Length && sql[i] != '}')
+        {
+            i = sql[i] is '\'' or '"' or '`' ? SkipQuotedToken(sql, i) : i + 1;
+        }
+
+        return i < sql.Length ? i + 1 : sql.Length;
     }
 
     /// <summary>Returns the index of the first character that is not whitespace or part of a comment.</summary>

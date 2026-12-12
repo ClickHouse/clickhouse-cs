@@ -117,6 +117,8 @@ public class SqlPlaceholderRewriteTests
         new TestCaseData("INSERT INTO t FROM INFILE 'f' FORMAT TSV\n@id", "INSERT INTO t FROM INFILE 'f' FORMAT TSV\n@id").SetName("insert from infile"),
         new TestCaseData("INSERT INTO t (a) VALUES (@id) -- FORMAT", "INSERT INTO t (a) VALUES ({id:Int32}) -- FORMAT").SetName("insert values with a format word in a comment"),
         new TestCaseData("INSERT INTO t (a) SETTINGS s = @id FORMAT", "INSERT INTO t (a) SETTINGS s = {id:Int32} FORMAT").SetName("insert format without a format name"),
+        new TestCaseData("INSERT INTO {from:Identifier}.{values:Identifier} FORMAT TSV\n@id", "INSERT INTO {from:Identifier}.{values:Identifier} FORMAT TSV\n@id").SetName("insert format data after parameters named after keywords"),
+        new TestCaseData("INSERT INTO t SETTINGS s = {p:Enum8('}select' = 1)} FORMAT TSV\n@id", "INSERT INTO t SETTINGS s = {p:Enum8('}select' = 1)} FORMAT TSV\n@id").SetName("insert format data after a parameter with a brace in a quoted label"),
         new TestCaseData("INSERT INTO format FORMAT TSV\n@id", "INSERT INTO format FORMAT TSV\n@id").SetName("insert format into a table named format"),
         new TestCaseData("INSERT INTO db.format (format) FORMAT TSV\n@id", "INSERT INTO db.format (format) FORMAT TSV\n@id").SetName("insert format with a qualified table named format"),
         // VALUES rows and the Values format are SQL expressions in which parameters are valid, and an

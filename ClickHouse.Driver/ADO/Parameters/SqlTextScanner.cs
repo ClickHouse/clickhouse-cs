@@ -171,6 +171,12 @@ internal static class SqlTextScanner
                 i = afterHeredoc < 0 ? i + 1 : afterHeredoc;
                 previousCanPrecedeTableName = false;
             }
+            else if (c == '{')
+            {
+                // A {name:Type} parameter is one token: a keyword such as {from:Identifier} inside it is a name
+                i = SkipParameter(sql, i);
+                previousCanPrecedeTableName = false;
+            }
             else if (c == '(')
             {
                 depth++;
@@ -265,6 +271,18 @@ internal static class SqlTextScanner
         if (i < sql.Length && sql[i] == '\n')
             i++;
         return i;
+    }
+
+    /// <summary>
+    /// Skips a {name:Type} parameter starting at the opening brace. Quoted text in the type, such as an
+    /// Enum label, can hold a closing brace. Returns the index after the closing brace, or sql.Length.
+    /// </summary>
+    private static int SkipParameter(string sql, int startIndex)
+    {
+        var i = startIndex + 1;
+        while (i < sql.Length && sql[i] != '}')
+            i = sql[i] == '\'' || sql[i] == '"' || sql[i] == '`' ? SkipQuoted(sql, i) : i + 1;
+        return i < sql.Length ? i + 1 : sql.Length;
     }
 
     private static int SkipWhitespaceAndComments(string sql, int startIndex)

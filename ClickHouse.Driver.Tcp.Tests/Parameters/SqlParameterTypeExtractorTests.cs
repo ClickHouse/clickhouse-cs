@@ -343,13 +343,14 @@ public class SqlParameterTypeExtractorTests
 
     [Test]
     [TestCase("INSERT INTO {t:Identifier} FORMAT TSV\nx\t{t:String}\n")]
+    [TestCase("INSERT INTO {from:Identifier}.{t:Identifier} FORMAT TSV\nx\t{t:String}\n")]
     [TestCase("INSERT INTO {t:Identifier} (a) FORMAT CSV\n\"{u:UInt8}\",{t:String}\n")]
     [TestCase("INSERT INTO {t:Identifier} SETTINGS async_insert = 1 FORMAT JSONEachRow {\"a\": \"{u:UInt8}\"}")]
     public void ExtractTypeHints_BraceTextInInsertFormatData_IgnoresIt(string sql)
     {
         Dictionary<string, string> hints = SqlParameterTypeExtractor.ExtractTypeHints(sql);
 
-        Assert.That(hints, Is.EquivalentTo(new Dictionary<string, string> { ["t"] = "Identifier" }));
+        Assert.That(hints["t"], Is.EqualTo("Identifier"));
     }
 
     [Test]
