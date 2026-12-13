@@ -1,0 +1,46 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using ClickHouse.Driver.Tcp.Client;
+using ClickHouse.Driver.Tcp.Protocol;
+using ClickHouse.Driver.Tcp.Tests.Utilities;
+
+namespace ClickHouse.Driver.Tcp.Tests.Client;
+
+/// <summary>
+/// The client takes its TLS key exchange from the system OpenSSL and sets no groups. These tests connect it to a
+/// server that accepts only one group, so a change in the client or in the platform that removes the hybrid
+/// post-quantum group fails here. With OpenSSL 3.0 the client cannot connect to the X25519MLKEM768 server, so that
+/// case is skipped there (see <see cref="OpenSslTestServer.RequiredVariable"/>).
+/// </summary>
+[TestFixture]
+[Category("PostQuantumTls")]
+public class PostQuantumTlsTests
+{
+    [TestCase("X25519MLKEM768")]
+    [TestCase("X25519")]
+    public async Task CreateAsync_ServerAcceptsOneKeyExchangeGroup_ReachesReady(string group)
+    {
+        // The server answers the native Hello inside the tunnel, so the connection completes as against ClickHouse.
+        byte[] hello = await FakeConnectionFactory.ServerHelloBytesAsync(CancellationToken.None);
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync(group, hello);
+
+        var factory = new TcpConnectionFactory(new ClickHouseTcpClientOptions
+        {
+            Host = "127.0.0.1",
+            Port = server.Port,
+            UseTls = true,
+            TlsServerName = OpenSslTestServer.ServerName,
+            TlsCaCertificatePath = server.CertificatePath,
+            DialTimeout = TimeSpan.FromSeconds(30),
+        });
+
+        using ClickHouseTcpConnection connection = await factory.CreateAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready), $"openssl s_server stderr:\n{server.Errors}");
+            Assert.That(connection.Server.ServerName, Is.EqualTo("ClickHouse"));
+        });
+    }
+}
