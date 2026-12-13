@@ -163,7 +163,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
 
             string log = server.Errors;
             await server.DisposeAsync().ConfigureAwait(false);
-            string message = $"openssl s_server -groups {group} exited before it listened:{Environment.NewLine}{log}";
+            string message = $"openssl s_server -groups {group} closed its output before it listened:{Environment.NewLine}{log}";
 
             // An openssl command older than 3.5 refuses an ML-KEM group with this message. Any other early exit fails.
             if (log.Contains($"SSL_CONF_cmd(-groups, {group})", StringComparison.Ordinal))
@@ -181,16 +181,20 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         {
             if (!process.HasExited)
                 process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync().ConfigureAwait(false);
         }
         catch (InvalidOperationException)
         {
             // The process exited on its own.
         }
 
+        // The waits end when the pipes close. A child process that keeps a pipe open must not block the dispose.
         try
         {
-            await output.ConfigureAwait(false);
+            await process.WaitForExitAsync().WaitAsync(StartTimeout).ConfigureAwait(false);
+            await output.WaitAsync(StartTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
         }
         catch (IOException)
         {
