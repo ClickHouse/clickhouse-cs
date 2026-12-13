@@ -248,6 +248,48 @@ client must connect to a secure native port; it does not fall back to plaintext.
 applied last and can override certificate and hostname validation, so review custom callbacks
 carefully.
 
+#### Post-quantum TLS {#post-quantum-tls}
+
+The client does not choose the TLS key exchange. The TLS stack of the operating system chooses it.
+A post-quantum key exchange needs TLS 1.3, and both the client and the server must support it.
+ClickHouse 25.11 and later, and the 25.8 LTS release from 25.8.23, select the hybrid group
+`X25519MLKEM768` when the client offers it. Earlier releases, including 25.9 and 25.10, use a
+classical key exchange. All [supported ClickHouse versions](#supported-clickhouse-versions) select
+`X25519MLKEM768` when the client offers it. See
+[Does ClickHouse use post-quantum cryptography?](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography).
+
+| Platform | Key exchange |
+|----------|--------------|
+| Linux with OpenSSL 3.5 or later, for example Ubuntu 26.04 or Debian 13 | Offers `X25519MLKEM768` first, with the default OpenSSL configuration |
+| Linux with an OpenSSL earlier than 3.5, for example Ubuntu 22.04 or 24.04, or Debian 12 | Classical only. A connection to a server that accepts only post-quantum groups fails. |
+| Windows | Classical by default. Schannel has `x25519_mlkem768` only in Windows 11 and Windows Server 2025 preview builds. In these builds, the group is off by default ([Microsoft docs](https://learn.microsoft.com/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later)). Not verified yet with this client. |
+| macOS | Classical by default: the default .NET TLS stack on macOS (Secure Transport) has no TLS 1.3. With .NET 10 and later, an application can opt in to Network.framework for TLS 1.3 ([Microsoft docs](https://learn.microsoft.com/dotnet/core/whats-new/dotnet-10/libraries#tls-13-for-macos-client)). Not verified yet with this client. |
+
+On Linux, .NET uses the OpenSSL library of the system. `SafeEvpPKeyHandle.OpenSslVersion`
+(namespace `System.Security.Cryptography`) gives the version that .NET loaded: `0x30500000` or more
+is OpenSSL 3.5 or later.
+
+A proxy or a load balancer that terminates TLS negotiates the key exchange that it supports. The FAQ
+above shows how to check what an endpoint negotiates.
+
+#### Client certificates (mutual TLS) {#mutual-tls}
+
+If the server requires a client certificate, add it in `ConfigureTls`:
+
+```csharp
+var options = builder.ToOptions() with
+{
+    ConfigureTls = tls => tls.ClientCertificates = new X509CertificateCollection { clientCertificate },
+};
+```
+
+`clientCertificate` is an `X509Certificate2` with its private key. The client still sends `Username`
+and `Password` in the native-protocol handshake.
+
+A post-quantum key exchange does not change the certificates: their signatures stay classical. For a
+client certificate, use an ECDSA P-384 key or an RSA key of 3072 bits or more. These key sizes
+protect against classical attacks only.
+
 ### Logging and debugging {#logging-debugging}
 
 | Property | Type | Default | Connection String Key | Description |

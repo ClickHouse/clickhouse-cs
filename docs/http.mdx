@@ -135,6 +135,12 @@ The `ClickHouseConnection` class normally allows for parallel operation (multipl
 |----------|------|---------|----------------------|-------------|
 | SkipServerCertificateValidation | `bool` | `false` | — | Skip HTTPS certificate validation; **not for production use** |
 
+<Warning>
+With the default `Protocol=http`, the password or bearer token and all query data travel over the network without encryption. To use TLS, set `Protocol=https` and the HTTPS port of the server (8443 by default). Keep `SkipServerCertificateValidation` set to `false` outside local development.
+</Warning>
+
+See [TLS configuration](#tls-configuration) for the key exchange, a private certificate authority, and client certificates.
+
 ### JWT authentication {#jwt-authentication}
 
 ClickHouse Cloud can authenticate a request with a [JSON Web Token (JWT)](/concepts/features/security/external-authenticators/jwt). Set `BearerToken` to send the token in the `Authorization: Bearer <token>` header. When a bearer token is set, the client does not send `Username` and `Password`. The server runs the request as an ephemeral user named `JWT::<subject>::<claims_hash>`, with the rights that the token's claims give (see the server documentation).
@@ -2507,30 +2513,52 @@ Enabling `IncludeSqlInActivityTags` may expose sensitive data in your traces. Us
 
 When connecting to ClickHouse over HTTPS, you can configure TLS/SSL behavior in several ways.
 
+### Post-quantum TLS {#post-quantum-tls}
+
+The client does not choose the TLS key exchange. The TLS stack of the operating system chooses it. A post-quantum key exchange needs TLS 1.3, and both the client and the server must support it. ClickHouse 25.11 and later, and the 25.8 LTS release from 25.8.23, select the hybrid group `X25519MLKEM768` when the client offers it. Earlier releases, including 25.9 and 25.10, use a classical key exchange. All [supported ClickHouse versions](#supported-clickhouse-versions) select `X25519MLKEM768` when the client offers it. See [Does ClickHouse use post-quantum cryptography?](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography).
+
+| Platform | Key exchange |
+|----------|--------------|
+| Linux with OpenSSL 3.5 or later, for example Ubuntu 26.04 or Debian 13 | Offers `X25519MLKEM768` first, with the default OpenSSL configuration |
+| Linux with an OpenSSL earlier than 3.5, for example Ubuntu 22.04 or 24.04, or Debian 12 | Classical only. A connection to a server that accepts only post-quantum groups fails. |
+| Windows | Classical by default. Schannel has `x25519_mlkem768` only in Windows 11 and Windows Server 2025 preview builds. In these builds, the group is off by default ([Microsoft docs](https://learn.microsoft.com/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later)). Not verified yet with this client. |
+| macOS | Classical by default: the default .NET TLS stack on macOS (Secure Transport) has no TLS 1.3. With .NET 10 and later, an application can opt in to Network.framework for TLS 1.3 ([Microsoft docs](https://learn.microsoft.com/dotnet/core/whats-new/dotnet-10/libraries#tls-13-for-macos-client)). Not verified yet with this client. |
+
+On Linux, .NET uses the OpenSSL library of the system. `SafeEvpPKeyHandle.OpenSslVersion` (namespace `System.Security.Cryptography`) gives the version that .NET loaded: `0x30500000` or more is OpenSSL 3.5 or later.
+
+A proxy or a load balancer that terminates TLS negotiates the key exchange that it supports. The FAQ above shows how to check what an endpoint negotiates.
+
 ### Custom certificate validation {#custom-certificate-validation}
 
-For production environments requiring custom certificate validation logic, provide your own `HttpClient` with a configured `ServerCertificateCustomValidationCallback` handler:
+To trust only a private certificate authority (CA), provide your own `HttpClient` with a chain policy that pins the root certificate of the CA:
 
 ```csharp
-using System.Net;
+using System;
+using System.Net.Http;
 using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
 using ClickHouse.Driver;
+using ClickHouse.Driver.ADO;
 
-var handler = new HttpClientHandler
+var policy = new X509ChainPolicy
+{
+    // Trust only the certificates in CustomTrustStore, not the trust store of the host.
+    TrustMode = X509ChainTrustMode.CustomRootTrust,
+
+    // The SslStream default. A new X509ChainPolicy checks revocation online, and the handshake
+    // then fails for a certificate without revocation information.
+    RevocationMode = X509RevocationMode.NoCheck,
+};
+policy.CustomTrustStore.ImportFromPemFile("/path/to/ca.pem");
+
+var handler = new SocketsHttpHandler
 {
     // No AutomaticDecompression needed: the driver decodes compressed responses itself.
-    ServerCertificateCustomValidationCallback = (message, cert, chain, sslPolicyErrors) =>
+    PooledConnectionIdleTimeout = TimeSpan.FromSeconds(5),
+    SslOptions = new SslClientAuthenticationOptions
     {
-        // Example: Accept a specific certificate thumbprint
-        if (cert?.Thumbprint == "YOUR_EXPECTED_THUMBPRINT")
-            return true;
-
-        // Example: Accept certificates from a specific issuer
-        if (cert?.Issuer.Contains("YourOrganization") == true)
-            return true;
-
-        // Default: Use standard validation
-        return sslPolicyErrors == SslPolicyErrors.None;
+        // The handshake builds the chain with this policy. It still checks the host name and the validity period.
+        CertificateChainPolicy = policy,
     },
 };
 
@@ -2540,17 +2568,43 @@ var settings = new ClickHouseClientSettings
 {
     Host = "my.clickhouse.server",
     Protocol = "https",
+    Port = 8443,
     HttpClient = httpClient,
 };
 
 using var client = new ClickHouseClient(settings);
 ```
 
+`SslClientAuthenticationOptions.CertificateChainPolicy` is not available in .NET 6. The native TCP client, which needs .NET 8 or later, has the same policy built in: see `TlsCaCertificatePath` in its [security settings](./tcp#security).
+
+<Warning>
+Do not accept a certificate in a `ServerCertificateCustomValidationCallback` because of its `Issuer` text. Anyone can make a self-signed certificate with any issuer name.
+</Warning>
+
 <Note>
 Important considerations when providing a custom HttpClient
 - **Automatic decompression**: leave `AutomaticDecompression` off. The driver decodes compressed responses itself, so it is not needed — and enabling it works against you on the request side: at send time the handler *also adds* every algorithm in its mask to the outgoing `Accept-Encoding`, widening whatever the driver advertised, so ClickHouse can answer with a codec you did not ask for. See [Response decompression](#response-decompression).
 - **Idle timeout**: Set `PooledConnectionIdleTimeout` smaller than the server's `keep_alive_timeout` (10 seconds for ClickHouse Cloud) to avoid connection errors from half-open connections.
 </Note>
+
+### Client certificates (mutual TLS) {#mutual-tls}
+
+If the server requires a client certificate, add it to the `SslOptions` of your handler:
+
+```csharp
+var handler = new SocketsHttpHandler
+{
+    PooledConnectionIdleTimeout = TimeSpan.FromSeconds(5),
+    SslOptions = new SslClientAuthenticationOptions
+    {
+        ClientCertificates = new X509CertificateCollection { clientCertificate },
+    },
+};
+```
+
+`clientCertificate` is an `X509Certificate2` with its private key. On .NET 8 and later, to also trust only a private CA, set `CertificateChainPolicy` in the same `SslOptions`, as in [Custom certificate validation](#custom-certificate-validation). The client still sends `Username` and `Password`, or `BearerToken`, in the `Authorization` header.
+
+A post-quantum key exchange does not change the certificates: their signatures stay classical. For a client certificate, use an ECDSA P-384 key or an RSA key of 3072 bits or more. These key sizes protect against classical attacks only.
 
 ## Performance tuning {#performance-tuning}
 

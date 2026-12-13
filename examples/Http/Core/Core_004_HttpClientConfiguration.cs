@@ -109,55 +109,56 @@ public static class HttpClientConfiguration
         {
             Host = "localhost",
             Protocol = "https",
+            Port = 8443, // The HTTPS port of the server
             SkipServerCertificateValidation = true, // Use built-in option
         };
 
         Console.WriteLine("     Using SkipServerCertificateValidation = true");
 
-        // Example B: Custom certificate validation
-        Console.WriteLine("\n   B. Custom certificate validation:");
+        // Example B: Trust only a private certificate authority (CA)
+        Console.WriteLine("\n   B. Trust only a private certificate authority:");
+        Console.WriteLine("     Chain policy with X509ChainTrustMode.CustomRootTrust and the root certificate of the CA");
 
-        var handler = new HttpClientHandler
+        // Note: Not executing this example as it requires HTTPS setup and the certificate of your CA.
+        // The first query makes the TLS handshake and checks the certificate.
+        // using var secureClient = new ClickHouseClient(CreatePinnedRootSettings("/path/to/ca.pem"));
+        // Console.WriteLine(await secureClient.ExecuteScalarAsync("SELECT version()"));
+    }
+
+    private static ClickHouseClientSettings CreatePinnedRootSettings(string caCertificatePath)
+    {
+        var policy = new X509ChainPolicy
+        {
+            // Trust only the certificates in CustomTrustStore, not the trust store of the host.
+            TrustMode = X509ChainTrustMode.CustomRootTrust,
+
+            // The SslStream default. A new X509ChainPolicy checks revocation online, and the handshake
+            // then fails for a certificate without revocation information.
+            RevocationMode = X509RevocationMode.NoCheck,
+        };
+        policy.CustomTrustStore.ImportFromPemFile(caCertificatePath);
+
+        var handler = new SocketsHttpHandler
         {
             // No AutomaticDecompression: the driver decompresses responses itself (see Example 1).
-            ServerCertificateCustomValidationCallback = (message, cert, chain, sslPolicyErrors) =>
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(5),
+            SslOptions = new SslClientAuthenticationOptions
             {
-                // Example: Accept specific certificate thumbprint
-                if (cert?.Thumbprint == "YOUR_EXPECTED_THUMBPRINT")
-                {
-                    return true;
-                }
-
-                // Example: Accept certificates from specific issuer
-                if (cert?.Issuer.Contains("YourOrganization") == true)
-                {
-                    return true;
-                }
-
-                // Example: Log and accept self-signed certificates in development
-                if (sslPolicyErrors == SslPolicyErrors.RemoteCertificateChainErrors)
-                {
-                    Console.WriteLine($"       Certificate validation: {cert?.Subject}");
-                    // return true; // Uncomment to accept in development
-                }
-
-                // Default: Use standard validation
-                return sslPolicyErrors == SslPolicyErrors.None;
+                // The handshake builds the chain with this policy. It still checks the host name and the
+                // validity period.
+                CertificateChainPolicy = policy,
             },
         };
 
         var httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(5) };
 
-        var secureSettings = new ClickHouseClientSettings
+        return new ClickHouseClientSettings
         {
             Host = "localhost",
             Protocol = "https",
+            Port = 8443, // The HTTPS port of the server
             HttpClient = httpClient,
         };
-
-        // Note: Not executing this example as it requires HTTPS setup
-        // using var connection = new ClickHouseConnection(secureSettings);
-        // await connection.OpenAsync();
     }
 
     private static async Task Example3_ProxyConfiguration()
