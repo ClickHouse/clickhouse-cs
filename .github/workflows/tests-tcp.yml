@@ -165,8 +165,9 @@ jobs:
             10.x
 
       # CLICKHOUSE_TEST_REQUIRE_PQ_TLS: a test that cannot run on this runner fails instead of being skipped.
+      # TreatNoTestsAsError: the job fails if the filter selects no test.
       - name: Test
-        run: dotnet test ClickHouse.Driver.Tcp.Tests/ClickHouse.Driver.Tcp.Tests.csproj --configuration Release --verbosity normal --logger GitHubActions /clp:ErrorsOnly --filter "Category=PostQuantumTls"
+        run: dotnet test ClickHouse.Driver.Tcp.Tests/ClickHouse.Driver.Tcp.Tests.csproj --configuration Release --verbosity normal --logger GitHubActions /clp:ErrorsOnly --filter "Category=PostQuantumTls" -- RunConfiguration.TreatNoTestsAsError=true
         env:
           CLICKHOUSE_TEST_REQUIRE_PQ_TLS: "true"
 

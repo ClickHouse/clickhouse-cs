@@ -86,7 +86,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// <summary>
     /// Starts a server that accepts only <paramref name="group"/>. Skips the test when this machine cannot run it: not
     /// Linux, a runtime OpenSSL older than 3.5 for an ML-KEM group, no <c>openssl</c> command, or an <c>openssl</c>
-    /// command that exits at once for an ML-KEM group (one older than 3.5).
+    /// command that cannot set the group (one older than 3.5 for an ML-KEM group).
     /// </summary>
     /// <param name="group">The one key-exchange group that the server accepts, as OpenSSL names it.</param>
     /// <param name="reply">The bytes to send to the client after each handshake.</param>
@@ -151,12 +151,22 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
 
         if (port == Exited)
         {
-            // An openssl command older than 3.5 refuses an ML-KEM group and exits. Any other early exit is a failure.
-            await process.WaitForExitAsync().ConfigureAwait(false);
+            // stdout closed before the port. Let the process finish its stderr, but not for longer than the start.
+            try
+            {
+                await process.WaitForExitAsync().WaitAsync(StartTimeout).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // DisposeAsync kills it.
+            }
+
             string log = server.Errors;
             await server.DisposeAsync().ConfigureAwait(false);
             string message = $"openssl s_server -groups {group} exited before it listened:{Environment.NewLine}{log}";
-            if (group.Contains("MLKEM", StringComparison.Ordinal))
+
+            // An openssl command older than 3.5 refuses an ML-KEM group with this message. Any other early exit fails.
+            if (log.Contains($"SSL_CONF_cmd(-groups, {group})", StringComparison.Ordinal))
                 throw Unsupported(message);
             throw new InvalidOperationException(message);
         }
@@ -170,7 +180,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         try
         {
             if (!process.HasExited)
-                process.Kill();
+                process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync().ConfigureAwait(false);
         }
         catch (InvalidOperationException)

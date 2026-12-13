@@ -25,7 +25,7 @@ public class PostQuantumTlsTests
         byte[] hello = await FakeConnectionFactory.ServerHelloBytesAsync(CancellationToken.None);
         await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync(group, hello);
 
-        var factory = new TcpConnectionFactory(new ClickHouseTcpClientOptions
+        using var factory = new TcpConnectionFactory(new ClickHouseTcpClientOptions
         {
             Host = "127.0.0.1",
             Port = server.Port,
