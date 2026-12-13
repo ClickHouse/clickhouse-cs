@@ -146,7 +146,7 @@ jobs:
     name: Post-quantum TLS
     # OpenSSL 3.5, so that the PostQuantumTls tests run in this workflow, for every target framework: the lanes of
     # reusable.yml run on ubuntu-22.04 (OpenSSL 3.0), where the X25519MLKEM768 case is skipped. The tests use a local
-    # openssl s_server; the suite's set-up fixture still starts a ClickHouse container.
+    # openssl s_server; the suite's set-up fixture still starts a ClickHouse container for each framework.
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:

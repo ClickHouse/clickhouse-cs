@@ -114,17 +114,21 @@ server for the integration tests, in this order:
 3. A Testcontainers container, which needs Docker. `CLICKHOUSE_VERSION` selects the image tag.
 
 `CLICKHOUSE_VERSION` is also the version the version gates use (`Utilities/TcpServerFeatures.cs`).
+
+The `PostQuantumTls` tests skip where they cannot run (not Linux, a runtime OpenSSL older than 3.5,
+no `openssl` command). `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true` makes them fail there instead.
 The suite asks the server for its version only when the variable does not hold a version number.
 Do not set it to a version other than that of the server you point the suite at.
 
 ### ClickHouse Cloud
 - `CLICKHOUSE_TEST_ENVIRONMENT=cloud` marks a Cloud run (`TcpServerFixture.IsCloud`). Without it,
   `SkipIfCloudLocksASetting` does nothing.
-- The Cloud workflow runs only fixtures marked `[Category("Cloud")]`, and the `PostQuantumTls` tests,
-  which use a local `openssl s_server` and no server of the suite. The standard matrix runs them
+- The Cloud workflow runs only fixtures marked `[Category("Cloud")]`. The standard matrix runs them
   too. The category is for behavior that a Cloud service changes (a load balancer, several
   replicas, TLS, locked settings), not for coverage. Mark a new fixture with it if it tests such
   behavior.
+- The Cloud workflow also runs the `PostQuantumTls` tests (`Client/PostQuantumTlsTests.cs`). They use
+  a local `openssl s_server`, not the suite's server.
 - Read the summary of `TcpServerFixture` before you write a test that runs on Cloud. `Memory` tables
   are local to one replica, so some test shapes read an empty table there.
 - Cloud refuses some query settings. Call `TcpServerFixture.SkipIfCloudLocksASetting` for a test that

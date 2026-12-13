@@ -172,6 +172,10 @@ server (see `TestEnv` in `Utilities/TestUtilities.cs`).
 use. The suite asks the server for its version only when the variable is unset, `latest` or `head`.
 Do not set it to a version other than that of the server you point the suite at.
 
+The `PostQuantumTls` tests (`Http/PostQuantumTlsTests.cs`) use a local `openssl s_server`. They skip
+where they cannot run (not Linux, a runtime OpenSSL older than 3.5, no `openssl` command).
+`CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true` makes them fail there instead.
+
 ### Table names
 
 Any test that touches a table must get its name from `CreateTableName(...)` (see the root file for
