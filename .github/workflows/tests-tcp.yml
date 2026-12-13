@@ -132,6 +132,41 @@ jobs:
       - name: Build
         run: dotnet build ClickHouse.Driver/ClickHouse.Driver.csproj --configuration Release -p:GeneratePackageOnBuild=false
 
+  post-quantum-tls-tcp:
+    name: Post-quantum TLS (TCP)
+    # OpenSSL 3.5, so that the PostQuantumTls tests run on every pull request: the lanes of reusable-tcp.yml run on
+    # ubuntu-22.04 (OpenSSL 3.0), where the X25519MLKEM768 case is skipped. The tests use a local openssl s_server and
+    # need no ClickHouse server.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+
+      - uses: actions/cache@v6
+        name: Cache NuGet
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Setup .NET Core
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.x
+
+      # CLICKHOUSE_TEST_REQUIRE_PQ_TLS: a test that cannot run on this runner fails instead of being skipped.
+      - name: Test
+        run: dotnet test ClickHouse.Driver.Tcp.Tests/ClickHouse.Driver.Tcp.Tests.csproj --framework net10.0 --configuration Release --verbosity normal --logger GitHubActions /clp:ErrorsOnly --filter "Category=PostQuantumTls"
+        env:
+          CLICKHOUSE_TEST_REQUIRE_PQ_TLS: "true"
+
   cloud-tcp:
     name: Cloud (TCP)
     # On pull requests, tests-cloud-label.yml runs this suite when the tests:run-cloud label is added.

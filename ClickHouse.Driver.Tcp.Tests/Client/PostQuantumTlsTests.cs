@@ -35,12 +35,24 @@ public class PostQuantumTlsTests
             DialTimeout = TimeSpan.FromSeconds(30),
         });
 
-        using ClickHouseTcpConnection connection = await factory.CreateAsync(CancellationToken.None);
-
-        Assert.Multiple(() =>
+        ClickHouseTcpConnection connection = null;
+        try
         {
-            Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready), $"openssl s_server stderr:\n{server.Errors}");
-            Assert.That(connection.Server.ServerName, Is.EqualTo("ClickHouse"));
-        });
+            connection = await factory.CreateAsync(CancellationToken.None);
+        }
+        catch (ClickHouseTcpConnectionException e)
+        {
+            // The client sees only the TLS alert; the server's log says why the handshake failed.
+            Assert.Fail($"{e.Message} {e.InnerException?.Message}\nopenssl s_server stderr:\n{server.Errors}");
+        }
+
+        using (connection)
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
+                Assert.That(connection.Server.ServerName, Is.EqualTo("ClickHouse"));
+            });
+        }
     }
 }

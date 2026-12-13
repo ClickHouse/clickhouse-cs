@@ -29,6 +29,9 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // OPENSSL_VERSION_NUMBER of OpenSSL 3.5.0, the first release with ML-KEM.
     private const long OpenSsl35 = 0x30500000;
 
+    // The result of a server that exited before it printed its port.
+    private const int Exited = -1;
+
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
 
     private readonly Process process;
@@ -81,7 +84,8 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
 
     /// <summary>
     /// Starts a server that accepts only <paramref name="group"/>. Skips the test when this machine cannot run it: not
-    /// Linux, a runtime OpenSSL older than 3.5 for an ML-KEM group, or no <c>openssl</c> command.
+    /// Linux, a runtime OpenSSL older than 3.5 for an ML-KEM group, no <c>openssl</c> command, or an <c>openssl</c>
+    /// command that cannot start the server (for example, one older than 3.5 for an ML-KEM group).
     /// </summary>
     /// <param name="group">The one key-exchange group that the server accepts, as OpenSSL names it.</param>
     /// <param name="reply">The bytes to send to the client after each handshake.</param>
@@ -100,23 +104,24 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         Directory.CreateDirectory(directory);
         string certificatePath = Path.Combine(directory, "server.pem");
         string keyPath = Path.Combine(directory, "server.key");
-        WriteSelfSignedCertificate(certificatePath, keyPath);
-
-        var startInfo = new ProcessStartInfo("openssl")
-        {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        foreach (string argument in new[] { "s_server", "-accept", "127.0.0.1:0", "-tls1_3", "-groups", group, "-cert", certificatePath, "-key", keyPath })
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
 
         Process process;
         try
         {
+            WriteSelfSignedCertificate(certificatePath, keyPath);
+
+            var startInfo = new ProcessStartInfo("openssl")
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (string argument in new[] { "s_server", "-accept", "127.0.0.1:0", "-tls1_3", "-groups", group, "-cert", certificatePath, "-key", keyPath })
+            {
+                startInfo.ArgumentList.Add(argument);
+            }
+
             process = Process.Start(startInfo);
         }
         catch (Win32Exception e)
@@ -124,19 +129,36 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             Directory.Delete(directory, recursive: true);
             throw Unsupported($"Cannot start the openssl command: {e.Message}");
         }
+        catch
+        {
+            Directory.Delete(directory, recursive: true);
+            throw;
+        }
 
         var server = new OpenSslTestServer(process, directory, certificatePath, reply);
+        int port;
         try
         {
-            server.Port = await server.listening.Task.WaitAsync(StartTimeout).ConfigureAwait(false);
-            return server;
+            port = await server.listening.Task.WaitAsync(StartTimeout).ConfigureAwait(false);
         }
         catch (Exception e)
         {
             string log = server.Errors;
             await server.DisposeAsync().ConfigureAwait(false);
-            throw new InvalidOperationException($"openssl s_server -groups {group} did not start: {e.Message}{Environment.NewLine}{log}", e);
+            throw new InvalidOperationException($"openssl s_server -groups {group} did not listen: {e.Message}{Environment.NewLine}{log}", e);
         }
+
+        if (port == Exited)
+        {
+            // For example, an openssl command older than 3.5 refuses an ML-KEM group. Read stderr to its end first.
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            string log = server.Errors;
+            await server.DisposeAsync().ConfigureAwait(false);
+            throw Unsupported($"openssl s_server -groups {group} exited before it listened:{Environment.NewLine}{log}");
+        }
+
+        server.Port = port;
+        return server;
     }
 
     public async ValueTask DisposeAsync()
@@ -194,7 +216,11 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         {
             if (line.StartsWith("ACCEPT ", StringComparison.Ordinal))
             {
-                listening.TrySetResult(int.Parse(line.Substring(line.LastIndexOf(':') + 1), CultureInfo.InvariantCulture));
+                string port = line.Substring(line.LastIndexOf(':') + 1);
+                if (int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out int value))
+                    listening.TrySetResult(value);
+                else
+                    listening.TrySetException(new InvalidOperationException($"Cannot read the port in \"{line}\"."));
             }
             else if (line.StartsWith("CIPHER is ", StringComparison.Ordinal))
             {
@@ -204,6 +230,6 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             }
         }
 
-        listening.TrySetException(new InvalidOperationException("openssl s_server exited."));
+        listening.TrySetResult(Exited);
     }
 }

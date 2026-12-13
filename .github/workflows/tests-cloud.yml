@@ -23,7 +23,8 @@ jobs:
   cloud:
     name: Cloud Tests - AWS
     # OpenSSL 3.5, so that the TLS connections to the Cloud service, which carry the test credentials, can use the
-    # hybrid post-quantum key exchange X25519MLKEM768. The other lanes stay on OpenSSL 3.0 and cover the classical one.
+    # hybrid post-quantum key exchange X25519MLKEM768. The lanes of reusable.yml and reusable-tcp.yml stay on
+    # ubuntu-22.04 (OpenSSL 3.0) and cover the classical key exchange.
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     # One HTTP Cloud run at a time. GitHub keeps one waiting run per group, so a newer run replaces an older
