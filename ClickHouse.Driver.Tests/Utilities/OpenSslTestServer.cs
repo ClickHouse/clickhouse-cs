@@ -86,7 +86,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// <summary>
     /// Starts a server that accepts only <paramref name="group"/>. Skips the test when this machine cannot run it: not
     /// Linux, a runtime OpenSSL older than 3.5 for an ML-KEM group, no <c>openssl</c> command, or an <c>openssl</c>
-    /// command that cannot start the server (for example, one older than 3.5 for an ML-KEM group).
+    /// command that exits at once for an ML-KEM group (one older than 3.5).
     /// </summary>
     /// <param name="group">The one key-exchange group that the server accepts, as OpenSSL names it.</param>
     /// <param name="reply">The bytes to send to the client after each handshake.</param>
@@ -151,11 +151,14 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
 
         if (port == Exited)
         {
-            // For example, an openssl command older than 3.5 refuses an ML-KEM group. Read stderr to its end first.
+            // An openssl command older than 3.5 refuses an ML-KEM group and exits. Any other early exit is a failure.
             await process.WaitForExitAsync().ConfigureAwait(false);
             string log = server.Errors;
             await server.DisposeAsync().ConfigureAwait(false);
-            throw Unsupported($"openssl s_server -groups {group} exited before it listened:{Environment.NewLine}{log}");
+            string message = $"openssl s_server -groups {group} exited before it listened:{Environment.NewLine}{log}";
+            if (group.Contains("MLKEM", StringComparison.Ordinal))
+                throw Unsupported(message);
+            throw new InvalidOperationException(message);
         }
 
         server.Port = port;

@@ -120,7 +120,8 @@ Do not set it to a version other than that of the server you point the suite at.
 ### ClickHouse Cloud
 - `CLICKHOUSE_TEST_ENVIRONMENT=cloud` marks a Cloud run (`TcpServerFixture.IsCloud`). Without it,
   `SkipIfCloudLocksASetting` does nothing.
-- The Cloud workflow runs only fixtures marked `[Category("Cloud")]`. The standard matrix runs them
+- The Cloud workflow runs only fixtures marked `[Category("Cloud")]`, and the `PostQuantumTls` tests,
+  which use a local `openssl s_server` and no server of the suite. The standard matrix runs them
   too. The category is for behavior that a Cloud service changes (a load balancer, several
   replicas, TLS, locked settings), not for coverage. Mark a new fixture with it if it tests such
   behavior.

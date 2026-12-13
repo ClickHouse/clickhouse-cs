@@ -144,9 +144,9 @@ jobs:
 
   post-quantum-tls:
     name: Post-quantum TLS
-    # OpenSSL 3.5, so that the PostQuantumTls tests run on every pull request: the lanes of reusable.yml run on
-    # ubuntu-22.04 (OpenSSL 3.0), where the X25519MLKEM768 case is skipped. The tests use a local openssl s_server; the
-    # suite's set-up fixture still starts a ClickHouse container.
+    # OpenSSL 3.5, so that the PostQuantumTls tests run in this workflow, for every target framework: the lanes of
+    # reusable.yml run on ubuntu-22.04 (OpenSSL 3.0), where the X25519MLKEM768 case is skipped. The tests use a local
+    # openssl s_server; the suite's set-up fixture still starts a ClickHouse container.
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -167,14 +167,18 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-
 
+      # Each .NET runtime has its own OpenSSL interop, so the job runs every target framework.
       - name: Setup .NET Core
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
+            6.x
+            8.x
+            9.x
             10.x
 
       # CLICKHOUSE_TEST_REQUIRE_PQ_TLS: a test that cannot run on this runner fails instead of being skipped.
       - name: Test
-        run: dotnet test ClickHouse.Driver.Tests/ClickHouse.Driver.Tests.csproj --framework net10.0 --configuration Release --verbosity normal --logger GitHubActions /clp:ErrorsOnly --filter "Category=PostQuantumTls"
+        run: dotnet test ClickHouse.Driver.Tests/ClickHouse.Driver.Tests.csproj --configuration Release --verbosity normal --logger GitHubActions /clp:ErrorsOnly --filter "Category=PostQuantumTls"
         env:
           CLICKHOUSE_TEST_REQUIRE_PQ_TLS: "true"
