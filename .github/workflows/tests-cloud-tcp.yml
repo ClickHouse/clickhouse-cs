@@ -134,10 +134,10 @@ jobs:
             fi
             # Only the error code goes to the log, not the message.
             code=$(grep -o -m 1 -E '^Code: [0-9]+' "$RUNNER_TEMP/replicas.txt" 2>/dev/null) || code=
-            # A starting replica gives a 5xx status (ALL_CONNECTION_TRIES_FAILED, and sometimes another error), and
-            # a 200 with no count is an answer that was cut off or an error after the status. 408 (a query timeout)
-            # and 429 (too many requests) can also pass. Another 4xx status (for example, wrong credentials) does
-            # not change when we wait.
+            # A starting replica gives a 5xx status (ALL_CONNECTION_TRIES_FAILED, and sometimes another error). An
+            # answer that curl could not finish (000, also when an error came after the status), a 200 that is not
+            # only the count, 408 (a query timeout) and 429 (too many requests) can also pass. Another 4xx status
+            # (for example, wrong credentials) does not change when we wait.
             case "$status" in
               000 | 200 | 408 | 429 | 5??) ;;
               *)
