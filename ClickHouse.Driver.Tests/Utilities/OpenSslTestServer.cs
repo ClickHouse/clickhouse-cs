@@ -30,7 +30,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // OPENSSL_VERSION_NUMBER of OpenSSL 3.5.0, the first release with ML-KEM.
     private const long OpenSsl35 = 0x30500000;
 
-    // The result of a server that exited before it printed its port.
+    // The result of a server that closed its output before it printed its port.
     private const int Exited = -1;
 
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
@@ -151,21 +151,12 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
 
         if (port == Exited)
         {
-            // stdout closed before the port. Let the process finish its stderr, but not for longer than the start.
-            try
-            {
-                await process.WaitForExitAsync().WaitAsync(StartTimeout).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                // DisposeAsync kills it.
-            }
-
-            string log = server.Errors;
+            // The dispose waits for the rest of stderr, so read the log after it.
             await server.DisposeAsync().ConfigureAwait(false);
+            string log = server.Errors;
             string message = $"openssl s_server -groups {group} closed its output before it listened:{Environment.NewLine}{log}";
 
-            // An openssl command older than 3.5 refuses an ML-KEM group with this message. Any other early exit fails.
+            // An openssl command older than 3.5 refuses an ML-KEM group with this message. Any other early end fails.
             if (log.Contains($"SSL_CONF_cmd(-groups, {group})", StringComparison.Ordinal))
                 throw Unsupported(message);
             throw new InvalidOperationException(message);
@@ -190,11 +181,11 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         // The waits end when the pipes close. A child process that keeps a pipe open must not block the dispose.
         try
         {
-            await process.WaitForExitAsync().WaitAsync(StartTimeout).ConfigureAwait(false);
-            await output.WaitAsync(StartTimeout).ConfigureAwait(false);
+            await Task.WhenAll(process.WaitForExitAsync(), output).WaitAsync(StartTimeout).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
+            // A pipe is still open. The streams close with the process handle below.
         }
         catch (IOException)
         {
