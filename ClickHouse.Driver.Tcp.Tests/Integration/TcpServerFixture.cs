@@ -126,6 +126,38 @@ public sealed class TcpServerFixture
         }
     }
 
+    /// <summary>
+    /// Checks the transport a Cloud run connects with: TLS, with the service certificate validated through the
+    /// host's public trust store. Whatever connects on a Cloud run checks this first, so that nothing sends the
+    /// password before the run is refused.
+    /// </summary>
+    /// <param name="options">The options the run would connect with.</param>
+    /// <returns>One message for each check the options fail; empty when they pass.</returns>
+    internal static List<string> CloudTransportProblems(ClickHouseTcpClientOptions options)
+    {
+        var problems = new List<string>();
+        if (!options.UseTls)
+        {
+            problems.Add($"{ConnectionVariable} must set UseTls=true when {EnvironmentVariable}=cloud.");
+        }
+
+        if (options.TlsAllowInvalidCertificates)
+        {
+            problems.Add(
+                $"{ConnectionVariable} must not set TlsAllowInvalidCertificates=true when {EnvironmentVariable}=cloud; " +
+                "the service certificate has to be validated.");
+        }
+
+        if (options.TlsCaCertificatePath is not null)
+        {
+            problems.Add(
+                $"{ConnectionVariable} must not set TlsCaCertificatePath when {EnvironmentVariable}=cloud; " +
+                "the service certificate has to validate through the host's public trust store.");
+        }
+
+        return problems;
+    }
+
     [OneTimeSetUp]
     public async Task StartAsync()
     {
@@ -138,20 +170,10 @@ public sealed class TcpServerFixture
             // would prove nothing about the transport it is meant to cover.
             Assert.Multiple(() =>
             {
-                Assert.That(
-                    serverOptions.UseTls,
-                    Is.True,
-                    $"{ConnectionVariable} must set UseTls=true when {EnvironmentVariable}=cloud.");
-                Assert.That(
-                    serverOptions.TlsAllowInvalidCertificates,
-                    Is.False,
-                    $"{ConnectionVariable} must not set TlsAllowInvalidCertificates=true when {EnvironmentVariable}=cloud; " +
-                    "the service certificate has to be validated.");
-                Assert.That(
-                    serverOptions.TlsCaCertificatePath,
-                    Is.Null,
-                    $"{ConnectionVariable} must not set TlsCaCertificatePath when {EnvironmentVariable}=cloud; " +
-                    "the service certificate has to validate through the host's public trust store.");
+                foreach (string problem in CloudTransportProblems(serverOptions))
+                {
+                    Assert.Fail(problem);
+                }
             });
         }
 
