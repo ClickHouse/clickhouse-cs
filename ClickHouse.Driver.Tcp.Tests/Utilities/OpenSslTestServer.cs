@@ -15,6 +15,8 @@ namespace ClickHouse.Driver.Tcp.Tests.Utilities;
 /// <summary>
 /// A TLS 1.3 server on loopback that accepts only the given key-exchange groups: <c>openssl s_server</c> with
 /// <c>-groups</c>. .NET has no API to limit the groups of a server, so an in-process <c>SslStream</c> cannot do this.
+/// The server reads an empty OpenSSL configuration file, so the TLS policy of the machine (for example
+/// <c>Options = ServerPreference</c>) applies only to the client under test.
 /// After each handshake, the server sends the reply bytes to the client. The HTTP suite has the same helper.
 /// </summary>
 internal sealed class OpenSslTestServer : IAsyncDisposable
@@ -40,6 +42,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     private readonly byte[] reply;
     private readonly StringBuilder errors = new();
     private readonly List<string> serverHelloGroups = new();
+    private readonly List<string> clientGroups = new();
     private readonly TaskCompletionSource<int> listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task output;
 
@@ -80,6 +83,21 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             lock (errors)
             {
                 return errors.ToString();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gets, for each handshake, the groups of the ClientHello in the order of the client, separated by colons (the
+    /// "Supported groups" line of <c>s_server</c>). An OpenSSL client ranks its groups in this order.
+    /// </summary>
+    internal IReadOnlyList<string> ClientGroups
+    {
+        get
+        {
+            lock (clientGroups)
+            {
+                return clientGroups.ToArray();
             }
         }
     }
@@ -146,6 +164,12 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             if (traceHandshakes)
                 startInfo.ArgumentList.Add("-trace");
 
+            // Without this file, the server reads the OpenSSL configuration of the machine, and a policy there can
+            // change the group that it selects. The client under test keeps the configuration of the machine.
+            string configurationPath = Path.Combine(directory, "openssl.cnf");
+            File.WriteAllText(configurationPath, string.Empty);
+            startInfo.Environment["OPENSSL_CONF"] = configurationPath;
+
             process = Process.Start(startInfo);
         }
         catch (Win32Exception e)
@@ -179,8 +203,9 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             string log = server.Errors;
             string message = $"openssl s_server -groups {groups} closed its output before it listened:{Environment.NewLine}{log}";
 
-            // An openssl command older than 3.5 refuses an ML-KEM group with this message. Any other early end fails.
-            if (log.Contains($"SSL_CONF_cmd(-groups, {groups})", StringComparison.Ordinal))
+            // An openssl command older than 3.5 refuses an ML-KEM group with this message. A refusal of a classical
+            // group, and any other early end, fails.
+            if (groups.Contains("MLKEM", StringComparison.Ordinal) && log.Contains($"SSL_CONF_cmd(-groups, {groups})", StringComparison.Ordinal))
                 throw Unsupported(message);
 
             // An openssl command built without SSL trace does not know the option.
@@ -212,13 +237,24 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            // A pipe is still open. The streams close with the process handle below.
+            // A pipe is still open. The streams are closed below.
         }
         catch (IOException)
         {
             // The pipes closed with the process.
         }
 
+        // Process.Dispose does not close a redirected stream that this class read or wrote, so close them here.
+        try
+        {
+            process.StandardInput.Dispose();
+        }
+        catch (IOException)
+        {
+            // The flush of a pipe with no reader fails. The stream is closed anyway.
+        }
+
+        process.StandardOutput.Dispose();
         process.Dispose();
         Directory.Delete(directory, recursive: true);
     }
@@ -250,42 +286,58 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     private async Task ReadOutputAsync()
     {
         const string namedGroup = "NamedGroup: ";
+        const string supportedGroups = "Supported groups: ";
         bool inServerHello = false;
         string line;
-        while ((line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false)) is not null)
+        try
         {
-            if (line.StartsWith("ACCEPT ", StringComparison.Ordinal))
+            while ((line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false)) is not null)
             {
-                string port = line.Substring(line.LastIndexOf(':') + 1);
-                if (int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out int value))
-                    listening.TrySetResult(value);
-                else
-                    listening.TrySetException(new InvalidOperationException($"Cannot read the port in \"{line}\"."));
-            }
-            else if (line.StartsWith("CIPHER is ", StringComparison.Ordinal))
-            {
-                Stream input = process.StandardInput.BaseStream;
-                await input.WriteAsync(reply).ConfigureAwait(false);
-                await input.FlushAsync().ConfigureAwait(false);
-            }
-            else if (line.StartsWith("Sent TLS Record", StringComparison.Ordinal) || line.StartsWith("Received TLS Record", StringComparison.Ordinal))
-            {
-                inServerHello = false;
-            }
-            else if (line.TrimStart().StartsWith("ServerHello, ", StringComparison.Ordinal))
-            {
-                inServerHello = true;
-            }
-            else if (inServerHello && line.TrimStart().StartsWith(namedGroup, StringComparison.Ordinal))
-            {
-                inServerHello = false;
-                string group = line.TrimStart().Substring(namedGroup.Length);
-                int code = group.IndexOf(" (", StringComparison.Ordinal);
-                lock (serverHelloGroups)
+                if (line.StartsWith("ACCEPT ", StringComparison.Ordinal))
                 {
-                    serverHelloGroups.Add(code < 0 ? group : group.Substring(0, code));
+                    string port = line.Substring(line.LastIndexOf(':') + 1);
+                    if (int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out int value))
+                        listening.TrySetResult(value);
+                    else
+                        listening.TrySetException(new InvalidOperationException($"Cannot read the port in \"{line}\"."));
+                }
+                else if (line.StartsWith("CIPHER is ", StringComparison.Ordinal))
+                {
+                    Stream input = process.StandardInput.BaseStream;
+                    await input.WriteAsync(reply).ConfigureAwait(false);
+                    await input.FlushAsync().ConfigureAwait(false);
+                }
+                else if (line.StartsWith(supportedGroups, StringComparison.Ordinal))
+                {
+                    lock (clientGroups)
+                    {
+                        clientGroups.Add(line.Substring(supportedGroups.Length));
+                    }
+                }
+                else if (line.StartsWith("Sent TLS Record", StringComparison.Ordinal) || line.StartsWith("Received TLS Record", StringComparison.Ordinal))
+                {
+                    inServerHello = false;
+                }
+                else if (line.TrimStart().StartsWith("ServerHello, ", StringComparison.Ordinal))
+                {
+                    inServerHello = true;
+                }
+                else if (inServerHello && line.TrimStart().StartsWith(namedGroup, StringComparison.Ordinal))
+                {
+                    inServerHello = false;
+                    string group = line.TrimStart().Substring(namedGroup.Length);
+                    int code = group.IndexOf(" (", StringComparison.Ordinal);
+                    lock (serverHelloGroups)
+                    {
+                        serverHelloGroups.Add(code < 0 ? group : group.Substring(0, code));
+                    }
                 }
             }
+        }
+        catch (Exception e) when (e is ObjectDisposedException or IOException)
+        {
+            // The dispose closed the output while a child process still had the pipe open, or the client closed the
+            // connection before the reply.
         }
 
         listening.TrySetResult(Exited);

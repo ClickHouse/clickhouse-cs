@@ -176,7 +176,8 @@ The `PostQuantumTls` tests (`Http/PostQuantumTlsTests.cs`) use a local `openssl 
 on an OS other than Linux, and when there is no `openssl` command. The cases with `X25519MLKEM768` also
 skip when the runtime OpenSSL or the `openssl` command is older than 3.5. The case with two groups reads
 the selected group from the handshake trace of `openssl s_server -trace`, and skips when the command has
-no trace. With
+no trace. The test server reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy
+of the machine applies only to the client. With
 `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip. `tests-cloud.yml` and the
 `post-quantum-tls` job of `tests.yml` set it.
 

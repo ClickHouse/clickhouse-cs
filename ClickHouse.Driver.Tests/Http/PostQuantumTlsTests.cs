@@ -1,3 +1,4 @@
+using System;
 using System.Text;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
@@ -45,8 +46,10 @@ public class PostQuantumTlsTests
     public async Task PingAsync_ServerAcceptsX25519AndHybrid_NegotiatesHybridInOneServerHello()
     {
         // The server lists X25519 first and selects the group of the first key share of the client that it accepts.
-        // So it selects X25519MLKEM768 only if the client offers that group first. A client that prefers X25519 gets
-        // X25519, and a client that sends no X25519MLKEM768 key share gets a HelloRetryRequest (a second ServerHello).
+        // So it selects X25519MLKEM768 only if the client sends that key share first. A client that prefers X25519
+        // gets X25519, and a client that sends no X25519MLKEM768 key share gets a HelloRetryRequest (a second
+        // ServerHello). A client can also rank X25519 first and send only the hybrid key share; a server that follows
+        // the ranking of the client then selects X25519, so the ranking is checked too.
         await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519:X25519MLKEM768", PingReply, traceHandshakes: true);
 
         using var client = new ClickHouseClient(new ClickHouseClientSettings
@@ -63,6 +66,15 @@ public class PostQuantumTlsTests
         {
             Assert.That(connected, Is.True, $"openssl s_server stderr:\n{server.Errors}");
             Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { "X25519MLKEM768" }));
+            Assert.That(server.ClientGroups, Has.Count.EqualTo(1));
+            string offered = string.Join(" | ", server.ClientGroups);
+            Assert.That(RankOf(offered, "X25519MLKEM768"), Is.GreaterThanOrEqualTo(0), $"groups of the client: {offered}");
+            Assert.That(RankOf(offered, "X25519MLKEM768"), Is.LessThan(RankOf(offered, "X25519")), $"groups of the client: {offered}");
         });
     }
+
+    // The position of the group in a colon-separated list of OpenSSL group names, or -1. OpenSSL prints X25519 as
+    // "x25519", so the comparison ignores case.
+    private static int RankOf(string groups, string group)
+        => Array.FindIndex(groups.Split(':'), name => string.Equals(name, group, StringComparison.OrdinalIgnoreCase));
 }
