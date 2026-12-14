@@ -34,6 +34,13 @@ internal class ClickHouseUriBuilder
 
     public string Database { get; set; }
 
+    /// <summary>
+    /// The <c>database</c> URL parameter that <see cref="ToString"/> sends: a <c>database</c> custom setting
+    /// replaces <see cref="Database"/>, the command's before the connection's.
+    /// </summary>
+    public string EffectiveDatabase =>
+        DatabaseSetting(CommandQueryStringParameters) ?? DatabaseSetting(ConnectionQueryStringParameters) ?? Database;
+
     public string SessionId { get; set; }
 
     private string queryId;
@@ -136,6 +143,11 @@ internal class ClickHouseUriBuilder
                 cachedBuilder = sb;
         }
     }
+
+    private static string DatabaseSetting(IDictionary<string, object> parameters) =>
+        parameters != null && parameters.TryGetValue("database", out var value)
+            ? Convert.ToString(value, CultureInfo.InvariantCulture)
+            : null;
 
     private static void AppendParameter(StringBuilder sb, ref bool first, string key, string value)
     {
