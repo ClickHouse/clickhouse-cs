@@ -229,8 +229,8 @@ public class DapperTests : AbstractConnectionTestFixture
     [Test]
     [TestCase(100)]
     [TestCase(1000000000)]
-    [TestCase(123.456)]
-    [TestCase(0.0001)]
+    [TestCase("123.456")]
+    [TestCase("0.0001")]
     public async Task ShouldWriteDecimalWithTypeInference(decimal expected)
     {
         var targetTable = CreateTableName();

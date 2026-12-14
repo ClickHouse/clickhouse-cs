@@ -49,6 +49,8 @@ public class TestTableNamingTests : AbstractConnectionTestFixture
         const string expected = "net9";
 #elif NET10_0
         const string expected = "net10";
+#elif NET11_0
+        const string expected = "net11";
 #else
 #error Unhandled target framework — add it here and to the moniker expectation above.
 #endif
