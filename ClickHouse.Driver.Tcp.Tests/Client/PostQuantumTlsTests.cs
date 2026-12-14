@@ -96,14 +96,17 @@ public class PostQuantumTlsTests
                 Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { "X25519MLKEM768" }));
                 Assert.That(server.ClientGroups, Has.Count.EqualTo(1));
                 string offered = string.Join(" | ", server.ClientGroups);
-                Assert.That(RankOf(offered, "X25519MLKEM768"), Is.GreaterThanOrEqualTo(0), $"groups of the client: {offered}");
+                Assert.That(RankOf(offered, "X25519MLKEM768"), Is.LessThan(int.MaxValue), $"groups of the client: {offered}");
                 Assert.That(RankOf(offered, "X25519MLKEM768"), Is.LessThan(RankOf(offered, "X25519")), $"groups of the client: {offered}");
             });
         }
     }
 
-    // The position of the group in a colon-separated list of OpenSSL group names, or -1. OpenSSL prints X25519 as
-    // "x25519", so the comparison ignores case.
+    // The position of the group in a colon-separated list of OpenSSL group names. A group that is not in the list
+    // ranks last (int.MaxValue). OpenSSL prints X25519 as "x25519", so the comparison ignores case.
     private static int RankOf(string groups, string group)
-        => Array.FindIndex(groups.Split(':'), name => string.Equals(name, group, StringComparison.OrdinalIgnoreCase));
+    {
+        int rank = Array.FindIndex(groups.Split(':'), name => string.Equals(name, group, StringComparison.OrdinalIgnoreCase));
+        return rank < 0 ? int.MaxValue : rank;
+    }
 }

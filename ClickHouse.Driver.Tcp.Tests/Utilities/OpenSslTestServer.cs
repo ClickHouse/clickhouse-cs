@@ -88,8 +88,8 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Gets, for each handshake, the groups of the ClientHello in the order of the client, separated by colons (the
-    /// "Supported groups" line of <c>s_server</c>). An OpenSSL client ranks its groups in this order.
+    /// Gets, for each completed handshake, the groups of the ClientHello in the order of the client, separated by
+    /// colons (the "Supported groups" line of <c>s_server</c>). An OpenSSL client ranks its groups in this order.
     /// </summary>
     internal IReadOnlyList<string> ClientGroups
     {
@@ -239,10 +239,6 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         {
             // A pipe is still open. The streams are closed below.
         }
-        catch (IOException)
-        {
-            // The pipes closed with the process.
-        }
 
         // Process.Dispose does not close a redirected stream that this class read or wrote, so close them here.
         try
@@ -336,8 +332,8 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         }
         catch (Exception e) when (e is ObjectDisposedException or IOException)
         {
-            // The dispose closed the output while a child process still had the pipe open, or the client closed the
-            // connection before the reply.
+            // The dispose closed the output while a child process still had the pipe open, or killed s_server before
+            // the reply to a handshake was written.
         }
 
         listening.TrySetResult(Exited);
