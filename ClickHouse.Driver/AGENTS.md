@@ -173,8 +173,10 @@ use. The suite asks the server for its version only when the variable is unset, 
 Do not set it to a version other than that of the server you point the suite at.
 
 The `PostQuantumTls` tests (`Http/PostQuantumTlsTests.cs`) use a local `openssl s_server`. They skip
-on an OS other than Linux, and when there is no `openssl` command. The `X25519MLKEM768` case also
-skips when the runtime OpenSSL or the `openssl` command is older than 3.5. With
+on an OS other than Linux, and when there is no `openssl` command. The cases with `X25519MLKEM768` also
+skip when the runtime OpenSSL or the `openssl` command is older than 3.5. The case with two groups reads
+the selected group from the handshake trace of `openssl s_server -trace`, and skips when the command has
+no trace. With
 `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip. `tests-cloud.yml` and the
 `post-quantum-tls` job of `tests.yml` set it.
 

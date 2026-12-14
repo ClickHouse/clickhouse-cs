@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -12,7 +13,7 @@ using System.Threading.Tasks;
 namespace ClickHouse.Driver.Tcp.Tests.Utilities;
 
 /// <summary>
-/// A TLS 1.3 server on loopback that accepts only one key-exchange group: <c>openssl s_server</c> with
+/// A TLS 1.3 server on loopback that accepts only the given key-exchange groups: <c>openssl s_server</c> with
 /// <c>-groups</c>. .NET has no API to limit the groups of a server, so an in-process <c>SslStream</c> cannot do this.
 /// After each handshake, the server sends the reply bytes to the client. The HTTP suite has the same helper.
 /// </summary>
@@ -38,6 +39,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     private readonly string directory;
     private readonly byte[] reply;
     private readonly StringBuilder errors = new();
+    private readonly List<string> serverHelloGroups = new();
     private readonly TaskCompletionSource<int> listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task output;
 
@@ -83,22 +85,41 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Starts a server that accepts only <paramref name="group"/>. Skips the test when this machine cannot run it: not
-    /// Linux, a runtime OpenSSL older than 3.5 for an ML-KEM group, no <c>openssl</c> command, or an <c>openssl</c>
-    /// command that cannot set the group (one older than 3.5 for an ML-KEM group).
+    /// Gets the key-exchange group of each ServerHello that the server sent, in order. Only a server started with
+    /// <c>traceHandshakes</c> records them. A HelloRetryRequest is a ServerHello too, so a handshake with one
+    /// records two groups.
     /// </summary>
-    /// <param name="group">The one key-exchange group that the server accepts, as OpenSSL names it.</param>
+    internal IReadOnlyList<string> ServerHelloGroups
+    {
+        get
+        {
+            lock (serverHelloGroups)
+            {
+                return serverHelloGroups.ToArray();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Starts a server that accepts only <paramref name="groups"/>. Skips the test when this machine cannot run it: not
+    /// Linux, a runtime OpenSSL older than 3.5 for an ML-KEM group, no <c>openssl</c> command, or an <c>openssl</c>
+    /// command that cannot set the groups (one older than 3.5 for an ML-KEM group) or cannot trace the handshakes.
+    /// </summary>
+    /// <param name="groups">The key-exchange groups that the server accepts, as OpenSSL names them, separated by
+    /// colons.</param>
     /// <param name="reply">The bytes to send to the client after each handshake.</param>
+    /// <param name="traceHandshakes">Runs the server with <c>-trace</c>, so that it records
+    /// <see cref="ServerHelloGroups"/>.</param>
     /// <returns>The running server.</returns>
-    internal static async Task<OpenSslTestServer> StartOrSkipAsync(string group, byte[] reply)
+    internal static async Task<OpenSslTestServer> StartOrSkipAsync(string groups, byte[] reply, bool traceHandshakes = false)
     {
         // On Windows and macOS, .NET does not use OpenSSL for TLS.
         if (!OperatingSystem.IsLinux())
             throw Unsupported("The test needs Linux, where .NET uses the system OpenSSL for TLS.");
 
         long version = SafeEvpPKeyHandle.OpenSslVersion;
-        if (group.Contains("MLKEM", StringComparison.Ordinal) && version < OpenSsl35)
-            throw Unsupported($"The runtime uses OpenSSL {version >> 28}.{(version >> 20) & 0xFF}; {group} needs OpenSSL 3.5 or later.");
+        if (groups.Contains("MLKEM", StringComparison.Ordinal) && version < OpenSsl35)
+            throw Unsupported($"The runtime uses OpenSSL {version >> 28}.{(version >> 20) & 0xFF}; {groups} needs OpenSSL 3.5 or later.");
 
         string directory = Path.Combine(Path.GetTempPath(), $"openssl-test-server-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
@@ -117,10 +138,13 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            foreach (string argument in new[] { "s_server", "-accept", "127.0.0.1:0", "-tls1_3", "-groups", group, "-cert", certificatePath, "-key", keyPath })
+            foreach (string argument in new[] { "s_server", "-accept", "127.0.0.1:0", "-tls1_3", "-groups", groups, "-cert", certificatePath, "-key", keyPath })
             {
                 startInfo.ArgumentList.Add(argument);
             }
+
+            if (traceHandshakes)
+                startInfo.ArgumentList.Add("-trace");
 
             process = Process.Start(startInfo);
         }
@@ -145,7 +169,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         {
             string log = server.Errors;
             await server.DisposeAsync().ConfigureAwait(false);
-            throw new InvalidOperationException($"openssl s_server -groups {group} did not listen: {e.Message}{Environment.NewLine}{log}", e);
+            throw new InvalidOperationException($"openssl s_server -groups {groups} did not listen: {e.Message}{Environment.NewLine}{log}", e);
         }
 
         if (port == Exited)
@@ -153,10 +177,14 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             // The dispose waits for the rest of stderr, so read the log after it.
             await server.DisposeAsync().ConfigureAwait(false);
             string log = server.Errors;
-            string message = $"openssl s_server -groups {group} closed its output before it listened:{Environment.NewLine}{log}";
+            string message = $"openssl s_server -groups {groups} closed its output before it listened:{Environment.NewLine}{log}";
 
             // An openssl command older than 3.5 refuses an ML-KEM group with this message. Any other early end fails.
-            if (log.Contains($"SSL_CONF_cmd(-groups, {group})", StringComparison.Ordinal))
+            if (log.Contains($"SSL_CONF_cmd(-groups, {groups})", StringComparison.Ordinal))
+                throw Unsupported(message);
+
+            // An openssl command built without SSL trace does not know the option.
+            if (traceHandshakes && log.Contains("Unknown option: -trace", StringComparison.Ordinal))
                 throw Unsupported(message);
             throw new InvalidOperationException(message);
         }
@@ -217,8 +245,12 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // s_server writes "ACCEPT <address>:<port>" when it listens, and "CIPHER is <suite>" after each handshake. Then it
     // copies the data of the client to stdout and its stdin to the client. A chunk on stdin that starts with a
     // command letter of s_server (for example 'Q', 'q', 'r' or 'P') is a command, so a reply must not start with one.
+    // With -trace, it also prints each TLS record. In a ServerHello, the key_share extension has the line
+    // "NamedGroup: <name> (<code>)" with the group that the server selected.
     private async Task ReadOutputAsync()
     {
+        const string namedGroup = "NamedGroup: ";
+        bool inServerHello = false;
         string line;
         while ((line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false)) is not null)
         {
@@ -235,6 +267,24 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
                 Stream input = process.StandardInput.BaseStream;
                 await input.WriteAsync(reply).ConfigureAwait(false);
                 await input.FlushAsync().ConfigureAwait(false);
+            }
+            else if (line.StartsWith("Sent TLS Record", StringComparison.Ordinal) || line.StartsWith("Received TLS Record", StringComparison.Ordinal))
+            {
+                inServerHello = false;
+            }
+            else if (line.TrimStart().StartsWith("ServerHello, ", StringComparison.Ordinal))
+            {
+                inServerHello = true;
+            }
+            else if (inServerHello && line.TrimStart().StartsWith(namedGroup, StringComparison.Ordinal))
+            {
+                inServerHello = false;
+                string group = line.TrimStart().Substring(namedGroup.Length);
+                int code = group.IndexOf(" (", StringComparison.Ordinal);
+                lock (serverHelloGroups)
+                {
+                    serverHelloGroups.Add(code < 0 ? group : group.Substring(0, code));
+                }
             }
         }
 
