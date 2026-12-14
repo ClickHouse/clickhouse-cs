@@ -255,9 +255,36 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
 
     public override DateTime GetDateTime(int ordinal) => GetTypedValue<DateTime>(ordinal);
 
-    // Box-free by construction once GetDateTime is: CoerceToDateTimeOffset has a DateTime overload.
-    public virtual DateTimeOffset GetDateTimeOffset(int ordinal) => GetEffectiveClickHouseType(ordinal) is AbstractDateTimeType adt ?
-        adt.CoerceToDateTimeOffset(GetDateTime(ordinal)) : throw new InvalidCastException();
+    // Box-free by construction once GetDateTime is: both the captured-instant path and
+    // CoerceToDateTimeOffset's DateTime overload stay off the boxed path.
+    public virtual DateTimeOffset GetDateTimeOffset(int ordinal)
+    {
+        if (GetEffectiveClickHouseType(ordinal) is not AbstractDateTimeType adt)
+            throw new InvalidCastException();
+
+        // A Utc or Local value names one instant, so coercing it loses nothing; a column timezone at offset zero
+        // decodes to Utc. An Unspecified wall clock does not: during a DST fall-back hour the same wall clock
+        // occurs at two offsets, and the lenient resolution used for a wall clock always picks the earlier
+        // one, returning a different instant for the second occurrence. For such a value, prefer the instant
+        // the column's slot kept while decoding. A read-value converter can replace the decoded value, so pass
+        // what the caller sees when one is in play.
+        var value = GetDateTime(ordinal);
+        if (value.Kind == DateTimeKind.Unspecified &&
+            CapturingReader(Slot(ordinal)) is InstantCapturingReader capturing &&
+            capturing.TryGetDateTimeOffset(readValueConverter == null ? null : value, out var dto))
+            return dto;
+
+        return adt.CoerceToDateTimeOffset(value);
+    }
+
+    // Only a column that decodes an instant has one; Date/Date32 and a NULL cell have none, and both fall
+    // back to coercing the decoded value, exactly as every column did before.
+    private static InstantCapturingReader CapturingReader(ColumnSlot slot) => slot switch
+    {
+        ValueSlot<DateTime> valueSlot => valueSlot.Reader as InstantCapturingReader,
+        NullableSlot<DateTime> nullableSlot when nullableSlot.HasValue => nullableSlot.Reader as InstantCapturingReader,
+        _ => null,
+    };
 
     public override decimal GetDecimal(int ordinal)
     {
