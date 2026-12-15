@@ -277,6 +277,19 @@ internal static class TypeConverter
         return typeName;
     }
 
+    /// <summary>
+    /// The name of a named element, e.g. "id" in "id Int32" of Tuple(id Int32), or null when the node has none.
+    /// </summary>
+    internal static string ExtractElementName(SyntaxTreeNode node)
+    {
+        var value = node.Value.Trim();
+        if (!value.Contains(' ') || Aliases.ContainsKey(value.ToUpperInvariant()))
+            return null;
+
+        var separator = value.IndexOfNameTypeSeparator();
+        return separator > 0 ? value.Substring(0, separator) : null;
+    }
+
     internal static ClickHouseType ParseClickHouseType(SyntaxTreeNode node, TypeSettings settings)
     {
         var typeName = ExtractTypeName(node);

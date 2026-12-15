@@ -1,0 +1,1 @@
+* Fixed `InsertBinaryAsync` storing `Variant` values as the wrong member when the column type from `InsertOptions.ColumnTypes` or `[ClickHouseColumn(Type = ...)]` lists the members in another order than the server (for example `Variant(Int64, Float64)`). The members are now ordered as the server orders them. ([#819](https://github.com/ClickHouse/clickhouse-cs/issues/819))
