@@ -25,8 +25,9 @@ namespace ClickHouse.Driver.Tests.Http;
 /// does not negotiate the hybrid group. Each case runs on the HTTP client factory that the client makes for itself, with
 /// certificate validation and with <see cref="ClickHouseClientSettings.SkipServerCertificateValidation"/>. One case uses
 /// the client with no TLS option, which must refuse the certificate of the test server after the key exchange, and one
-/// the data source of <c>AddClickHouseDataSource</c>, which makes its own <c>HttpClientHandler</c>. Servers that accept
-/// only one other group of the default offer of the client, or only TLS 1.2, check that the client connects to them.
+/// the data source of <c>AddClickHouseDataSource</c>, which makes its own <c>HttpClientHandler</c>. Both also run against
+/// a TLS 1.2 server. Servers that accept only one other group of the default offer of the client, or only TLS 1.2, check
+/// that the client connects to them.
 /// </summary>
 [TestFixture]
 [Category("PostQuantumTls")]
@@ -99,6 +100,38 @@ public class PostQuantumTlsTests
     }
 #endif
 
+    // The two cases above use a TLS 1.3 server. The TLS 1.2 cases below set a TLS option (a callback of the test, or
+    // SkipServerCertificateValidation). So a change that removes TLS 1.2 only when the caller sets no TLS option fails
+    // only here, and only here does the data source, which makes its own HttpClientHandler, meet a TLS 1.2 server.
+    // Against a TLS 1.2 server, the client must get to the certificate, which the machine does not trust. Without TLS
+    // 1.2, the client fails on the TLS version before it gets the certificate.
+    [Test]
+    public async Task ExecuteScalarAsync_NoTlsOptionAndTls12Server_RefusesTheTestCertificate()
+    {
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", PingReply, tls12: true);
+
+        using var client = new ClickHouseClient($"Host=127.0.0.1;Port={server.Port};Protocol=https");
+        Exception exception = Assert.CatchAsync(async () => await client.ExecuteScalarAsync("SELECT 1"), "The client accepted the certificate of the test server, which the machine does not trust.");
+
+        AssertFailedOnTheCertificate(server, exception);
+    }
+
+#if NET7_0_OR_GREATER
+    [Test]
+    public async Task ExecuteScalarAsync_DataSourceFromServiceCollectionAndTls12Server_RefusesTheTestCertificate()
+    {
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", PingReply, tls12: true);
+
+        using ServiceProvider provider = new ServiceCollection()
+            .AddClickHouseDataSource($"Host=127.0.0.1;Port={server.Port};Protocol=https")
+            .BuildServiceProvider();
+        IClickHouseClient client = provider.GetRequiredService<ClickHouseDataSource>().GetClient();
+        Exception exception = Assert.CatchAsync(async () => await client.ExecuteScalarAsync("SELECT 1"), "The client accepted the certificate of the test server, which the machine does not trust.");
+
+        AssertFailedOnTheCertificate(server, exception);
+    }
+#endif
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task PingAsync_ServerAcceptsOnlyX25519_Connects(bool skipServerCertificateValidation)
@@ -156,7 +189,7 @@ public class PostQuantumTlsTests
         using var client = CreateClient(server, skipServerCertificateValidation);
         bool connected = await client.PingAsync();
 
-        Assert.That(connected, Is.True, $"openssl s_server stderr:\n{server.Errors}");
+        Assert.That(connected, Is.True, $"A MinProtocol, MaxProtocol or Groups line or a crypto policy in the OpenSSL configuration of the machine can also stop the client from connecting with TLS 1.2. openssl s_server stderr:\n{server.Errors}");
     }
 
     [TestCase(false)]
@@ -482,16 +515,10 @@ public class PostQuantumTlsTests
         }
     }
 
-    // The client failed on the certificate, after one ClientHello and the key exchange with X25519. .NET gives its
-    // messages in English only.
+    // The client failed on the certificate, after one ClientHello and the key exchange with X25519.
     private static void AssertRefusedTheCertificateAfterX25519(OpenSslTestServer server, Exception exception, bool handshakeEnded)
     {
-        bool certificate = false;
-        for (Exception inner = exception; inner is not null; inner = inner.InnerException)
-        {
-            certificate |= inner is AuthenticationException && inner.Message.Contains("certificate", StringComparison.OrdinalIgnoreCase);
-        }
-
+        bool certificate = FailedOnTheCertificate(exception);
         Assert.Multiple(() =>
         {
             Assert.That(handshakeEnded, Is.True, $"openssl s_server printed no end of a TLS handshake in 10 s: the client sent no Finished. The cause can be a TLS version or a group that the server refuses, or a .NET that checks the certificate inside the handshake (.NET 11 does). {exception}{Environment.NewLine}openssl s_server stderr:{Environment.NewLine}{server.Errors}");
@@ -499,6 +526,22 @@ public class PostQuantumTlsTests
             Assert.That(server.ClientHelloGroups, Has.Count.EqualTo(1), "The server got a ClientHello count other than one: one connection, with an X25519 key share in its first ClientHello.");
             Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { OpenSslTestServer.X25519 }), "The key exchange with X25519 did not take place before the certificate.");
         });
+    }
+
+    private static void AssertFailedOnTheCertificate(OpenSslTestServer server, Exception exception)
+        => Assert.That(FailedOnTheCertificate(exception), Is.True, $"The connection did not fail on the certificate. A MinProtocol, MaxProtocol or Groups line or a crypto policy in the OpenSSL configuration of the machine can also stop the handshake before it. {exception}{Environment.NewLine}openssl s_server stderr:{Environment.NewLine}{server.Errors}");
+
+    // An AuthenticationException about the certificate, in the exception or one of its inner exceptions. .NET gives its
+    // messages in English only.
+    private static bool FailedOnTheCertificate(Exception exception)
+    {
+        for (Exception inner = exception; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is AuthenticationException && inner.Message.Contains("certificate", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 
     // The client makes its own DefaultPoolHttpClientFactory, as for a user of the client. The client has no option for a

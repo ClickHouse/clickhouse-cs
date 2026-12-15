@@ -20,7 +20,8 @@ namespace ClickHouse.Driver.Tests.Utilities;
 /// <c>SslStream</c> cannot do this.
 /// The server reads an empty OpenSSL configuration file, so the TLS policy of the machine (for example
 /// <c>Options = ServerPreference</c>) applies only to the client under test.
-/// After each handshake, the server sends the reply bytes to the client. The TCP suite has the same helper.
+/// After each handshake, the server sends the reply bytes to the client. The TCP suite has the same helper, with one
+/// more method for its CA option.
 /// </summary>
 internal sealed class OpenSslTestServer : IAsyncDisposable
 {
@@ -349,8 +350,14 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         if (HasNoTls13(SafeEvpPKeyHandle.OpenSslVersion))
             throw Unsupported($"The runtime OpenSSL (0x{SafeEvpPKeyHandle.OpenSslVersion:X}) has no TLS 1.3, which the tests need.");
 
+#if NET7_0_OR_GREATER
+        // A new directory that only this user can read and write (mode 0700): the server key is in it.
+        string directory = Directory.CreateTempSubdirectory("openssl-test-server-").FullName;
+#else
+        // No .NET 6 API sets the mode, so the directory takes the umask.
         string directory = Path.Combine(Path.GetTempPath(), $"openssl-test-server-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
+#endif
         string certificatePath = Path.Combine(directory, "server.pem");
         string keyPath = Path.Combine(directory, "server.key");
 
@@ -378,7 +385,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             // Without this file, the server reads the OpenSSL configuration of the machine, and a policy there can
             // change the group that it selects. The client under test keeps the configuration of the machine.
             string configurationPath = Path.Combine(directory, "openssl.cnf");
-            File.WriteAllText(configurationPath, string.Empty);
+            WriteNewFile(configurationPath, string.Empty);
             startInfo.Environment["OPENSSL_CONF"] = configurationPath;
 
             process = Process.Start(startInfo);
@@ -491,16 +498,29 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     private static byte[] WriteSelfSignedCertificate(string certificatePath, string keyPath)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using X509Certificate2 certificate = CreateCertificateRequest(key).CreateSelfSigned(DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddHours(1));
+        WriteNewFile(certificatePath, new string(PemEncoding.Write("CERTIFICATE", certificate.RawData)));
+        WriteNewFile(keyPath, new string(PemEncoding.Write("PRIVATE KEY", key.ExportPkcs8PrivateKey())));
+        return certificate.RawData;
+    }
+
+    // The server certificate is ECDSA P-256, for the host name and the loopback address.
+    private static CertificateRequest CreateCertificateRequest(ECDsa key)
+    {
         var request = new CertificateRequest($"CN={HostName}", key, HashAlgorithmName.SHA256);
         var names = new SubjectAlternativeNameBuilder();
         names.AddDnsName(HostName);
         names.AddIpAddress(IPAddress.Loopback);
         request.CertificateExtensions.Add(names.Build());
+        return request;
+    }
 
-        using X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddHours(1));
-        File.WriteAllText(certificatePath, new string(PemEncoding.Write("CERTIFICATE", certificate.RawData)));
-        File.WriteAllText(keyPath, new string(PemEncoding.Write("PRIVATE KEY", key.ExportPkcs8PrivateKey())));
-        return certificate.RawData;
+    // Creates the file, and fails if it is there, so the file is always the one that this method writes.
+    private static void WriteNewFile(string path, string content)
+    {
+        using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
+        using var writer = new StreamWriter(file);
+        writer.Write(content);
     }
 
     // s_server writes "ACCEPT <address>:<port>" when it listens, and "CIPHER is <suite>" after each handshake. Then it

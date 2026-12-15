@@ -193,16 +193,17 @@ expects each ClientHello exactly. Another test reads an excerpt of an OpenSSL 3.
 that the command does not know (`UNKNOWN (4588)`). One case uses the client with no TLS option: it
 must refuse the certificate of the test server after the key exchange, which the trace shows.
 Another case uses the data source of `AddClickHouseDataSource`, which makes its own
-`HttpClientHandler`. Servers that accept only one other group that the default offers of OpenSSL 3.0
-and 3.5 share (X448, P-384, P-521, ffdhe2048, ffdhe3072), or only TLS 1.2 with one classical group,
-check that the client connects to them. The test server reads an empty OpenSSL configuration file
-(`OPENSSL_CONF`), so the TLS policy of the machine applies only to the client. With
-`CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip, and so do the hybrid
-cases on a runtime that the table marks "no". With `classical`, only the cases whose server needs an
-ML-KEM group that the `openssl` command cannot set skip; `reusable.yml` sets it on its OpenSSL 3.0
-runner. That lane checks the "no" row of the table, so with `classical` the tests that read the
-table also fail on a runtime that the table marks "yes". `tests-cloud.yml` and the
-`post-quantum-tls` job of `tests.yml` set it to `true`.
+`HttpClientHandler`. Both also run against a TLS 1.2 server, where they must refuse the certificate
+too. Servers that accept only one other group that the default offers of OpenSSL 3.0 and 3.5 share
+(X448, P-384, P-521, ffdhe2048, ffdhe3072), or only TLS 1.2 with one classical group, check that the
+client connects to them. The test server reads an empty OpenSSL configuration file (`OPENSSL_CONF`),
+so the TLS policy of the machine applies only to the client: a policy that removes a group or TLS
+1.2 fails the cases that need it. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail
+instead of a skip, and so do the hybrid cases on a runtime that the table marks "no". With
+`classical`, only the cases whose server needs an ML-KEM group that the `openssl` command cannot set
+skip; `reusable.yml` sets it on its OpenSSL 3.0 runner. That lane checks the "no" row of the table,
+so with `classical` the tests that read the table also fail on a runtime that the table marks "yes".
+`tests-cloud.yml` and the `post-quantum-tls` job of `tests.yml` set it to `true`.
 
 ### Table names
 

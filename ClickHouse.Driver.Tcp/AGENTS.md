@@ -131,22 +131,27 @@ classical groups. The hybrid cases skip when the `openssl` command is older than
 the client come from `ClickHouseTcpConnectionStringBuilder.ToOptions()`. Each case runs with
 `TlsCaCertificatePath`, and with no CA option (the trust of the machine, as on ClickHouse Cloud) and
 a `ConfigureTls` callback that trusts only the certificate of the test server (it checks first that
-the client set no certificate validation callback), and with `TlsAllowInvalidCertificates`. The
-tests that read the handshake trace of `openssl s_server -trace` skip when the command has no trace.
-One test checks the reader of that trace: `openssl s_client` connects with known group lists, and
-the test expects each ClientHello exactly. Another test reads an excerpt of an OpenSSL 3.0 trace
-with a group that the command does not know (`UNKNOWN (4588)`). One case uses the client with no TLS
-option: it must refuse the certificate of the test server after the key exchange, which the trace
-shows. Servers that accept only one other group that the default offers of OpenSSL 3.0 and 3.5 share
-(X448, P-384, P-521, ffdhe2048, ffdhe3072), or only TLS 1.2 with one classical group, check that the
-client connects to them. The test server reads an empty OpenSSL configuration file (`OPENSSL_CONF`),
-so the TLS policy of the machine applies only to the client. With
-`CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip, and so do the hybrid
-cases on a runtime that the table marks "no". With `classical`, only the cases whose server needs an
-ML-KEM group that the `openssl` command cannot set skip; `reusable-tcp.yml` sets it on its OpenSSL
-3.0 runner. That lane checks the "no" row of the table, so with `classical` the tests that read the
-table also fail on a runtime that the table marks "yes". `tests-cloud-tcp.yml` and the
-`post-quantum-tls-tcp` job of `tests-tcp.yml` set it to `true`.
+the client set no certificate validation callback), and with `TlsAllowInvalidCertificates`. Two
+cases check that `TlsCaCertificatePath` also refuses a server: one with a CA file of another
+authority with the same subject and names, and one with a server name that the certificate does not
+have. A `ConfigureTls` callback that allows only TLS 1.3 must reach a TLS 1.3 server and be refused
+by a TLS 1.2 server. The tests that read the handshake trace of `openssl s_server -trace` skip when
+the command has no trace. One test checks the reader of that trace: `openssl s_client` connects with
+known group lists, and the test expects each ClientHello exactly. Another test reads an excerpt of
+an OpenSSL 3.0 trace with a group that the command does not know (`UNKNOWN (4588)`). One case uses
+the client with no TLS option: it must refuse the certificate of the test server after the key
+exchange, which the trace shows. Another case runs it against a TLS 1.2 server, where it must refuse
+the certificate too. Servers that accept only one other group that the default offers of OpenSSL 3.0
+and 3.5 share (X448, P-384, P-521, ffdhe2048, ffdhe3072), or only TLS 1.2 with one classical group,
+check that the client connects to them. The test server reads an empty OpenSSL configuration file
+(`OPENSSL_CONF`), so the TLS policy of the machine applies only to the client: a policy that removes
+a group or TLS 1.2 fails the cases that need it. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these
+tests fail instead of a skip, and so do the hybrid cases on a runtime that the table marks "no".
+With `classical`, only the cases whose server needs an ML-KEM group that the `openssl` command
+cannot set skip; `reusable-tcp.yml` sets it on its OpenSSL 3.0 runner. That lane checks the "no" row
+of the table, so with `classical` the tests that read the table also fail on a runtime that the
+table marks "yes". `tests-cloud-tcp.yml` and the `post-quantum-tls-tcp` job of `tests-tcp.yml` set
+it to `true`.
 
 ### ClickHouse Cloud
 - `CLICKHOUSE_TEST_ENVIRONMENT=cloud` marks a Cloud run (`TcpServerFixture.IsCloud`). Without it,

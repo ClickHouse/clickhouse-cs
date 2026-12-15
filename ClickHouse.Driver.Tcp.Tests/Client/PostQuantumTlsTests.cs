@@ -22,10 +22,13 @@ namespace ClickHouse.Driver.Tcp.Tests.Client;
 /// Each case runs with each <see cref="Trust"/>: <see cref="ClickHouseTcpConnectionStringBuilder.TlsCaCertificatePath"/>,
 /// no CA option (the trust of the machine, as on ClickHouse Cloud) with a
 /// <see cref="ClickHouseTcpClientOptions.ConfigureTls"/> callback that trusts only the certificate of the test server, and
-/// <see cref="ClickHouseTcpConnectionStringBuilder.TlsAllowInvalidCertificates"/>. One case uses
-/// <see cref="ClickHouseTcpClient"/> with no TLS option other than <c>UseTls</c>, which must refuse the certificate of
-/// the test server after the key exchange. Servers that accept only one other group of the default offer of the client,
-/// or only TLS 1.2, check that the client connects to them.
+/// <see cref="ClickHouseTcpConnectionStringBuilder.TlsAllowInvalidCertificates"/>. Two cases use
+/// <see cref="ClickHouseTcpClient"/> with no TLS option other than <c>UseTls</c>: it must refuse the certificate of the
+/// test server after the key exchange, and also the certificate of a TLS 1.2 test server. A <c>ConfigureTls</c> callback
+/// that allows only TLS 1.3 must reach a TLS 1.3 server and be refused by a TLS 1.2 server. Two cases check that the CA
+/// option refuses the certificate of the test server when the CA file has only the certificate of another authority, or
+/// when the client expects a server name that the certificate does not have. Servers that accept only one other group of
+/// the default offer of the client, or only TLS 1.2, check that the client connects to them.
 /// </summary>
 [TestFixture]
 [Category("PostQuantumTls")]
@@ -75,6 +78,98 @@ public class PostQuantumTlsTests
         bool ended = await server.WaitForHandshakesAsync(1);
         AssertRefusedTheCertificateAfterX25519(server, exception, ended);
         AssertOfferAgreesWithTheTable(server.ClientHelloGroups[0], tableSaysHybrid, row);
+    }
+
+    [Test]
+    public async Task GetServerInfoAsync_NoTlsOptionAndTls12Server_RefusesTheTestCertificate()
+    {
+        // The case with no TLS option above uses a TLS 1.3 server. The TLS 1.2 cases below set a TLS option (a CA file, a
+        // ConfigureTls callback or TlsAllowInvalidCertificates). So a change that removes TLS 1.2 only when the caller
+        // sets no TLS option fails only here. Against a TLS 1.2 server, the client must get to the certificate, which
+        // the machine does not trust. Without TLS 1.2, the client fails on the TLS version before it gets the certificate.
+        byte[] hello = await FakeConnectionFactory.ServerHelloBytesAsync(CancellationToken.None);
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", hello, tls12: true);
+
+        using var client = new ClickHouseTcpClient($"Host=127.0.0.1;Port={server.Port};UseTls=true");
+        Exception exception = Assert.CatchAsync(async () => await client.GetServerInfoAsync(), "The client accepted the certificate of the test server, which the machine does not trust.");
+
+        AssertFailedOnTheCertificate(server, exception);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CreateAsync_ConfigureTlsAllowsOnlyTls13_ReachesOnlyATls13Server(bool tls12Server)
+    {
+        // ConfigureTls runs last, so the TLS versions that it sets are the ones that the client offers. A caller can allow
+        // only TLS 1.3, for example because TLS 1.2 has no hybrid group. Then the client must reach a TLS 1.3 server and
+        // be refused by a TLS 1.2 server. A client that changes the TLS versions after the hook connects to the TLS 1.2
+        // server, and a client that fails every connection with the hook does not reach the TLS 1.3 server.
+        byte[] hello = await FakeConnectionFactory.ServerHelloBytesAsync(CancellationToken.None);
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", hello, tls12: tls12Server);
+
+        ClickHouseTcpClientOptions options = new ClickHouseTcpConnectionStringBuilder
+        {
+            Host = "127.0.0.1",
+            Port = server.Port,
+            UseTls = true,
+            TlsServerName = OpenSslTestServer.ServerName,
+            TlsCaCertificatePath = server.CertificatePath,
+            DialTimeout = TimeSpan.FromSeconds(30),
+        }.ToOptions();
+        var configure = options.ConfigureTls;
+        using var factory = new TcpConnectionFactory(options with
+        {
+            ConfigureTls = tls =>
+            {
+                configure?.Invoke(tls);
+                tls.EnabledSslProtocols = SslProtocols.Tls13;
+            },
+        });
+
+        if (tls12Server)
+        {
+            Assert.CatchAsync(async () => (await factory.CreateAsync(CancellationToken.None)).Dispose(), "The client connected with TLS 1.2, although ConfigureTls allows only TLS 1.3.");
+
+            // OpenSSL gives this reason when the client offers no TLS version that the server accepts.
+            Assert.That(await server.WaitForErrorAsync("unsupported protocol"), Is.True, $"openssl s_server stderr:{Environment.NewLine}{server.Errors}");
+        }
+        else
+        {
+            using ClickHouseTcpConnection connection = await ConnectAsync(factory, server);
+            Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
+        }
+    }
+
+    [TestCase(CaFileMismatch.AnotherAuthority)]
+    [TestCase(CaFileMismatch.AnotherServerName)]
+    public async Task CreateAsync_CaFileAndAServerThatDoesNotMatch_RefusesTheCertificate(CaFileMismatch mismatch)
+    {
+        // The Trust.CaFile cases only connect, so they do not show that the CA option checks anything. These cases use
+        // the same option, and each differs from them in one thing: the CA file has a certificate of another authority
+        // with the subject and the names of the server certificate, or the client expects a name that the certificate
+        // does not have. TlsParametersTests checks the CA option on TlsParameters. These cases also catch what it does
+        // not reach: a CA path that the connection factory maps to no certificate check, a trust anchor that the client
+        // matches by its subject, and a name check that accepts the address in Host (the certificate names 127.0.0.1
+        // too). The key of the other authority is not written to disk, so nothing can sign a certificate that the client
+        // then trusts. The offer of this TLS path is checked in the Trust.CaFile cases, so these cases read no trace.
+        byte[] hello = await FakeConnectionFactory.ServerHelloBytesAsync(CancellationToken.None);
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", hello);
+
+        using var factory = new TcpConnectionFactory(new ClickHouseTcpConnectionStringBuilder
+        {
+            Host = "127.0.0.1",
+            Port = server.Port,
+            UseTls = true,
+            TlsServerName = mismatch == CaFileMismatch.AnotherServerName ? "another-server.invalid" : OpenSslTestServer.ServerName,
+            TlsCaCertificatePath = mismatch == CaFileMismatch.AnotherAuthority ? server.WriteCertificateOfAnotherAuthority() : server.CertificatePath,
+            DialTimeout = TimeSpan.FromSeconds(30),
+        }.ToOptions());
+        string accepted = mismatch == CaFileMismatch.AnotherAuthority
+            ? "The client accepted the certificate of the test server, although its CA file has only the certificate of another authority."
+            : "The client accepted the certificate of the test server, which does not have the server name that the client expects.";
+        Exception exception = Assert.CatchAsync(async () => await factory.CreateAsync(CancellationToken.None), accepted);
+
+        AssertFailedOnTheCertificate(server, exception);
     }
 
     [TestCase(Trust.CaFile)]
@@ -494,16 +589,10 @@ public class PostQuantumTlsTests
         }
     }
 
-    // The client failed on the certificate, after one ClientHello and the key exchange with X25519. .NET gives its
-    // messages in English only.
+    // The client failed on the certificate, after one ClientHello and the key exchange with X25519.
     private static void AssertRefusedTheCertificateAfterX25519(OpenSslTestServer server, Exception exception, bool handshakeEnded)
     {
-        bool certificate = false;
-        for (Exception inner = exception; inner is not null; inner = inner.InnerException)
-        {
-            certificate |= inner is AuthenticationException && inner.Message.Contains("certificate", StringComparison.OrdinalIgnoreCase);
-        }
-
+        bool certificate = FailedOnTheCertificate(exception);
         Assert.Multiple(() =>
         {
             Assert.That(handshakeEnded, Is.True, $"openssl s_server printed no end of a TLS handshake in 10 s: the client sent no Finished. The cause can be a TLS version or a group that the server refuses, or a .NET that checks the certificate inside the handshake (.NET 11 does). {exception}{Environment.NewLine}openssl s_server stderr:{Environment.NewLine}{server.Errors}");
@@ -511,6 +600,22 @@ public class PostQuantumTlsTests
             Assert.That(server.ClientHelloGroups, Has.Count.EqualTo(1), "The server got a ClientHello count other than one: one connection, with an X25519 key share in its first ClientHello.");
             Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { OpenSslTestServer.X25519 }), "The key exchange with X25519 did not take place before the certificate.");
         });
+    }
+
+    private static void AssertFailedOnTheCertificate(OpenSslTestServer server, Exception exception)
+        => Assert.That(FailedOnTheCertificate(exception), Is.True, $"The connection did not fail on the certificate. A MinProtocol, MaxProtocol or Groups line or a crypto policy in the OpenSSL configuration of the machine can also stop the handshake before it. {exception}{Environment.NewLine}openssl s_server stderr:{Environment.NewLine}{server.Errors}");
+
+    // An AuthenticationException about the certificate, in the exception or one of its inner exceptions. .NET gives its
+    // messages in English only.
+    private static bool FailedOnTheCertificate(Exception exception)
+    {
+        for (Exception inner = exception; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is AuthenticationException && inner.Message.Contains("certificate", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>The three ways in which the TLS options of the client check the certificate of the server.</summary>
@@ -527,6 +632,16 @@ public class PostQuantumTlsTests
 
         /// <summary><c>TlsAllowInvalidCertificates</c>: the client does not check the certificate.</summary>
         AllowInvalidCertificates,
+    }
+
+    /// <summary>What does not match when the client checks the test server with a CA file.</summary>
+    public enum CaFileMismatch
+    {
+        /// <summary>The CA file has a certificate of another authority, with the subject and the names of the server certificate.</summary>
+        AnotherAuthority,
+
+        /// <summary>The CA file has the server certificate, but the client expects a server name that the certificate does not have.</summary>
+        AnotherServerName,
     }
 
     // The options come from the connection-string builder, as for a user of the client. The connection pool of
@@ -574,8 +689,9 @@ public class PostQuantumTlsTests
         }
         catch (ClickHouseTcpConnectionException e)
         {
-            // The client sees only the TLS alert; the server's log says why the handshake failed.
-            Assert.Fail($"{e.Message} {e.InnerException?.Message}\nopenssl s_server stderr:\n{server.Errors}");
+            // The client sees only the TLS alert; the server's log says why the handshake failed. The server reads no
+            // OpenSSL configuration of the machine, but the client does.
+            Assert.Fail($"{e.Message} {e.InnerException?.Message}\nA MinProtocol, MaxProtocol or Groups line or a crypto policy in the OpenSSL configuration of the machine can also stop the client from connecting.\nopenssl s_server stderr:\n{server.Errors}");
             throw;
         }
     }
