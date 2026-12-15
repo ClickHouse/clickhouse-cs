@@ -16,7 +16,7 @@ namespace ClickHouse.Driver.Tcp.Tests.Client;
 /// X25519MLKEM768, and one test compares it with the ClientHello of the client. The hybrid cases need an
 /// <c>openssl</c> command of 3.5 or later, and skip where it is older (see
 /// <see cref="OpenSslTestServer.RequiredVariable"/>). On a runtime that the table marks "no", they check that the client
-/// does not negotiate the hybrid group. The options of the client come from a connection string.
+/// does not negotiate the hybrid group. The options come from <see cref="ClickHouseTcpConnectionStringBuilder.ToOptions"/>.
 /// </summary>
 [TestFixture]
 [Category("PostQuantumTls")]
@@ -152,7 +152,8 @@ public class PostQuantumTlsTests
         }
     }
 
-    // The options come from a connection string, as the options of a user of the client.
+    // The options come from the connection-string builder, as for a user of the client. The connection pool of
+    // ClickHouseTcpClient is not used.
     private static TcpConnectionFactory CreateFactory(OpenSslTestServer server) => new(new ClickHouseTcpConnectionStringBuilder
     {
         Host = "127.0.0.1",

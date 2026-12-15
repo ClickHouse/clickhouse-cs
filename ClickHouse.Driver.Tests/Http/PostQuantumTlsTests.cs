@@ -18,8 +18,8 @@ namespace ClickHouse.Driver.Tests.Http;
 /// X25519MLKEM768, and one test compares it with the ClientHello of the client. The hybrid cases need an
 /// <c>openssl</c> command of 3.5 or later, and skip where it is older (see
 /// <see cref="OpenSslTestServer.RequiredVariable"/>). On a runtime that the table marks "no", they check that the client
-/// does not negotiate the hybrid group. Each case runs on both TLS paths of the client: the default handler, and
-/// <see cref="ClickHouseClientSettings.SkipServerCertificateValidation"/>.
+/// does not negotiate the hybrid group. Each case runs on the handler of <see cref="HttpHandlerProvider.CreateHandler"/>,
+/// with certificate validation and with <see cref="ClickHouseClientSettings.SkipServerCertificateValidation"/>.
 /// </summary>
 [TestFixture]
 [Category("PostQuantumTls")]
@@ -146,9 +146,9 @@ public class PostQuantumTlsTests
         HttpClient = httpClient,
     });
 
-    // The handler that the client makes when it validates certificates. The client has no option for a private CA, so
-    // the test adds a callback that trusts only the certificate of the test server, on the TLS options of that handler.
-    // The other TLS options stay as the client sets them.
+    // The handler that HttpHandlerProvider makes for a client that validates certificates. The client has no option for
+    // a private CA, so the test adds a callback that trusts only the certificate of the test server, on the TLS options
+    // of that handler. The other TLS options stay as HttpHandlerProvider sets them.
     private static HttpClient CreateTrustingHttpClient(OpenSslTestServer server)
     {
         var handler = (SocketsHttpHandler)HttpHandlerProvider.CreateHandler(skipServerCertificateValidation: false);
