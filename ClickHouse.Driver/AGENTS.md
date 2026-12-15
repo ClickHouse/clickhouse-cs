@@ -183,14 +183,14 @@ for it. On a runtime that the table marks "no", the hybrid cases check that the 
 connect to a server that accepts only `X25519MLKEM768`, and that it gets X25519 from a server that
 also accepts classical groups. The hybrid cases skip when the `openssl` command is older than 3.5.
 Each case runs on the HTTP client factory that the client makes for itself
-(`DefaultPoolHttpClientFactory`), with certificate validation (the test adds only a callback that
-trusts the certificate of the test server, on the handler of that factory) and with
-`SkipServerCertificateValidation`. The tests that read the handshake trace of `openssl s_server
--trace` skip when the command has no trace. The test server reads an empty OpenSSL configuration
-file (`OPENSSL_CONF`), so the TLS policy of the machine applies only to the client. With
-`CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip, and so do the hybrid
-cases on a runtime that the table marks "no". `tests-cloud.yml` and the `post-quantum-tls` job of
-`tests.yml` set it.
+(`DefaultPoolHttpClientFactory`), with certificate validation (the test checks that the factory set
+no certificate validation callback, and adds one that trusts only the certificate of the test
+server, on the handler of that factory) and with `SkipServerCertificateValidation`. The tests that
+read the handshake trace of `openssl s_server -trace` skip when the command has no trace. The test
+server reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the machine
+applies only to the client. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of
+a skip, and so do the hybrid cases on a runtime that the table marks "no". `tests-cloud.yml` and the
+`post-quantum-tls` job of `tests.yml` set it.
 
 ### Table names
 

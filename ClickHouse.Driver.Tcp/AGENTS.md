@@ -129,12 +129,13 @@ only `X25519MLKEM768`, and that it gets X25519 from a server that also accepts c
 hybrid cases skip when the `openssl` command is older than 3.5. The options of the client come from
 `ClickHouseTcpConnectionStringBuilder.ToOptions()`. Each case runs with `TlsCaCertificatePath`, and
 with no CA option (the trust of the machine, as on ClickHouse Cloud) and a `ConfigureTls` callback
-that trusts only the certificate of the test server, and with `TlsAllowInvalidCertificates`. The
-tests that read the handshake trace of `openssl s_server -trace` skip when the command has no trace.
-The test server reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the
-machine applies only to the client. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail
-instead of a skip, and so do the hybrid cases on a runtime that the table marks "no".
-`tests-cloud-tcp.yml` and the `post-quantum-tls-tcp` job of `tests-tcp.yml` set it.
+that trusts only the certificate of the test server (it checks first that the client set no
+certificate validation callback), and with `TlsAllowInvalidCertificates`. The tests that read the
+handshake trace of `openssl s_server -trace` skip when the command has no trace. The test server
+reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the machine applies
+only to the client. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip,
+and so do the hybrid cases on a runtime that the table marks "no". `tests-cloud-tcp.yml` and the
+`post-quantum-tls-tcp` job of `tests-tcp.yml` set it.
 
 ### ClickHouse Cloud
 - `CLICKHOUSE_TEST_ENVIRONMENT=cloud` marks a Cloud run (`TcpServerFixture.IsCloud`). Without it,

@@ -270,6 +270,11 @@ public class PostQuantumTlsTests
                 ConfigureTls = tls =>
                 {
                     configure?.Invoke(tls);
+
+                    // A callback of the client would be lost under the one of the test, so the test checks that there
+                    // is none. The client sets none when it takes the trust of the machine.
+                    if (tls.RemoteCertificateValidationCallback is not null)
+                        throw new AssertionException("The TLS options of the client have a certificate validation callback with no CA option, which the test would replace.");
                     tls.RemoteCertificateValidationCallback = (_, certificate, _, _) =>
                         certificate is not null && certificate.GetRawCertData().AsSpan().SequenceEqual(trusted);
                 },

@@ -200,8 +200,8 @@ public class PostQuantumTlsTests
 
     // The client makes its own DefaultPoolHttpClientFactory, as for a user of the client. The client has no option for a
     // private CA, so with certificate validation the test adds a callback that trusts only the certificate of the test
-    // server, on the TLS options of the handler of that factory, before the first request. The other TLS options stay
-    // as the client sets them.
+    // server, on the TLS options of the handler of that factory, before the first request. The factory sets no callback
+    // there, and the other TLS options stay as the client sets them.
     private static ClickHouseClient CreateClient(OpenSslTestServer server, bool skipServerCertificateValidation)
     {
         var client = new ClickHouseClient(new ClickHouseClientSettings
@@ -213,12 +213,11 @@ public class PostQuantumTlsTests
         });
         if (!skipServerCertificateValidation)
         {
-            var factory = (DefaultPoolHttpClientFactory)typeof(ClickHouseClient)
-                .GetField("httpClientFactory", BindingFlags.Instance | BindingFlags.NonPublic)
-                .GetValue(client);
-            var handler = (SocketsHttpHandler)typeof(DefaultPoolHttpClientFactory)
-                .GetField("handler", BindingFlags.Instance | BindingFlags.NonPublic)
-                .GetValue(factory);
+            var factory = (DefaultPoolHttpClientFactory)PrivateField(typeof(ClickHouseClient), "httpClientFactory").GetValue(client);
+            var handler = (SocketsHttpHandler)PrivateField(typeof(DefaultPoolHttpClientFactory), "handler").GetValue(factory);
+
+            // A callback of the factory would be lost under the one of the test, so the test checks that there is none.
+            Assert.That(handler.SslOptions.RemoteCertificateValidationCallback, Is.Null, "DefaultPoolHttpClientFactory sets a certificate validation callback, which the test would replace.");
             byte[] trusted = server.CertificateData;
             handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, _) =>
                 certificate is not null && certificate.GetRawCertData().AsSpan().SequenceEqual(trusted);
@@ -226,4 +225,8 @@ public class PostQuantumTlsTests
 
         return client;
     }
+
+    private static FieldInfo PrivateField(Type type, string name) =>
+        type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException($"{type.Name} has no field {name} now: update CreateClient in this test.");
 }

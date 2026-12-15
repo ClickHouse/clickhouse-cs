@@ -185,7 +185,13 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// <param name="row">The row of the table, with the OpenSSL version of the runtime, for a failure message.</param>
     /// <returns><c>true</c> if the table says that the client offers X25519MLKEM768.</returns>
     /// <exception cref="AssertionException">The table has no row for the OpenSSL version of the runtime.</exception>
-    internal static bool TableSaysHybrid(out string row) => TableSaysHybrid(SafeEvpPKeyHandle.OpenSslVersion, out row);
+    internal static bool TableSaysHybrid(out string row)
+    {
+        if (!OperatingSystem.IsLinux())
+            throw new InvalidOperationException("The hybrid support table is for .NET on Linux. Call it after StartOrSkipAsync, which skips a test on another OS.");
+
+        return TableSaysHybrid(SafeEvpPKeyHandle.OpenSslVersion, out row);
+    }
 
     /// <summary>Gets whether the table <c>HybridSupport</c> says that the client offers X25519MLKEM768 on an OpenSSL.</summary>
     /// <param name="version">The <c>OPENSSL_VERSION_NUMBER</c> of the OpenSSL.</param>
@@ -194,7 +200,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// <exception cref="AssertionException">The table has no row for <paramref name="version"/>.</exception>
     internal static bool TableSaysHybrid(long version, out string row)
     {
-        // OPENSSL_VERSION_NUMBER is 0xMNN00PP0 (major, minor, patch) from OpenSSL 3.0, and 0x101010PS (patch letter,
+        // OPENSSL_VERSION_NUMBER is 0xMNN00PP0 (major, minor, patch) from OpenSSL 3.0, and 0x10101PPS (patch letter,
         // status) for OpenSSL 1.1.1.
         bool isVersion3 = version >= 0x30000000 && version <= 0xFFFFFFFFL;
         bool isRelease = isVersion3 ? (version & 0x000FF00F) == 0 : (version & ~0xFFFL) == OpenSsl111;
@@ -210,7 +216,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             }
         }
 
-        throw new AssertionException($"The hybrid support table in OpenSslTestServer has no row for the runtime OpenSSL version 0x{version:X}. Update the table: add a row that says whether this OpenSSL offers X25519MLKEM768.");
+        throw new AssertionException($"The hybrid support table in OpenSslTestServer has no row for the runtime OpenSSL version 0x{version:X}. Update the table: add a row that says whether this OpenSSL offers X25519MLKEM768, or, if the number has a form of release that TableSaysHybrid does not know, change the check of the form.");
     }
 
     /// <summary>
