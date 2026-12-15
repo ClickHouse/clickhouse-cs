@@ -629,6 +629,11 @@ await foreach (object[] row in client.QueryAsync(
 }
 ```
 
+The client does not read `{name:Type}` text in the inline data of `INSERT ... FORMAT <name>` as a
+placeholder, because the server reads all text after the format name as data. In
+`INSERT ... VALUES` and `INSERT ... FORMAT Values`, the rows are SQL expressions, so their
+placeholders are read.
+
 Each parameter needs a type from its SQL placeholder or its
 `ClickHouseTcpParameter.ClickHouseType` property. Use the `Identifier` type for table and column
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
