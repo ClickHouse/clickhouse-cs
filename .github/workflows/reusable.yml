@@ -57,6 +57,9 @@ jobs:
         env:
           CLICKHOUSE_VERSION: ${{ inputs.clickhouse-version }}
           FRAMEWORK: ${{ inputs.framework }}
+          # The PostQuantumTls tests must run their classical cases here; only the hybrid servers, which need an
+          # openssl command of 3.5 or later, skip on this OpenSSL 3.0 runner.
+          CLICKHOUSE_TEST_REQUIRE_PQ_TLS: classical
 
       # Codecov records the upload for the commit that started the workflow. With an explicit ref, that is
       # not the commit under test, so the job does not upload.

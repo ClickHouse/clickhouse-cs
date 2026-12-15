@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Security.Authentication;
 using System.Threading;
 using System.Threading.Tasks;
 using ClickHouse.Driver.Tcp.Client;
@@ -21,7 +22,9 @@ namespace ClickHouse.Driver.Tcp.Tests.Client;
 /// Each case runs with each <see cref="Trust"/>: <see cref="ClickHouseTcpConnectionStringBuilder.TlsCaCertificatePath"/>,
 /// no CA option (the trust of the machine, as on ClickHouse Cloud) with a
 /// <see cref="ClickHouseTcpClientOptions.ConfigureTls"/> callback that trusts only the certificate of the test server, and
-/// <see cref="ClickHouseTcpConnectionStringBuilder.TlsAllowInvalidCertificates"/>.
+/// <see cref="ClickHouseTcpConnectionStringBuilder.TlsAllowInvalidCertificates"/>. One case uses
+/// <see cref="ClickHouseTcpClient"/> with no TLS option other than <c>UseTls</c>, which must refuse the certificate of
+/// the test server after the key exchange.
 /// </summary>
 [TestFixture]
 [Category("PostQuantumTls")]
@@ -46,19 +49,27 @@ public class PostQuantumTlsTests
         }
 
         Assert.That(server.ClientHelloGroups, Is.Not.Empty, "The trace of openssl s_server has no ClientHello.");
-        int[] offered = server.ClientHelloGroups[0];
-        string groups = string.Join(", ", offered);
+        AssertOfferAgreesWithTheTable(server.ClientHelloGroups[0], tableSaysHybrid, row);
+    }
 
-        // The handshake used X25519, so a list without it was not read correctly from the trace.
-        Assert.That(offered, Does.Contain(OpenSslTestServer.X25519), $"groups of the client: {groups}");
-        if (tableSaysHybrid)
-        {
-            Assert.That(offered, Does.Contain(OpenSslTestServer.X25519MLKEM768), $"The hybrid support table in OpenSslTestServer says \"{row}\", but the client does not offer X25519MLKEM768 (groups: {groups}). Update the table if the runtime changed. A Groups line or a crypto policy in the OpenSSL configuration of the machine also removes the group.");
-        }
-        else
-        {
-            Assert.That(offered.Intersect(OpenSslTestServer.PostQuantumGroups), Is.Empty, $"The hybrid support table in OpenSslTestServer says \"{row}\", but the client offers a post-quantum group (groups: {groups}). If the runtime now offers X25519MLKEM768 (for example a backport), update the table. A Groups line or a provider in the OpenSSL configuration of the machine can also add a group.");
-        }
+    [Test]
+    public async Task GetServerInfoAsync_NoTlsOption_OffersAsTheTableSaysAndRefusesTheTestCertificate()
+    {
+        // The client as a user makes it from a connection string with no TLS option other than UseTls, with its own
+        // connection pool, and with no callback of the test. It checks the certificate with the trust of the machine,
+        // as against ClickHouse Cloud. The machine does not trust the self-signed certificate of the test server, so
+        // the connection fails after the key exchange, and the trace has the offer and the group of this path. So a
+        // change of the TLS of this path alone (another TLS version, other groups, a callback that accepts every
+        // certificate) fails here.
+        byte[] hello = await FakeConnectionFactory.ServerHelloBytesAsync(CancellationToken.None);
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", hello, traceHandshakes: true);
+        bool tableSaysHybrid = OpenSslTestServer.TableSaysHybrid(out string row);
+
+        using var client = new ClickHouseTcpClient($"Host=127.0.0.1;Port={server.Port};UseTls=true");
+        Exception exception = Assert.CatchAsync(async () => await client.GetServerInfoAsync(), "The client accepted the certificate of the test server, which the machine does not trust.");
+
+        AssertRefusedTheCertificateAfterX25519(server, exception);
+        AssertOfferAgreesWithTheTable(server.ClientHelloGroups[0], tableSaysHybrid, row);
     }
 
     [TestCase(Trust.CaFile)]
@@ -187,34 +198,64 @@ public class PostQuantumTlsTests
     public async Task Trace_OpenSslClientsWithKnownGroups_RecordsEachHelloInOrder()
     {
         // The other tests read the groups of the client from the trace, so this test checks the reader of the trace
-        // with openssl s_client, which offers exactly the groups that it gets, in that order. The lists differ, have
-        // more than three groups, and have groups that no other test names. So a reader that mixes the ClientHellos of
-        // two connections, keeps only the groups that the tests name, or keeps only the first groups fails. The last
-        // client sends its key share for X448, which the server does not accept, so the server sends a
-        // HelloRetryRequest and gets a second ClientHello with the same groups.
+        // with openssl s_client, which offers exactly the groups that it gets, in that order, with a key share for the
+        // first one. The lists differ, have more than three groups, and have groups that no other test names. So a
+        // reader that mixes the ClientHellos of two connections, keeps only the groups that the tests name, or keeps
+        // only the first groups fails. The server selects the group of the first key share that it accepts, so the
+        // ServerHellos have groups other than X25519 too. The last client sends its key share for P-521, which the
+        // server does not accept, so the server sends a HelloRetryRequest for X448, the one group that they share,
+        // and gets a second ClientHello with the same groups.
         // The server gets no reply to send. s_client does not wait for one, and a reply that is still in the input of
         // s_server when the next client connects starts that handshake inside a write, which prints no end of the
         // handshake for WaitForHandshakesAsync.
-        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", Array.Empty<byte>(), traceHandshakes: true);
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519:X448:P-384", Array.Empty<byte>(), traceHandshakes: true);
 
-        await server.ConnectOpenSslClientAsync("X25519:X448:P-521:ffdhe8192");
-        await server.ConnectOpenSslClientAsync("X25519:ffdhe3072:P-384:P-256:X448");
-        await server.ConnectOpenSslClientAsync("X448:P-384:X25519:ffdhe2048");
+        await server.ConnectOpenSslClientAsync("X448:P-521:ffdhe8192:X25519");
+        await server.ConnectOpenSslClientAsync("P-384:ffdhe3072:X25519:P-256");
+        await server.ConnectOpenSslClientAsync("P-521:ffdhe2048:X448:P-256");
 
+        bool ended = await server.WaitForHandshakesAsync(3);
         string recorded = string.Join(" | ", server.ClientHelloGroups.Select(offer => string.Join(", ", offer)));
-        Assert.That(await server.WaitForHandshakesAsync(3), Is.True, $"The reader of the trace did not see the end of three handshakes. ClientHellos: {recorded}. ServerHello groups: {string.Join(", ", server.ServerHelloGroups)}. openssl s_server stderr:\n{server.Errors}");
+        Assert.That(ended, Is.True, $"The reader of the trace did not see the end of three handshakes. ClientHellos: {recorded}. ServerHello groups: {string.Join(", ", server.ServerHelloGroups)}. openssl s_server stderr:\n{server.Errors}");
 
         // The code points: X25519 29, X448 30, P-256 23, P-384 24, P-521 25, ffdhe2048 256, ffdhe3072 257, ffdhe8192 260.
         Assert.Multiple(() =>
         {
             Assert.That(server.ClientHelloGroups, Is.EqualTo(new[]
             {
-                new[] { 29, 30, 25, 260 },
-                new[] { 29, 257, 24, 23, 30 },
-                new[] { 30, 24, 29, 256 },
-                new[] { 30, 24, 29, 256 },
+                new[] { 30, 25, 260, 29 },
+                new[] { 24, 257, 29, 23 },
+                new[] { 25, 256, 30, 23 },
+                new[] { 25, 256, 30, 23 },
             }));
-            Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { 29, 29, 29, 29 }));
+            Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { 30, 24, 30, 30 }));
+        });
+    }
+
+    [Test]
+    public void HandshakeTrace_OpenSsl30TraceOfAHybridOffer_ReadsTheCodePointOfTheUnknownGroup()
+    {
+        // An openssl command that is older than the runtime names a group that it does not know "UNKNOWN", and the
+        // reader must still read its code point: else a runtime that the table marks "no" and that offers the hybrid
+        // group (a backport) passes the table check. No CI runner has such an older command, so this is an excerpt of
+        // a real trace: openssl 3.0.2 s_server -groups X25519 -trace, for openssl 3.5.5 s_client -groups
+        // X25519MLKEM768:X25519:P-256. It has the record lines and the extensions with lines that end with a number,
+        // and the long hex values are cut. The client sends its key share for X25519MLKEM768, so the server sends a
+        // HelloRetryRequest for X25519.
+        var trace = new OpenSslTestServer.HandshakeTrace();
+        foreach (string line in OpenSsl30TraceOfAHybridOffer.ReplaceLineEndings("\n").Split('\n'))
+        {
+            trace.Read(line);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(trace.ClientHelloGroups, Is.EqualTo(new[]
+            {
+                new[] { OpenSslTestServer.X25519MLKEM768, OpenSslTestServer.X25519, 23 },
+                new[] { OpenSslTestServer.X25519MLKEM768, OpenSslTestServer.X25519, 23 },
+            }));
+            Assert.That(trace.ServerHelloGroups, Is.EqualTo(new[] { OpenSslTestServer.X25519, OpenSslTestServer.X25519 }));
         });
     }
 
@@ -265,6 +306,136 @@ public class PostQuantumTlsTests
     public void HasNoTls13_OpenSslVersion_IsTrueOnlyForReleasesBefore111(long version, bool expected)
     {
         Assert.That(OpenSslTestServer.HasNoTls13(version), Is.EqualTo(expected));
+    }
+
+    // The trace excerpt of HandshakeTrace_OpenSsl30TraceOfAHybridOffer_ReadsTheCodePointOfTheUnknownGroup.
+    private const string OpenSsl30TraceOfAHybridOffer = """
+        Using default temp DH parameters
+        ACCEPT
+        Received Record
+        Header:
+          Version = TLS 1.0 (0x301)
+          Content Type = Handshake (22)
+          Length = 1427
+            ClientHello, Length=1423
+              client_version=0x303 (TLS 1.2)
+              compression_methods (len=1)
+                No Compression (0x00)
+              extensions, length = 1344
+                extension_type=ec_point_formats(11), length=4
+                  uncompressed (0)
+                  ansiX962_compressed_prime (1)
+                  ansiX962_compressed_char2 (2)
+                extension_type=supported_groups(10), length=8
+                  UNKNOWN (4588)
+                  ecdh_x25519 (29)
+                  secp256r1 (P-256) (23)
+                extension_type=signature_algorithms(13), length=42
+                  UNKNOWN (0x0905)
+                  ecdsa_secp256r1_sha256 (0x0403)
+                extension_type=supported_versions(43), length=3
+                  TLS 1.3 (772)
+                extension_type=psk_key_exchange_modes(45), length=2
+                  psk_dhe_ke (1)
+                extension_type=key_share(51), length=1222
+                    NamedGroup: UNKNOWN (4588)
+                    key_exchange:  (len=1216): B3A5AC0FF0A6A74BAD6E3CC97049A097
+                extension_type=UNKNOWN(27), length=5
+                  0000 - 04 00 01 00 03                                 .....
+
+        Sent Record
+        Header:
+          Version = TLS 1.2 (0x303)
+          Content Type = Handshake (22)
+          Length = 88
+            ServerHello, Length=84
+              server_version=0x303 (TLS 1.2)
+              extensions, length = 12
+                extension_type=supported_versions(43), length=2
+                    TLS 1.3 (772)
+                extension_type=key_share(51), length=2
+                    NamedGroup: ecdh_x25519 (29)
+
+        Sent Record
+        Header:
+          Version = TLS 1.2 (0x303)
+          Content Type = ChangeCipherSpec (20)
+          Length = 1
+            change_cipher_spec (1)
+
+        Received Record
+        Header:
+          Version = TLS 1.2 (0x303)
+          Content Type = Handshake (22)
+          Length = 243
+            ClientHello, Length=239
+              client_version=0x303 (TLS 1.2)
+              extensions, length = 160
+                extension_type=ec_point_formats(11), length=4
+                  uncompressed (0)
+                  ansiX962_compressed_prime (1)
+                  ansiX962_compressed_char2 (2)
+                extension_type=supported_groups(10), length=8
+                  UNKNOWN (4588)
+                  ecdh_x25519 (29)
+                  secp256r1 (P-256) (23)
+                extension_type=supported_versions(43), length=3
+                  TLS 1.3 (772)
+                extension_type=key_share(51), length=38
+                    NamedGroup: ecdh_x25519 (29)
+                    key_exchange:  (len=32): 3D75B811A63F55F8CAB309DBE8E5BAA8
+
+        Sent Record
+        Header:
+          Version = TLS 1.2 (0x303)
+          Content Type = Handshake (22)
+          Length = 122
+            ServerHello, Length=118
+              server_version=0x303 (TLS 1.2)
+              extensions, length = 46
+                extension_type=supported_versions(43), length=2
+                    TLS 1.3 (772)
+                extension_type=key_share(51), length=36
+                    NamedGroup: ecdh_x25519 (29)
+                    key_exchange:  (len=32): 5067FA23C7A030E9820884C4A9CBF25C
+
+        """;
+
+    // The groups of a ClientHello of the client agree with the table: on "yes", X25519MLKEM768 ranks ahead of every
+    // classical group; on "no", there is no post-quantum group. X25519 is in every offer of the table's runtimes.
+    private static void AssertOfferAgreesWithTheTable(int[] offered, bool tableSaysHybrid, string row)
+    {
+        string groups = string.Join(", ", offered);
+
+        // The handshake used X25519, so a list without it was not read correctly from the trace.
+        Assert.That(offered, Does.Contain(OpenSslTestServer.X25519), $"groups of the client: {groups}");
+        if (tableSaysHybrid)
+        {
+            int hybrid = Array.IndexOf(offered, OpenSslTestServer.X25519MLKEM768);
+            Assert.That(hybrid, Is.GreaterThanOrEqualTo(0), $"The hybrid support table in OpenSslTestServer says \"{row}\", but the client does not offer X25519MLKEM768 (groups: {groups}). Update the table if the runtime changed. A Groups line or a crypto policy in the OpenSSL configuration of the machine also removes the group.");
+            Assert.That(offered.Take(hybrid).Except(OpenSslTestServer.PostQuantumGroups), Is.Empty, $"A classical group ranks ahead of X25519MLKEM768. Groups of the client: {groups}");
+        }
+        else
+        {
+            Assert.That(offered.Intersect(OpenSslTestServer.PostQuantumGroups), Is.Empty, $"The hybrid support table in OpenSslTestServer says \"{row}\", but the client offers a post-quantum group (groups: {groups}). If the runtime now offers X25519MLKEM768 (for example a backport), update the table. A Groups line or a provider in the OpenSSL configuration of the machine can also add a group.");
+        }
+    }
+
+    // The client failed on the certificate, after one ClientHello and the key exchange with X25519.
+    private static void AssertRefusedTheCertificateAfterX25519(OpenSslTestServer server, Exception exception)
+    {
+        bool certificate = false;
+        for (Exception inner = exception; inner is not null; inner = inner.InnerException)
+        {
+            certificate |= inner is AuthenticationException;
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(certificate, Is.True, $"The connection did not fail on the certificate: {exception}{Environment.NewLine}openssl s_server stderr:{Environment.NewLine}{server.Errors}");
+            Assert.That(server.ClientHelloGroups, Has.Count.EqualTo(1), "The server got a ClientHello count other than one: one connection, with an X25519 key share in its first ClientHello.");
+            Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { OpenSslTestServer.X25519 }), "The key exchange with X25519 did not take place before the certificate.");
+        });
     }
 
     /// <summary>The three ways in which the TLS options of the client check the certificate of the server.</summary>

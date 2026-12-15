@@ -189,11 +189,15 @@ no certificate validation callback, and adds one that trusts only the certificat
 server, on the handler of that factory) and with `SkipServerCertificateValidation`. The tests that
 read the handshake trace of `openssl s_server -trace` skip when the command has no trace. One test
 checks the reader of that trace: `openssl s_client` connects with known group lists, and the test
-expects each ClientHello exactly. The test server reads an empty OpenSSL configuration file
-(`OPENSSL_CONF`), so the TLS policy of the machine applies only to the client. With
-`CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip, and so do the hybrid
-cases on a runtime that the table marks "no". `tests-cloud.yml` and the `post-quantum-tls` job of
-`tests.yml` set it.
+expects each ClientHello exactly. Another test reads an excerpt of an OpenSSL 3.0 trace with a group
+that the command does not know (`UNKNOWN (4588)`). One case uses the client with no TLS option: it
+must refuse the certificate of the test server after the key exchange, which the trace shows. The
+test server reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the
+machine applies only to the client. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail
+instead of a skip, and so do the hybrid cases on a runtime that the table marks "no". With
+`classical`, only the cases whose server needs an ML-KEM group that the `openssl` command cannot set
+skip; `reusable.yml` sets it on its OpenSSL 3.0 runner. `tests-cloud.yml` and the `post-quantum-tls`
+job of `tests.yml` set it to `true`.
 
 ### Table names
 

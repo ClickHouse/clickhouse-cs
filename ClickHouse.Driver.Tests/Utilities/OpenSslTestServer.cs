@@ -26,7 +26,9 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// <summary>
     /// When this variable is <c>true</c>, a test that this machine cannot run fails instead of being skipped, and so
     /// does a hybrid check on a runtime that the hybrid support table marks "no". The CI lanes that must have
-    /// post-quantum TLS set it.
+    /// post-quantum TLS set it. When it is <c>classical</c>, only a test whose server needs an ML-KEM group that the
+    /// <c>openssl</c> command cannot set is skipped, and every other test that this machine cannot run fails. The CI
+    /// lanes with an older OpenSSL set it, so that the table check and the classical cases still run there.
     /// </summary>
     internal const string RequiredVariable = "CLICKHOUSE_TEST_REQUIRE_PQ_TLS";
 
@@ -78,8 +80,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     private readonly string directory;
     private readonly byte[] reply;
     private readonly StringBuilder errors = new();
-    private readonly List<int> serverHelloGroups = new();
-    private readonly List<int[]> clientHelloGroups = new();
+    private readonly HandshakeTrace trace = new();
     private readonly TaskCompletionSource<int> listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task output;
     private int handshakes;
@@ -134,32 +135,14 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// started with <c>traceHandshakes</c> records them. A HelloRetryRequest is a ServerHello too, so a handshake with
     /// one records two groups.
     /// </summary>
-    internal IReadOnlyList<int> ServerHelloGroups
-    {
-        get
-        {
-            lock (serverHelloGroups)
-            {
-                return serverHelloGroups.ToArray();
-            }
-        }
-    }
+    internal IReadOnlyList<int> ServerHelloGroups => trace.ServerHelloGroups;
 
     /// <summary>
     /// Gets, for each ClientHello that the server received, the code points of its supported_groups extension in the
     /// order of the client. Only a server started with <c>traceHandshakes</c> records them. The trace gives the code
     /// point also of a group that the <c>openssl</c> command does not know.
     /// </summary>
-    internal IReadOnlyList<int[]> ClientHelloGroups
-    {
-        get
-        {
-            lock (clientHelloGroups)
-            {
-                return clientHelloGroups.ToArray();
-            }
-        }
-    }
+    internal IReadOnlyList<int[]> ClientHelloGroups => trace.ClientHelloGroups;
 
     /// <summary>
     /// Waits until the stderr of the server has <paramref name="text"/>, at most for the start-up timeout. s_server
@@ -245,7 +228,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
                     // The process exited on its own.
                 }
 
-                throw new AssertionException($"openssl s_client -groups {groups} did not end in {StartTimeout.TotalSeconds} s.");
+                throw new AssertionException($"openssl s_client -groups {groups} did not end in {StartTimeout.TotalSeconds} s. openssl s_server stderr:{Environment.NewLine}{Errors}");
             }
 
             if (client.ExitCode != 0)
@@ -410,7 +393,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             // An openssl command older than 3.5 refuses an ML-KEM group with this message. A refusal of a classical
             // group, and any other early end, fails.
             if (groups.Contains("MLKEM", StringComparison.Ordinal) && log.Contains($"SSL_CONF_cmd(-groups, {groups})", StringComparison.Ordinal))
-                throw Unsupported(message);
+                throw Unsupported(message, needsHybridCommand: true);
 
             // An openssl command built without SSL trace does not know the option.
             if (traceHandshakes && log.Contains("Unknown option: -trace", StringComparison.Ordinal))
@@ -459,12 +442,15 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         Directory.Delete(directory, recursive: true);
     }
 
-    private static bool IsRequired
-        => string.Equals(Environment.GetEnvironmentVariable(RequiredVariable), "true", StringComparison.OrdinalIgnoreCase);
+    private static string Requirement => Environment.GetEnvironmentVariable(RequiredVariable);
 
-    private static ResultStateException Unsupported(string reason)
-        => IsRequired
-            ? new AssertionException($"{reason} {RequiredVariable} is set, so the test must run.")
+    private static bool IsRequired => string.Equals(Requirement, "true", StringComparison.OrdinalIgnoreCase);
+
+    // A skip is a failure when the variable is true. When it is classical, only a server that needs an openssl command
+    // of 3.5 or later is skipped.
+    private static ResultStateException Unsupported(string reason, bool needsHybridCommand = false)
+        => IsRequired || (!needsHybridCommand && string.Equals(Requirement, "classical", StringComparison.OrdinalIgnoreCase))
+            ? new AssertionException($"{reason} {RequiredVariable} is {Requirement}, so the test must run.")
             : new IgnoreException(reason);
 
     // Reads the code point at the end of a trace line, for example 23 in "secp256r1 (P-256) (23)".
@@ -494,47 +480,16 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // s_server writes "ACCEPT <address>:<port>" when it listens, and "CIPHER is <suite>" after each handshake. Then it
     // copies the data of the client to stdout and its stdin to the client. A chunk on stdin that starts with a
     // command letter of s_server (for example 'Q', 'q', 'r' or 'P') is a command, so a reply must not start with one.
-    // With -trace, it also prints each TLS record, and the lines of a message are indented. In a ClientHello, the
-    // supported_groups extension has one line "<name> (<code>)" for each group; an empty line ends the message. In a
-    // ServerHello, the key_share extension has the line "NamedGroup: <name> (<code>)" with the group that the server
-    // selected. OpenSSL 3.0 and 3.5 print the same lines; for a group that the command does not know, the name is
-    // "UNKNOWN".
+    // With -trace, it also prints each TLS record, which HandshakeTrace reads.
     private async Task ReadOutputAsync()
     {
-        const string namedGroup = "NamedGroup: ";
-        bool inServerHello = false;
-        bool inClientHello = false;
-        bool inSupportedGroups = false;
-        var offered = new List<int>();
         string line;
         try
         {
             while ((line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false)) is not null)
             {
-                if (inClientHello && (line.Length == 0 || !char.IsWhiteSpace(line[0])))
-                {
-                    inClientHello = false;
-                    lock (clientHelloGroups)
-                    {
-                        clientHelloGroups.Add(offered.ToArray());
-                    }
-                }
-
-                string trimmed = line.TrimStart();
-                if (inClientHello)
-                {
-                    if (trimmed.StartsWith("extension_type=", StringComparison.Ordinal))
-                        inSupportedGroups = trimmed.StartsWith("extension_type=supported_groups(", StringComparison.Ordinal);
-                    else if (inSupportedGroups && TryReadCodePoint(trimmed, out int code))
-                        offered.Add(code);
-                }
-                else if (trimmed.StartsWith("ClientHello, ", StringComparison.Ordinal))
-                {
-                    inClientHello = true;
-                    inSupportedGroups = false;
-                    offered.Clear();
-                }
-                else if (line.StartsWith("ACCEPT ", StringComparison.Ordinal))
+                trace.Read(line);
+                if (line.StartsWith("ACCEPT ", StringComparison.Ordinal))
                 {
                     string port = line.Substring(line.LastIndexOf(':') + 1);
                     if (int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out int value))
@@ -549,25 +504,6 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
                     await input.WriteAsync(reply).ConfigureAwait(false);
                     await input.FlushAsync().ConfigureAwait(false);
                 }
-                else if (line.StartsWith("Sent TLS Record", StringComparison.Ordinal) || line.StartsWith("Received TLS Record", StringComparison.Ordinal))
-                {
-                    inServerHello = false;
-                }
-                else if (trimmed.StartsWith("ServerHello, ", StringComparison.Ordinal))
-                {
-                    inServerHello = true;
-                }
-                else if (inServerHello && trimmed.StartsWith(namedGroup, StringComparison.Ordinal))
-                {
-                    inServerHello = false;
-
-                    // A line with no code point records 0, so that a check of the group fails.
-                    TryReadCodePoint(trimmed, out int code);
-                    lock (serverHelloGroups)
-                    {
-                        serverHelloGroups.Add(code);
-                    }
-                }
             }
         }
         catch (Exception e) when (e is ObjectDisposedException or IOException)
@@ -577,5 +513,96 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         }
 
         listening.TrySetResult(Exited);
+    }
+
+    /// <summary>
+    /// Reads the ClientHellos and ServerHellos in the output of <c>openssl s_server -trace</c>, one line at a time. The
+    /// lines of a message are indented. In a ClientHello, the supported_groups extension has one line
+    /// "&lt;name&gt; (&lt;code&gt;)" for each group, and an empty line or a line that is not indented ends the message.
+    /// In a ServerHello, the key_share extension has the line "NamedGroup: &lt;name&gt; (&lt;code&gt;)" with the group
+    /// that the server selected. OpenSSL 3.0 and 3.5 print the same lines; for a group that the command does not know,
+    /// the name is "UNKNOWN".
+    /// </summary>
+    internal sealed class HandshakeTrace
+    {
+        private const string NamedGroup = "NamedGroup: ";
+        private readonly List<int> serverHelloGroups = new();
+        private readonly List<int[]> clientHelloGroups = new();
+        private readonly List<int> offered = new();
+        private bool inServerHello;
+        private bool inClientHello;
+        private bool inSupportedGroups;
+
+        /// <summary>Gets the code point of the group of each ServerHello, in order.</summary>
+        internal IReadOnlyList<int> ServerHelloGroups
+        {
+            get
+            {
+                lock (serverHelloGroups)
+                {
+                    return serverHelloGroups.ToArray();
+                }
+            }
+        }
+
+        /// <summary>Gets the code points of the supported_groups extension of each ClientHello, in order.</summary>
+        internal IReadOnlyList<int[]> ClientHelloGroups
+        {
+            get
+            {
+                lock (clientHelloGroups)
+                {
+                    return clientHelloGroups.ToArray();
+                }
+            }
+        }
+
+        /// <summary>Reads the next line of the output.</summary>
+        /// <param name="line">The line, with no line end.</param>
+        internal void Read(string line)
+        {
+            if (inClientHello && (line.Length == 0 || !char.IsWhiteSpace(line[0])))
+            {
+                inClientHello = false;
+                lock (clientHelloGroups)
+                {
+                    clientHelloGroups.Add(offered.ToArray());
+                }
+            }
+
+            string trimmed = line.TrimStart();
+            if (inClientHello)
+            {
+                if (trimmed.StartsWith("extension_type=", StringComparison.Ordinal))
+                    inSupportedGroups = trimmed.StartsWith("extension_type=supported_groups(", StringComparison.Ordinal);
+                else if (inSupportedGroups && TryReadCodePoint(trimmed, out int code))
+                    offered.Add(code);
+            }
+            else if (trimmed.StartsWith("ClientHello, ", StringComparison.Ordinal))
+            {
+                inClientHello = true;
+                inSupportedGroups = false;
+                offered.Clear();
+            }
+            else if (line.StartsWith("Sent TLS Record", StringComparison.Ordinal) || line.StartsWith("Received TLS Record", StringComparison.Ordinal))
+            {
+                inServerHello = false;
+            }
+            else if (trimmed.StartsWith("ServerHello, ", StringComparison.Ordinal))
+            {
+                inServerHello = true;
+            }
+            else if (inServerHello && trimmed.StartsWith(NamedGroup, StringComparison.Ordinal))
+            {
+                inServerHello = false;
+
+                // A line with no code point records 0, so that a check of the group fails.
+                TryReadCodePoint(trimmed, out int code);
+                lock (serverHelloGroups)
+                {
+                    serverHelloGroups.Add(code);
+                }
+            }
+        }
     }
 }
