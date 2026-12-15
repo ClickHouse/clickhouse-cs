@@ -184,6 +184,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// <param name="row">The row of the table, with the OpenSSL version of the runtime, for a failure message.</param>
     /// <returns><c>true</c> if the table says that the client offers X25519MLKEM768.</returns>
     /// <exception cref="AssertionException">The table has no row for the OpenSSL version of the runtime.</exception>
+    /// <exception cref="InvalidOperationException">The OS is not Linux.</exception>
     internal static bool TableSaysHybrid(out string row)
     {
         if (!OperatingSystem.IsLinux())

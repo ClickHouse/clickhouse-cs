@@ -178,11 +178,12 @@ that start a server skip on an OS other than Linux, on a runtime OpenSSL with no
 whether the client offers `X25519MLKEM768`, by the version of the runtime OpenSSL (3.5 and later:
 yes; 1.1.1 to 3.4: no). One test reads the offer from the ClientHello and fails when it does not
 agree with the table: update the table then (or check the `Groups` line or crypto policy of the
-machine). A version that the table has no row for fails every test that reads the table: add a row
-for it. On a runtime that the table marks "no", the hybrid cases check that the client does not
-connect to a server that accepts only `X25519MLKEM768`, and that it gets X25519 from a server that
-also accepts classical groups. The hybrid cases skip when the `openssl` command is older than 3.5.
-Each case runs on the HTTP client factory that the client makes for itself
+machine). A number that the table has no row for fails every test that reads the table: add a row
+for it, or, for a number that does not have the form of an OpenSSL 1.1.1 or 3.0 (and later) release,
+change the check of the form. On a runtime that the table marks "no", the hybrid cases check that
+the client does not connect to a server that accepts only `X25519MLKEM768`, and that it gets X25519
+from a server that also accepts classical groups. The hybrid cases skip when the `openssl` command
+is older than 3.5. Each case runs on the HTTP client factory that the client makes for itself
 (`DefaultPoolHttpClientFactory`), with certificate validation (the test checks that the factory set
 no certificate validation callback, and adds one that trusts only the certificate of the test
 server, on the handler of that factory) and with `SkipServerCertificateValidation`. The tests that

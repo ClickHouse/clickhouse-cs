@@ -122,20 +122,21 @@ OS other than Linux, on a runtime OpenSSL with no TLS 1.3 (1.0 and 1.1.0), and w
 `openssl` command. A table in `Utilities/OpenSslTestServer.cs` says whether the client offers
 `X25519MLKEM768`, by the version of the runtime OpenSSL (3.5 and later: yes; 1.1.1 to 3.4: no). One
 test reads the offer from the ClientHello and fails when it does not agree with the table: update
-the table then (or check the `Groups` line or crypto policy of the machine). A version that the
-table has no row for fails every test that reads the table: add a row for it. On a runtime that the
-table marks "no", the hybrid cases check that the client does not connect to a server that accepts
-only `X25519MLKEM768`, and that it gets X25519 from a server that also accepts classical groups. The
-hybrid cases skip when the `openssl` command is older than 3.5. The options of the client come from
-`ClickHouseTcpConnectionStringBuilder.ToOptions()`. Each case runs with `TlsCaCertificatePath`, and
-with no CA option (the trust of the machine, as on ClickHouse Cloud) and a `ConfigureTls` callback
-that trusts only the certificate of the test server (it checks first that the client set no
-certificate validation callback), and with `TlsAllowInvalidCertificates`. The tests that read the
-handshake trace of `openssl s_server -trace` skip when the command has no trace. The test server
-reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the machine applies
-only to the client. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip,
-and so do the hybrid cases on a runtime that the table marks "no". `tests-cloud-tcp.yml` and the
-`post-quantum-tls-tcp` job of `tests-tcp.yml` set it.
+the table then (or check the `Groups` line or crypto policy of the machine). A number that the table
+has no row for fails every test that reads the table: add a row for it, or, for a number that does
+not have the form of an OpenSSL 1.1.1 or 3.0 (and later) release, change the check of the form. On a
+runtime that the table marks "no", the hybrid cases check that the client does not connect to a
+server that accepts only `X25519MLKEM768`, and that it gets X25519 from a server that also accepts
+classical groups. The hybrid cases skip when the `openssl` command is older than 3.5. The options of
+the client come from `ClickHouseTcpConnectionStringBuilder.ToOptions()`. Each case runs with
+`TlsCaCertificatePath`, and with no CA option (the trust of the machine, as on ClickHouse Cloud) and
+a `ConfigureTls` callback that trusts only the certificate of the test server (it checks first that
+the client set no certificate validation callback), and with `TlsAllowInvalidCertificates`. The
+tests that read the handshake trace of `openssl s_server -trace` skip when the command has no trace.
+The test server reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the
+machine applies only to the client. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail
+instead of a skip, and so do the hybrid cases on a runtime that the table marks "no".
+`tests-cloud-tcp.yml` and the `post-quantum-tls-tcp` job of `tests-tcp.yml` set it.
 
 ### ClickHouse Cloud
 - `CLICKHOUSE_TEST_ENVIRONMENT=cloud` marks a Cloud run (`TcpServerFixture.IsCloud`). Without it,
