@@ -23,10 +23,17 @@ namespace ClickHouse.Driver.Tests.Utilities;
 internal sealed class OpenSslTestServer : IAsyncDisposable
 {
     /// <summary>
-    /// When this variable is <c>true</c>, a test that this machine cannot run fails instead of being skipped. The CI
-    /// lanes that must have post-quantum TLS set it.
+    /// When this variable is <c>true</c>, a test that this machine cannot run fails instead of being skipped, and so
+    /// does a hybrid check on a runtime that the hybrid support table marks "no". The CI lanes that must have
+    /// post-quantum TLS set it.
     /// </summary>
     internal const string RequiredVariable = "CLICKHOUSE_TEST_REQUIRE_PQ_TLS";
+
+    /// <summary>The code point of the X25519 group in the TLS supported groups registry.</summary>
+    internal const int X25519 = 29;
+
+    /// <summary>The code point of the X25519MLKEM768 group in the TLS supported groups registry.</summary>
+    internal const int X25519MLKEM768 = 4588;
 
     private const string HostName = "localhost";
 
@@ -36,14 +43,29 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // The result of a server that closed its output before it printed its port.
     private const int Exited = -1;
 
+    /// <summary>The code points of the hybrid post-quantum groups: SecP256r1MLKEM768, X25519MLKEM768 and
+    /// SecP384r1MLKEM1024.</summary>
+    internal static readonly int[] HybridGroups = { 4587, X25519MLKEM768, 4589 };
+
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
+
+    // Whether .NET on Linux offers X25519MLKEM768 with its default settings, by the version of the OpenSSL that the
+    // runtime loads: the first row whose minimum version the runtime has. .NET sets no key-exchange groups, so the
+    // default groups of OpenSSL apply. A test compares this table with the ClientHello of the client, so a change of
+    // the runtime (for example a backport of ML-KEM to an older OpenSSL) fails until the table is updated.
+    private static readonly (long MinimumVersion, bool OffersHybrid, string Reason)[] HybridSupport =
+    {
+        (OpenSsl35, true, "OpenSSL 3.5 and later offer X25519MLKEM768 by default"),
+        (0, false, "OpenSSL before 3.5 has no ML-KEM"),
+    };
 
     private readonly Process process;
     private readonly string directory;
     private readonly byte[] reply;
     private readonly StringBuilder errors = new();
-    private readonly List<string> serverHelloGroups = new();
+    private readonly List<int> serverHelloGroups = new();
     private readonly List<string> clientGroups = new();
+    private readonly List<int[]> clientHelloGroups = new();
     private readonly TaskCompletionSource<int> listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task output;
 
@@ -104,11 +126,11 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Gets the key-exchange group of each ServerHello that the server sent, in order. Only a server started with
-    /// <c>traceHandshakes</c> records them. A HelloRetryRequest is a ServerHello too, so a handshake with one
-    /// records two groups.
+    /// Gets the code point of the key-exchange group of each ServerHello that the server sent, in order. Only a server
+    /// started with <c>traceHandshakes</c> records them. A HelloRetryRequest is a ServerHello too, so a handshake with
+    /// one records two groups.
     /// </summary>
-    internal IReadOnlyList<string> ServerHelloGroups
+    internal IReadOnlyList<int> ServerHelloGroups
     {
         get
         {
@@ -120,9 +142,76 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// Gets, for each ClientHello that the server received, the code points of its supported_groups extension in the
+    /// order of the client. Only a server started with <c>traceHandshakes</c> records them. The trace gives the code
+    /// point also of a group that the <c>openssl</c> command does not know.
+    /// </summary>
+    internal IReadOnlyList<int[]> ClientHelloGroups
+    {
+        get
+        {
+            lock (clientHelloGroups)
+            {
+                return clientHelloGroups.ToArray();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Waits until the stderr of the server has <paramref name="text"/>, at most for the start-up timeout. s_server
+    /// writes why a handshake failed after it sent the alert, so the client can see the failure first.
+    /// </summary>
+    /// <param name="text">The text to wait for, for example an OpenSSL error reason.</param>
+    /// <returns><c>true</c> if stderr has the text.</returns>
+    internal async Task<bool> WaitForErrorAsync(string text)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (!Errors.Contains(text, StringComparison.Ordinal))
+        {
+            if (elapsed.Elapsed >= StartTimeout)
+                return false;
+            await Task.Delay(50).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Gets whether the client offers X25519MLKEM768 on this runtime, as the table <c>HybridSupport</c> says.
+    /// Call it after <see cref="StartOrSkipAsync"/>, which skips a test on an OS other than Linux.
+    /// </summary>
+    /// <param name="row">The row of the table, with the OpenSSL version of the runtime, for a failure message.</param>
+    /// <returns><c>true</c> if the table says that the client offers X25519MLKEM768.</returns>
+    internal static bool TableSaysHybrid(out string row)
+    {
+        long version = SafeEvpPKeyHandle.OpenSslVersion;
+        foreach ((long minimumVersion, bool offersHybrid, string reason) in HybridSupport)
+        {
+            if (version >= minimumVersion)
+            {
+                row = $"runtime OpenSSL {version >> 28}.{(version >> 20) & 0xFF}.{(version >> 4) & 0xFF}: {(offersHybrid ? "yes" : "no")}, {reason}";
+                return offersHybrid;
+            }
+        }
+
+        throw new InvalidOperationException("The last row of the hybrid support table must match every version.");
+    }
+
+    /// <summary>
+    /// Fails the test when <see cref="RequiredVariable"/> is set: the CI lanes that set it must run the hybrid checks,
+    /// so they need a runtime that the table marks "yes".
+    /// </summary>
+    /// <param name="row">The row of the table that marks this runtime "no".</param>
+    internal static void FailIfHybridIsRequired(string row)
+    {
+        if (IsRequired)
+            throw new AssertionException($"The hybrid support table marks this runtime \"no\" ({row}). {RequiredVariable} is set, so the hybrid checks must run on a runtime that offers X25519MLKEM768.");
+    }
+
+    /// <summary>
     /// Starts a server that accepts only <paramref name="groups"/>. Skips the test when this machine cannot run it: not
-    /// Linux, a runtime OpenSSL older than 3.5 for an ML-KEM group, no <c>openssl</c> command, or an <c>openssl</c>
-    /// command that cannot set the groups (one older than 3.5 for an ML-KEM group) or cannot trace the handshakes.
+    /// Linux, no <c>openssl</c> command, or an <c>openssl</c> command that cannot set the groups (one older than 3.5
+    /// for an ML-KEM group) or cannot trace the handshakes.
     /// </summary>
     /// <param name="groups">The key-exchange groups that the server accepts, as OpenSSL names them, separated by
     /// colons.</param>
@@ -135,10 +224,6 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         // On Windows and macOS, .NET does not use OpenSSL for TLS.
         if (!OperatingSystem.IsLinux())
             throw Unsupported("The test needs Linux, where .NET uses the system OpenSSL for TLS.");
-
-        long version = SafeEvpPKeyHandle.OpenSslVersion;
-        if (groups.Contains("MLKEM", StringComparison.Ordinal) && version < OpenSsl35)
-            throw Unsupported($"The runtime uses OpenSSL {version >> 28}.{(version >> 20) & 0xFF}; {groups} needs OpenSSL 3.5 or later.");
 
         string directory = Path.Combine(Path.GetTempPath(), $"openssl-test-server-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
@@ -256,10 +341,22 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         Directory.Delete(directory, recursive: true);
     }
 
+    private static bool IsRequired
+        => string.Equals(Environment.GetEnvironmentVariable(RequiredVariable), "true", StringComparison.OrdinalIgnoreCase);
+
     private static ResultStateException Unsupported(string reason)
-        => string.Equals(Environment.GetEnvironmentVariable(RequiredVariable), "true", StringComparison.OrdinalIgnoreCase)
+        => IsRequired
             ? new AssertionException($"{reason} {RequiredVariable} is set, so the test must run.")
             : new IgnoreException(reason);
+
+    // Reads the code point at the end of a trace line, for example 23 in "secp256r1 (P-256) (23)".
+    private static bool TryReadCodePoint(string line, out int code)
+    {
+        code = 0;
+        int open = line.LastIndexOf('(');
+        return open >= 0 && line.EndsWith(")", StringComparison.Ordinal)
+            && int.TryParse(line.AsSpan(open + 1, line.Length - open - 2), NumberStyles.None, CultureInfo.InvariantCulture, out code);
+    }
 
     private static void WriteSelfSignedCertificate(string certificatePath, string keyPath)
     {
@@ -278,19 +375,48 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // s_server writes "ACCEPT <address>:<port>" when it listens, and "CIPHER is <suite>" after each handshake. Then it
     // copies the data of the client to stdout and its stdin to the client. A chunk on stdin that starts with a
     // command letter of s_server (for example 'Q', 'q', 'r' or 'P') is a command, so a reply must not start with one.
-    // With -trace, it also prints each TLS record. In a ServerHello, the key_share extension has the line
-    // "NamedGroup: <name> (<code>)" with the group that the server selected.
+    // With -trace, it also prints each TLS record, and the lines of a message are indented. In a ClientHello, the
+    // supported_groups extension has one line "<name> (<code>)" for each group; an empty line ends the message. In a
+    // ServerHello, the key_share extension has the line "NamedGroup: <name> (<code>)" with the group that the server
+    // selected. OpenSSL 3.0 and 3.5 print the same lines; for a group that the command does not know, the name is
+    // "UNKNOWN".
     private async Task ReadOutputAsync()
     {
         const string namedGroup = "NamedGroup: ";
         const string supportedGroups = "Supported groups: ";
         bool inServerHello = false;
+        bool inClientHello = false;
+        bool inSupportedGroups = false;
+        var offered = new List<int>();
         string line;
         try
         {
             while ((line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false)) is not null)
             {
-                if (line.StartsWith("ACCEPT ", StringComparison.Ordinal))
+                if (inClientHello && (line.Length == 0 || !char.IsWhiteSpace(line[0])))
+                {
+                    inClientHello = false;
+                    lock (clientHelloGroups)
+                    {
+                        clientHelloGroups.Add(offered.ToArray());
+                    }
+                }
+
+                string trimmed = line.TrimStart();
+                if (inClientHello)
+                {
+                    if (trimmed.StartsWith("extension_type=", StringComparison.Ordinal))
+                        inSupportedGroups = trimmed.StartsWith("extension_type=supported_groups(", StringComparison.Ordinal);
+                    else if (inSupportedGroups && TryReadCodePoint(trimmed, out int code))
+                        offered.Add(code);
+                }
+                else if (trimmed.StartsWith("ClientHello, ", StringComparison.Ordinal))
+                {
+                    inClientHello = true;
+                    inSupportedGroups = false;
+                    offered.Clear();
+                }
+                else if (line.StartsWith("ACCEPT ", StringComparison.Ordinal))
                 {
                     string port = line.Substring(line.LastIndexOf(':') + 1);
                     if (int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out int value))
@@ -315,18 +441,19 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
                 {
                     inServerHello = false;
                 }
-                else if (line.TrimStart().StartsWith("ServerHello, ", StringComparison.Ordinal))
+                else if (trimmed.StartsWith("ServerHello, ", StringComparison.Ordinal))
                 {
                     inServerHello = true;
                 }
-                else if (inServerHello && line.TrimStart().StartsWith(namedGroup, StringComparison.Ordinal))
+                else if (inServerHello && trimmed.StartsWith(namedGroup, StringComparison.Ordinal))
                 {
                     inServerHello = false;
-                    string group = line.TrimStart().Substring(namedGroup.Length);
-                    int code = group.IndexOf(" (", StringComparison.Ordinal);
+
+                    // A line with no code point records 0, so that a check of the group fails.
+                    TryReadCodePoint(trimmed, out int code);
                     lock (serverHelloGroups)
                     {
-                        serverHelloGroups.Add(code < 0 ? group : group.Substring(0, code));
+                        serverHelloGroups.Add(code);
                     }
                 }
             }

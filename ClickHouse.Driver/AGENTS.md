@@ -173,13 +173,18 @@ use. The suite asks the server for its version only when the variable is unset, 
 Do not set it to a version other than that of the server you point the suite at.
 
 The `PostQuantumTls` tests (`Http/PostQuantumTlsTests.cs`) use a local `openssl s_server`. They skip
-on an OS other than Linux, and when there is no `openssl` command. The cases with `X25519MLKEM768`
-also skip when the runtime OpenSSL or the `openssl` command is older than 3.5. The case with two
-groups reads the selected group from the handshake trace of `openssl s_server -trace`, and skips
-when the command has no trace. The test server reads an empty OpenSSL configuration file
-(`OPENSSL_CONF`), so the TLS policy of the machine applies only to the client. With
-`CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip. `tests-cloud.yml` and the
-`post-quantum-tls` job of `tests.yml` set it.
+on an OS other than Linux, and when there is no `openssl` command. A table in
+`Utilities/OpenSslTestServer.cs` says whether the client offers `X25519MLKEM768`, by the version of
+the runtime OpenSSL (3.5 and later: yes; older: no). One test reads the offer from the ClientHello
+and fails when it does not agree with the table: update the table then (or check the `Groups` line
+or crypto policy of the machine). On a runtime that the table marks "no", the hybrid cases check that
+the client does not connect to a server that accepts only `X25519MLKEM768`, and that it gets X25519
+from a server that accepts both. The hybrid cases skip when the `openssl` command is older than 3.5.
+Two tests read the handshake trace of `openssl s_server -trace`, and skip when the command has no
+trace. The test server reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy
+of the machine applies only to the client. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests
+fail instead of a skip, and so do the hybrid cases on a runtime that the table marks "no".
+`tests-cloud.yml` and the `post-quantum-tls` job of `tests.yml` set it.
 
 ### Table names
 
