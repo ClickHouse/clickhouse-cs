@@ -63,7 +63,24 @@ public class PostQuantumTlsTests
     [TestCase(true)]
     public async Task PingAsync_ServerAcceptsOnlyX25519_Connects(bool skipServerCertificateValidation)
     {
-        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", PingReply);
+        // Every runtime of the table sends an X25519 key share in its first ClientHello, so the server needs no
+        // HelloRetryRequest, which costs a round trip on each new connection.
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", PingReply, traceHandshakes: true);
+
+        using HttpClient httpClient = skipServerCertificateValidation ? null : CreateTrustingHttpClient(server);
+        using var client = CreateClient(server, httpClient);
+        bool connected = await client.PingAsync();
+
+        Assert.That(connected, Is.True, $"openssl s_server stderr:\n{server.Errors}");
+        Assert.That(server.ClientHelloGroups, Has.Count.EqualTo(1), "The server sent a HelloRetryRequest: the first ClientHello of the client has no X25519 key share.");
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task PingAsync_ServerAcceptsOnlyP256_Connects(bool skipServerCertificateValidation)
+    {
+        // A server that accepts only NIST groups (for example in FIPS mode) needs P-256 in the offer of the client.
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("P-256", PingReply);
 
         using HttpClient httpClient = skipServerCertificateValidation ? null : CreateTrustingHttpClient(server);
         using var client = CreateClient(server, httpClient);
@@ -148,12 +165,24 @@ public class PostQuantumTlsTests
     }
 
     [Test]
-    public void TableSaysHybrid_OpenSsl10_IsTheOldestRow()
+    public void TableSaysHybrid_OpenSsl111_IsTheOldestRow()
     {
-        bool tableSaysHybrid = OpenSslTestServer.TableSaysHybrid(0x10000000L, out string row);
+        bool tableSaysHybrid = OpenSslTestServer.TableSaysHybrid(0x1010100FL, out string row);
 
         Assert.That(tableSaysHybrid, Is.False, row);
-        Assert.That(row, Does.StartWith("runtime OpenSSL 1.0.0 (0x10000000): no"));
+        Assert.That(row, Does.StartWith("runtime OpenSSL 1.1.1 (0x1010100F): no"));
+    }
+
+    // The test server accepts only TLS 1.3, so the tests skip on OpenSSL 1.0 and 1.1.0. A version below 1.0 is not a
+    // release, so the tests run and the table check fails on it.
+    [TestCase(0x1000214FL, true)]
+    [TestCase(0x1010007FL, true)]
+    [TestCase(0x1010100FL, false)]
+    [TestCase(0x30000020L, false)]
+    [TestCase(0L, false)]
+    public void HasNoTls13_OpenSslVersion_IsTrueOnlyForReleasesBefore111(long version, bool expected)
+    {
+        Assert.That(OpenSslTestServer.HasNoTls13(version), Is.EqualTo(expected));
     }
 
     // With no HTTP client, the client makes its own handler with SkipServerCertificateValidation.

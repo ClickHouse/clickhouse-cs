@@ -17,13 +17,17 @@ namespace ClickHouse.Driver.Tcp.Tests.Client;
 /// <c>openssl</c> command of 3.5 or later, and skip where it is older (see
 /// <see cref="OpenSslTestServer.RequiredVariable"/>). On a runtime that the table marks "no", they check that the client
 /// does not negotiate the hybrid group. The options come from <see cref="ClickHouseTcpConnectionStringBuilder.ToOptions"/>.
+/// Each case runs with <see cref="ClickHouseTcpConnectionStringBuilder.TlsCaCertificatePath"/>, and with no CA option
+/// (the trust of the machine, as on ClickHouse Cloud) and a <see cref="ClickHouseTcpClientOptions.ConfigureTls"/>
+/// callback that trusts only the certificate of the test server.
 /// </summary>
 [TestFixture]
 [Category("PostQuantumTls")]
 public class PostQuantumTlsTests
 {
-    [Test]
-    public async Task CreateAsync_DefaultSettings_OffersHybridAsTheSupportTableSays()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CreateAsync_DefaultSettings_OffersHybridAsTheSupportTableSays(bool trustThroughCallback)
     {
         // Every runtime of the table offers X25519, so the handshake completes, and the first ClientHello is the
         // default offer of the client. The trace gives the code points, so an openssl command that is older than the
@@ -32,7 +36,7 @@ public class PostQuantumTlsTests
         await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", hello, traceHandshakes: true);
         bool tableSaysHybrid = OpenSslTestServer.TableSaysHybrid(out string row);
 
-        using var factory = CreateFactory(server);
+        using var factory = CreateFactory(server, trustThroughCallback);
         using (ClickHouseTcpConnection connection = await ConnectAsync(factory, server))
         {
             Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
@@ -54,25 +58,44 @@ public class PostQuantumTlsTests
         }
     }
 
-    [Test]
-    public async Task CreateAsync_ServerAcceptsOnlyX25519_ReachesReady()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CreateAsync_ServerAcceptsOnlyX25519_ReachesReady(bool trustThroughCallback)
     {
         // The server answers the native Hello inside the tunnel, so the connection completes as against ClickHouse.
+        // Every runtime of the table sends an X25519 key share in its first ClientHello, so the server needs no
+        // HelloRetryRequest, which costs a round trip on each new connection.
         byte[] hello = await FakeConnectionFactory.ServerHelloBytesAsync(CancellationToken.None);
-        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", hello);
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", hello, traceHandshakes: true);
 
-        using var factory = CreateFactory(server);
+        using var factory = CreateFactory(server, trustThroughCallback);
         using ClickHouseTcpConnection connection = await ConnectAsync(factory, server);
 
         Assert.Multiple(() =>
         {
             Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
             Assert.That(connection.Server.ServerName, Is.EqualTo("ClickHouse"));
+            Assert.That(server.ClientHelloGroups, Has.Count.EqualTo(1), "The server sent a HelloRetryRequest: the first ClientHello of the client has no X25519 key share.");
         });
     }
 
-    [Test]
-    public async Task CreateAsync_ServerAcceptsOnlyHybrid_ReachesReadyIfTheRuntimeOffersHybrid()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CreateAsync_ServerAcceptsOnlyP256_ReachesReady(bool trustThroughCallback)
+    {
+        // A server that accepts only NIST groups (for example in FIPS mode) needs P-256 in the offer of the client.
+        byte[] hello = await FakeConnectionFactory.ServerHelloBytesAsync(CancellationToken.None);
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("P-256", hello);
+
+        using var factory = CreateFactory(server, trustThroughCallback);
+        using ClickHouseTcpConnection connection = await ConnectAsync(factory, server);
+
+        Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CreateAsync_ServerAcceptsOnlyHybrid_ReachesReadyIfTheRuntimeOffersHybrid(bool trustThroughCallback)
     {
         byte[] hello = await FakeConnectionFactory.ServerHelloBytesAsync(CancellationToken.None);
         await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519MLKEM768", hello);
@@ -80,7 +103,7 @@ public class PostQuantumTlsTests
         if (!tableSaysHybrid)
             OpenSslTestServer.FailIfHybridIsRequired(row);
 
-        using var factory = CreateFactory(server);
+        using var factory = CreateFactory(server, trustThroughCallback);
         if (tableSaysHybrid)
         {
             using ClickHouseTcpConnection connection = await ConnectAsync(factory, server);
@@ -112,8 +135,9 @@ public class PostQuantumTlsTests
         }
     }
 
-    [Test]
-    public async Task CreateAsync_ServerAcceptsClassicalAndHybrid_NegotiatesHybridIfTheRuntimeOffersIt()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CreateAsync_ServerAcceptsClassicalAndHybrid_NegotiatesHybridIfTheRuntimeOffersIt(bool trustThroughCallback)
     {
         // The server lists X25519 and P-256 first and selects the group of the first key share of the client that it
         // accepts. So it selects X25519MLKEM768 only if the client sends that key share first. A client that prefers a
@@ -127,7 +151,7 @@ public class PostQuantumTlsTests
         if (!tableSaysHybrid)
             OpenSslTestServer.FailIfHybridIsRequired(row);
 
-        using var factory = CreateFactory(server);
+        using var factory = CreateFactory(server, trustThroughCallback);
         using (ClickHouseTcpConnection connection = await ConnectAsync(factory, server))
         {
             Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
@@ -164,25 +188,58 @@ public class PostQuantumTlsTests
     }
 
     [Test]
-    public void TableSaysHybrid_OpenSsl10_IsTheOldestRow()
+    public void TableSaysHybrid_OpenSsl111_IsTheOldestRow()
     {
-        bool tableSaysHybrid = OpenSslTestServer.TableSaysHybrid(0x10000000L, out string row);
+        bool tableSaysHybrid = OpenSslTestServer.TableSaysHybrid(0x1010100FL, out string row);
 
         Assert.That(tableSaysHybrid, Is.False, row);
-        Assert.That(row, Does.StartWith("runtime OpenSSL 1.0.0 (0x10000000): no"));
+        Assert.That(row, Does.StartWith("runtime OpenSSL 1.1.1 (0x1010100F): no"));
+    }
+
+    // The test server accepts only TLS 1.3, so the tests skip on OpenSSL 1.0 and 1.1.0. A version below 1.0 is not a
+    // release, so the tests run and the table check fails on it.
+    [TestCase(0x1000214FL, true)]
+    [TestCase(0x1010007FL, true)]
+    [TestCase(0x1010100FL, false)]
+    [TestCase(0x30000020L, false)]
+    [TestCase(0L, false)]
+    public void HasNoTls13_OpenSslVersion_IsTrueOnlyForReleasesBefore111(long version, bool expected)
+    {
+        Assert.That(OpenSslTestServer.HasNoTls13(version), Is.EqualTo(expected));
     }
 
     // The options come from the connection-string builder, as for a user of the client. The connection pool of
-    // ClickHouseTcpClient is not used.
-    private static TcpConnectionFactory CreateFactory(OpenSslTestServer server) => new(new ClickHouseTcpConnectionStringBuilder
+    // ClickHouseTcpClient is not used. With trustThroughCallback, the CA option is not set, so the client takes the
+    // trust of the machine, as on ClickHouse Cloud; a ConfigureTls callback adds only a check that trusts the
+    // certificate of the test server. Without it, TlsCaCertificatePath pins that certificate.
+    private static TcpConnectionFactory CreateFactory(OpenSslTestServer server, bool trustThroughCallback)
     {
-        Host = "127.0.0.1",
-        Port = server.Port,
-        UseTls = true,
-        TlsServerName = OpenSslTestServer.ServerName,
-        TlsCaCertificatePath = server.CertificatePath,
-        DialTimeout = TimeSpan.FromSeconds(30),
-    }.ToOptions());
+        ClickHouseTcpClientOptions options = new ClickHouseTcpConnectionStringBuilder
+        {
+            Host = "127.0.0.1",
+            Port = server.Port,
+            UseTls = true,
+            TlsServerName = OpenSslTestServer.ServerName,
+            TlsCaCertificatePath = trustThroughCallback ? null : server.CertificatePath,
+            DialTimeout = TimeSpan.FromSeconds(30),
+        }.ToOptions();
+        if (trustThroughCallback)
+        {
+            byte[] trusted = server.CertificateData;
+            var configure = options.ConfigureTls;
+            options = options with
+            {
+                ConfigureTls = tls =>
+                {
+                    configure?.Invoke(tls);
+                    tls.RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                        certificate is not null && certificate.GetRawCertData().AsSpan().SequenceEqual(trusted);
+                },
+            };
+        }
+
+        return new TcpConnectionFactory(options);
+    }
 
     private static async Task<ClickHouseTcpConnection> ConnectAsync(TcpConnectionFactory factory, OpenSslTestServer server)
     {

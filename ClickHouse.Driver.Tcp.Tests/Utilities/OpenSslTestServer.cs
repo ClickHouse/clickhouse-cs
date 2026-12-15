@@ -39,6 +39,9 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // OPENSSL_VERSION_NUMBER of OpenSSL 3.5.0, the first release with ML-KEM.
     private const long OpenSsl35 = 0x30500000;
 
+    // OPENSSL_VERSION_NUMBER of OpenSSL 1.1.1, the first release with TLS 1.3.
+    private const long OpenSsl111 = 0x10101000;
+
     // OPENSSL_VERSION_NUMBER of OpenSSL 1.0.0. A .NET runtime on Linux loads no older OpenSSL.
     private const long OpenSsl10 = 0x10000000;
 
@@ -58,13 +61,14 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // Whether .NET on Linux offers X25519MLKEM768 with its default settings, by the version of the OpenSSL that the
     // runtime loads: the first row whose minimum version the runtime has. .NET sets no key-exchange groups, so the
     // default groups of OpenSSL apply. A test compares this table with the ClientHello of the client, so a change of
-    // the runtime (for example a backport of ML-KEM to an older OpenSSL) fails until the table is updated. A version
-    // below the last row is not an OpenSSL release that the table knows. The tests that read the table fail on it:
-    // a "no" would let a runtime with the hybrid group turned off pass the hybrid checks with a classical group.
+    // the runtime (for example a backport of ML-KEM to an older OpenSSL) fails until the table is updated. The tests
+    // need TLS 1.3, so the table starts at OpenSSL 1.1.1, and they skip on OpenSSL 1.0 and 1.1.0. A version below 1.0
+    // is not an OpenSSL release that the table knows. The tests that read the table fail on it: a "no" would let a
+    // runtime with the hybrid group turned off pass the hybrid checks with a classical group.
     private static readonly (long MinimumVersion, bool OffersHybrid, string Reason)[] HybridSupport =
     {
         (OpenSsl35, true, "OpenSSL 3.5 and later offer X25519MLKEM768 by default"),
-        (OpenSsl10, false, "OpenSSL 1.0 to 3.4 have no ML-KEM"),
+        (OpenSsl111, false, "OpenSSL 1.1.1 to 3.4 have no ML-KEM"),
     };
 
     private readonly Process process;
@@ -205,6 +209,14 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// Gets whether an OpenSSL is a release that has no TLS 1.3 (1.0 and 1.1.0), so that the tests cannot run on it. A
+    /// version below 1.0 is not a release: the tests run, and the table check fails on it.
+    /// </summary>
+    /// <param name="version">The <c>OPENSSL_VERSION_NUMBER</c> of the OpenSSL.</param>
+    /// <returns><c>true</c> if the OpenSSL is 1.0 or 1.1.0.</returns>
+    internal static bool HasNoTls13(long version) => version >= OpenSsl10 && version < OpenSsl111;
+
+    /// <summary>
     /// Fails the test when <see cref="RequiredVariable"/> is set: the CI lanes that set it must run the hybrid checks,
     /// so they need a runtime that the table marks "yes".
     /// </summary>
@@ -217,8 +229,8 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
 
     /// <summary>
     /// Starts a server that accepts only <paramref name="groups"/>. Skips the test when this machine cannot run it: not
-    /// Linux, no <c>openssl</c> command, or an <c>openssl</c> command that cannot set the groups (one older than 3.5
-    /// for an ML-KEM group) or cannot trace the handshakes.
+    /// Linux, a runtime OpenSSL with no TLS 1.3, no <c>openssl</c> command, or an <c>openssl</c> command that cannot
+    /// set the groups (one older than 3.5 for an ML-KEM group) or cannot trace the handshakes.
     /// </summary>
     /// <param name="groups">The key-exchange groups that the server accepts, as OpenSSL names them, separated by
     /// colons.</param>
@@ -231,6 +243,10 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         // On Windows and macOS, .NET does not use OpenSSL for TLS.
         if (!OperatingSystem.IsLinux())
             throw Unsupported("The test needs Linux, where .NET uses the system OpenSSL for TLS.");
+
+        // The server accepts only TLS 1.3.
+        if (HasNoTls13(SafeEvpPKeyHandle.OpenSslVersion))
+            throw Unsupported($"The runtime OpenSSL (0x{SafeEvpPKeyHandle.OpenSslVersion:X}) has no TLS 1.3, which the test server needs.");
 
         string directory = Path.Combine(Path.GetTempPath(), $"openssl-test-server-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
