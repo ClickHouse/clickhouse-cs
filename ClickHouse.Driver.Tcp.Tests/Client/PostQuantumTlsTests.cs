@@ -13,8 +13,9 @@ namespace ClickHouse.Driver.Tcp.Tests.Client;
 /// server that accepts only one group, and to a server that accepts classical groups and the hybrid post-quantum group.
 /// A change in the client or in the platform that removes the hybrid group, or that prefers a classical group to it,
 /// fails here. A table in <see cref="OpenSslTestServer"/> says on which runtime OpenSSL the client offers
-/// X25519MLKEM768, and one test compares it with the ClientHello of the client. The hybrid cases need an
-/// <c>openssl</c> command of 3.5 or later, and skip where it is older (see
+/// X25519MLKEM768, and one test compares it with the ClientHello of the client. The tests read the ClientHellos from
+/// the trace of the server, and one test checks that reader with the known ClientHellos of <c>openssl s_client</c>.
+/// The hybrid cases need an <c>openssl</c> command of 3.5 or later, and skip where it is older (see
 /// <see cref="OpenSslTestServer.RequiredVariable"/>). On a runtime that the table marks "no", they check that the client
 /// does not negotiate the hybrid group. The options come from <see cref="ClickHouseTcpConnectionStringBuilder.ToOptions"/>.
 /// Each case runs with each <see cref="Trust"/>: <see cref="ClickHouseTcpConnectionStringBuilder.TlsCaCertificatePath"/>,
@@ -180,6 +181,41 @@ public class PostQuantumTlsTests
         {
             Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { OpenSslTestServer.X25519 }), $"The hybrid support table in OpenSslTestServer says \"{row}\". Groups of the client: {groups}");
         }
+    }
+
+    [Test]
+    public async Task Trace_OpenSslClientsWithKnownGroups_RecordsEachHelloInOrder()
+    {
+        // The other tests read the groups of the client from the trace, so this test checks the reader of the trace
+        // with openssl s_client, which offers exactly the groups that it gets, in that order. The lists differ, have
+        // more than three groups, and have groups that no other test names. So a reader that mixes the ClientHellos of
+        // two connections, keeps only the groups that the tests name, or keeps only the first groups fails. The last
+        // client sends its key share for X448, which the server does not accept, so the server sends a
+        // HelloRetryRequest and gets a second ClientHello with the same groups.
+        // The server gets no reply to send. s_client does not wait for one, and a reply that is still in the input of
+        // s_server when the next client connects starts that handshake inside a write, which prints no end of the
+        // handshake for WaitForHandshakesAsync.
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", Array.Empty<byte>(), traceHandshakes: true);
+
+        await server.ConnectOpenSslClientAsync("X25519:X448:P-521:ffdhe8192");
+        await server.ConnectOpenSslClientAsync("X25519:ffdhe3072:P-384:P-256:X448");
+        await server.ConnectOpenSslClientAsync("X448:P-384:X25519:ffdhe2048");
+
+        string recorded = string.Join(" | ", server.ClientHelloGroups.Select(offer => string.Join(", ", offer)));
+        Assert.That(await server.WaitForHandshakesAsync(3), Is.True, $"The reader of the trace did not see the end of three handshakes. ClientHellos: {recorded}. ServerHello groups: {string.Join(", ", server.ServerHelloGroups)}. openssl s_server stderr:\n{server.Errors}");
+
+        // The code points: X25519 29, X448 30, P-256 23, P-384 24, P-521 25, ffdhe2048 256, ffdhe3072 257, ffdhe8192 260.
+        Assert.Multiple(() =>
+        {
+            Assert.That(server.ClientHelloGroups, Is.EqualTo(new[]
+            {
+                new[] { 29, 30, 25, 260 },
+                new[] { 29, 257, 24, 23, 30 },
+                new[] { 30, 24, 29, 256 },
+                new[] { 30, 24, 29, 256 },
+            }));
+            Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { 29, 29, 29, 29 }));
+        });
     }
 
     // A number that is not an OpenSSL release that the table knows fails every test that reads the table. A "no" for

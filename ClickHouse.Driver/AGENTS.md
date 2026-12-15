@@ -187,11 +187,13 @@ is older than 3.5. Each case runs on the HTTP client factory that the client mak
 (`DefaultPoolHttpClientFactory`), with certificate validation (the test checks that the factory set
 no certificate validation callback, and adds one that trusts only the certificate of the test
 server, on the handler of that factory) and with `SkipServerCertificateValidation`. The tests that
-read the handshake trace of `openssl s_server -trace` skip when the command has no trace. The test
-server reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the machine
-applies only to the client. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of
-a skip, and so do the hybrid cases on a runtime that the table marks "no". `tests-cloud.yml` and the
-`post-quantum-tls` job of `tests.yml` set it.
+read the handshake trace of `openssl s_server -trace` skip when the command has no trace. One test
+checks the reader of that trace: `openssl s_client` connects with known group lists, and the test
+expects each ClientHello exactly. The test server reads an empty OpenSSL configuration file
+(`OPENSSL_CONF`), so the TLS policy of the machine applies only to the client. With
+`CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip, and so do the hybrid
+cases on a runtime that the table marks "no". `tests-cloud.yml` and the `post-quantum-tls` job of
+`tests.yml` set it.
 
 ### Table names
 

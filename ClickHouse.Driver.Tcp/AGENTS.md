@@ -133,10 +133,12 @@ the client come from `ClickHouseTcpConnectionStringBuilder.ToOptions()`. Each ca
 a `ConfigureTls` callback that trusts only the certificate of the test server (it checks first that
 the client set no certificate validation callback), and with `TlsAllowInvalidCertificates`. The
 tests that read the handshake trace of `openssl s_server -trace` skip when the command has no trace.
-The test server reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the
-machine applies only to the client. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail
-instead of a skip, and so do the hybrid cases on a runtime that the table marks "no".
-`tests-cloud-tcp.yml` and the `post-quantum-tls-tcp` job of `tests-tcp.yml` set it.
+One test checks the reader of that trace: `openssl s_client` connects with known group lists, and
+the test expects each ClientHello exactly. The test server reads an empty OpenSSL configuration file
+(`OPENSSL_CONF`), so the TLS policy of the machine applies only to the client. With
+`CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip, and so do the hybrid
+cases on a runtime that the table marks "no". `tests-cloud-tcp.yml` and the `post-quantum-tls-tcp`
+job of `tests-tcp.yml` set it.
 
 ### ClickHouse Cloud
 - `CLICKHOUSE_TEST_ENVIRONMENT=cloud` marks a Cloud run (`TcpServerFixture.IsCloud`). Without it,

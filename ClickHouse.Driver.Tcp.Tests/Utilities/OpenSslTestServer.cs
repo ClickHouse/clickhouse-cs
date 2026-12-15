@@ -8,6 +8,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace ClickHouse.Driver.Tcp.Tests.Utilities;
@@ -80,6 +81,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     private readonly List<int[]> clientHelloGroups = new();
     private readonly TaskCompletionSource<int> listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task output;
+    private int handshakes;
 
     private OpenSslTestServer(Process process, string directory, string certificatePath, byte[] certificateData, byte[] reply)
     {
@@ -175,6 +177,85 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Waits until the reader of the output has read the end of <paramref name="count"/> handshakes, at most for the
+    /// start-up timeout. The trace of a handshake comes before its end, so then the reader has recorded its
+    /// ClientHellos and ServerHellos.
+    /// </summary>
+    /// <param name="count">The number of handshakes, from the start of the server.</param>
+    /// <returns><c>true</c> if the reader has read the end of that many handshakes.</returns>
+    internal async Task<bool> WaitForHandshakesAsync(int count)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (Volatile.Read(ref handshakes) < count)
+        {
+            if (elapsed.Elapsed >= StartTimeout)
+                return false;
+            await Task.Delay(50).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Connects <c>openssl s_client</c> to the server once, and waits until it ends. The command offers exactly
+    /// <paramref name="groups"/>, in this order, with a key share for the first group only. The tests of the client read
+    /// its groups from the trace of the server, so a test of the reader of the trace uses this known offer.
+    /// </summary>
+    /// <param name="groups">The groups that the command offers, as OpenSSL names them, separated by colons.</param>
+    internal async Task ConnectOpenSslClientAsync(string groups)
+    {
+        var startInfo = new ProcessStartInfo("openssl")
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (string argument in new[] { "s_client", "-connect", $"127.0.0.1:{Port}", "-tls1_3", "-groups", groups, "-servername", HostName })
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        // The empty configuration file of the server, so that the TLS policy of the machine does not change the offer.
+        startInfo.Environment["OPENSSL_CONF"] = Path.Combine(directory, "openssl.cnf");
+
+        using Process client = Process.Start(startInfo);
+        try
+        {
+            // s_client reads its input only after the handshake, and ends at the end of its input.
+            client.StandardInput.Close();
+            Task<string> stdout = client.StandardOutput.ReadToEndAsync();
+            Task<string> stderr = client.StandardError.ReadToEndAsync();
+            try
+            {
+                await Task.WhenAll(client.WaitForExitAsync(), stdout, stderr).WaitAsync(StartTimeout).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                try
+                {
+                    client.Kill(entireProcessTree: true);
+                }
+                catch (InvalidOperationException)
+                {
+                    // The process exited on its own.
+                }
+
+                throw new AssertionException($"openssl s_client -groups {groups} did not end in {StartTimeout.TotalSeconds} s.");
+            }
+
+            if (client.ExitCode != 0)
+                throw new AssertionException($"openssl s_client -groups {groups} ended with exit code {client.ExitCode}:{Environment.NewLine}{stderr.Result}");
+        }
+        finally
+        {
+            // Process.Dispose does not close a redirected stream that this method read.
+            client.StandardOutput.Dispose();
+            client.StandardError.Dispose();
+        }
     }
 
     /// <summary>
@@ -462,6 +543,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
                 }
                 else if (line.StartsWith("CIPHER is ", StringComparison.Ordinal))
                 {
+                    Interlocked.Increment(ref handshakes);
                     Stream input = process.StandardInput.BaseStream;
                     await input.WriteAsync(reply).ConfigureAwait(false);
                     await input.FlushAsync().ConfigureAwait(false);
