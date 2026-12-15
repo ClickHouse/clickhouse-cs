@@ -152,6 +152,26 @@ public class PostQuantumTlsTests
         }
     }
 
+    // A version that is not an OpenSSL release that the table knows fails every test that reads the table. A "no" for
+    // it would let a runtime with the hybrid group turned off pass the hybrid cases with a classical group.
+    [TestCase(0L)]
+    [TestCase(-1L)]
+    [TestCase(0x0FFFFFFFL)]
+    public void TableSaysHybrid_VersionBelowEveryRow_FailsAndSaysToUpdateTheTable(long version)
+    {
+        var exception = Assert.Throws<AssertionException>(() => OpenSslTestServer.TableSaysHybrid(version, out _));
+        Assert.That(exception.Message, Does.Contain("Update the table"));
+    }
+
+    [Test]
+    public void TableSaysHybrid_OpenSsl10_IsTheOldestRow()
+    {
+        bool tableSaysHybrid = OpenSslTestServer.TableSaysHybrid(0x10000000L, out string row);
+
+        Assert.That(tableSaysHybrid, Is.False, row);
+        Assert.That(row, Does.StartWith("runtime OpenSSL 1.0.0 (0x10000000): no"));
+    }
+
     // The options come from the connection-string builder, as for a user of the client. The connection pool of
     // ClickHouseTcpClient is not used.
     private static TcpConnectionFactory CreateFactory(OpenSslTestServer server) => new(new ClickHouseTcpConnectionStringBuilder

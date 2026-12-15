@@ -39,6 +39,9 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // OPENSSL_VERSION_NUMBER of OpenSSL 3.5.0, the first release with ML-KEM.
     private const long OpenSsl35 = 0x30500000;
 
+    // OPENSSL_VERSION_NUMBER of OpenSSL 1.0.0. A .NET runtime on Linux loads no older OpenSSL.
+    private const long OpenSsl10 = 0x10000000;
+
     // The result of a server that closed its output before it printed its port.
     private const int Exited = -1;
 
@@ -55,11 +58,13 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // Whether .NET on Linux offers X25519MLKEM768 with its default settings, by the version of the OpenSSL that the
     // runtime loads: the first row whose minimum version the runtime has. .NET sets no key-exchange groups, so the
     // default groups of OpenSSL apply. A test compares this table with the ClientHello of the client, so a change of
-    // the runtime (for example a backport of ML-KEM to an older OpenSSL) fails until the table is updated.
+    // the runtime (for example a backport of ML-KEM to an older OpenSSL) fails until the table is updated. A version
+    // below the last row is not an OpenSSL release that the table knows. The tests that read the table fail on it:
+    // a "no" would let a runtime with the hybrid group turned off pass the hybrid checks with a classical group.
     private static readonly (long MinimumVersion, bool OffersHybrid, string Reason)[] HybridSupport =
     {
         (OpenSsl35, true, "OpenSSL 3.5 and later offer X25519MLKEM768 by default"),
-        (0, false, "OpenSSL before 3.5 has no ML-KEM"),
+        (OpenSsl10, false, "OpenSSL 1.0 to 3.4 have no ML-KEM"),
     };
 
     private readonly Process process;
@@ -173,19 +178,30 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// </summary>
     /// <param name="row">The row of the table, with the OpenSSL version of the runtime, for a failure message.</param>
     /// <returns><c>true</c> if the table says that the client offers X25519MLKEM768.</returns>
-    internal static bool TableSaysHybrid(out string row)
+    /// <exception cref="AssertionException">The table has no row for the OpenSSL version of the runtime.</exception>
+    internal static bool TableSaysHybrid(out string row) => TableSaysHybrid(SafeEvpPKeyHandle.OpenSslVersion, out row);
+
+    /// <summary>Gets whether the table <c>HybridSupport</c> says that the client offers X25519MLKEM768 on an OpenSSL.</summary>
+    /// <param name="version">The <c>OPENSSL_VERSION_NUMBER</c> of the OpenSSL.</param>
+    /// <param name="row">The row of the table, with the OpenSSL version, for a failure message.</param>
+    /// <returns><c>true</c> if the table says that the client offers X25519MLKEM768.</returns>
+    /// <exception cref="AssertionException">The table has no row for <paramref name="version"/>.</exception>
+    internal static bool TableSaysHybrid(long version, out string row)
     {
-        long version = SafeEvpPKeyHandle.OpenSslVersion;
+        // OPENSSL_VERSION_NUMBER is 0xMNN00PP0 (major, minor, patch) from OpenSSL 3.0, and 0xMNNFFPPS before it.
+        string name = version >= 0x30000000
+            ? $"{version >> 28}.{(version >> 20) & 0xFF}.{(version >> 4) & 0xFF}"
+            : $"{version >> 28}.{(version >> 20) & 0xFF}.{(version >> 12) & 0xFF}";
         foreach ((long minimumVersion, bool offersHybrid, string reason) in HybridSupport)
         {
             if (version >= minimumVersion)
             {
-                row = $"runtime OpenSSL {version >> 28}.{(version >> 20) & 0xFF}.{(version >> 4) & 0xFF}: {(offersHybrid ? "yes" : "no")}, {reason}";
+                row = $"runtime OpenSSL {name} (0x{version:X}): {(offersHybrid ? "yes" : "no")}, {reason}";
                 return offersHybrid;
             }
         }
 
-        throw new InvalidOperationException("The last row of the hybrid support table must match every version.");
+        throw new AssertionException($"The hybrid support table in OpenSslTestServer has no row for the runtime OpenSSL version 0x{version:X}. Update the table: add a row that says whether this OpenSSL offers X25519MLKEM768.");
     }
 
     /// <summary>
