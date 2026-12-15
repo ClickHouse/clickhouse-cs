@@ -68,8 +68,9 @@ public class PostQuantumTlsTests
         using var client = new ClickHouseTcpClient($"Host=127.0.0.1;Port={server.Port};UseTls=true");
         Exception exception = Assert.CatchAsync(async () => await client.GetServerInfoAsync(), "The client accepted the certificate of the test server, which the machine does not trust.");
 
-        // The client checks the certificate after its Finished, so the server ends the handshake. s_server writes its
-        // output in blocks, and the end of the handshake sends the trace to the reader.
+        // .NET 6 to 10 check the certificate after their Finished, so the server ends the handshake. s_server writes its
+        // output in blocks, and the end of the handshake sends the trace to the reader. .NET 11 checks the certificate
+        // inside the handshake, so there this case fails at the wait.
         bool ended = await server.WaitForHandshakesAsync(1);
         AssertRefusedTheCertificateAfterX25519(server, exception, ended);
         AssertOfferAgreesWithTheTable(server.ClientHelloGroups[0], tableSaysHybrid, row);
@@ -243,10 +244,10 @@ public class PostQuantumTlsTests
         // group (a backport) passes the table check. No CI runner has such an older command, so this is an excerpt of a
         // real trace: openssl 3.0.2 s_server -groups X25519 -trace, for openssl 3.5.5 s_client -groups
         // X25519MLKEM768:X25519:P-256, up to the second ServerHello. It keeps each record and its header (also the
-        // ChangeCipherSpec record of the client, which has no message), the ClientHello extensions with lines that end
-        // with a number, and the key_share of each ServerHello; other lines of the messages are left out, and the long
-        // hex values are cut. The client sends its key share for X25519MLKEM768, so the server sends a
-        // HelloRetryRequest for X25519.
+        // ChangeCipherSpec record of the client, which has no message), the ClientHello extensions with entries that
+        // end with a number in parentheses (of signature_algorithms, only two entries), and the key_share of each
+        // ServerHello; other lines of the messages are left out, and the long hex values are cut. The client sends its
+        // key share for X25519MLKEM768, so the server sends a HelloRetryRequest for X25519.
         var trace = new OpenSslTestServer.HandshakeTrace();
         foreach (string line in OpenSsl30TraceOfAHybridOffer.ReplaceLineEndings("\n").Split('\n'))
         {
@@ -447,7 +448,7 @@ public class PostQuantumTlsTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(handshakeEnded, Is.True, $"The server did not end a TLS handshake, so the client did not get to the check of the certificate: {exception}{Environment.NewLine}openssl s_server stderr:{Environment.NewLine}{server.Errors}");
+            Assert.That(handshakeEnded, Is.True, $"openssl s_server printed no end of a TLS handshake in 10 s: the client sent no Finished. The cause can be a TLS version or a group that the server refuses, or a .NET that checks the certificate inside the handshake (.NET 11 does). {exception}{Environment.NewLine}openssl s_server stderr:{Environment.NewLine}{server.Errors}");
             Assert.That(certificate, Is.True, $"The connection did not fail on the certificate: {exception}{Environment.NewLine}openssl s_server stderr:{Environment.NewLine}{server.Errors}");
             Assert.That(server.ClientHelloGroups, Has.Count.EqualTo(1), "The server got a ClientHello count other than one: one connection, with an X25519 key share in its first ClientHello.");
             Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { OpenSslTestServer.X25519 }), "The key exchange with X25519 did not take place before the certificate.");

@@ -587,6 +587,8 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             }
             else if (line is "Sent Record" or "Received Record" or "Sent TLS Record" or "Received TLS Record")
             {
+                // A guard: a ServerHello with no key_share (not TLS 1.3) ends at its record, so that a NamedGroup line
+                // later in the output is not taken as its group.
                 inServerHello = false;
             }
             else if (trimmed.StartsWith("ServerHello, ", StringComparison.Ordinal))
