@@ -14,8 +14,9 @@ using System.Threading.Tasks;
 namespace ClickHouse.Driver.Tcp.Tests.Utilities;
 
 /// <summary>
-/// A TLS 1.3 server on loopback that accepts only the given key-exchange groups: <c>openssl s_server</c> with
-/// <c>-groups</c>. .NET has no API to limit the groups of a server, so an in-process <c>SslStream</c> cannot do this.
+/// A TLS 1.3 server (or a TLS 1.2 server) on loopback that accepts only the given key-exchange groups:
+/// <c>openssl s_server</c> with <c>-groups</c>. .NET has no API to limit the groups of a server, so an in-process
+/// <c>SslStream</c> cannot do this.
 /// The server reads an empty OpenSSL configuration file, so the TLS policy of the machine (for example
 /// <c>Options = ServerPreference</c>) applies only to the client under test.
 /// After each handshake, the server sends the reply bytes to the client. The HTTP suite has the same helper.
@@ -27,7 +28,8 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// does a hybrid check on a runtime that the hybrid support table marks "no". The CI lanes that must have
     /// post-quantum TLS set it. When it is <c>classical</c>, only a test whose server needs an ML-KEM group that the
     /// <c>openssl</c> command cannot set is skipped, and every other test that this machine cannot run fails. The CI
-    /// lanes with an older OpenSSL set it, so that the table check and the classical cases still run there.
+    /// lanes with an older OpenSSL set it, so that the table check and the classical cases still run there. Then the
+    /// tests that read the table also fail on a runtime that the table marks "yes": such a lane checks the "no" row.
     /// </summary>
     internal const string RequiredVariable = "CLICKHOUSE_TEST_REQUIRE_PQ_TLS";
 
@@ -247,22 +249,42 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// </summary>
     /// <param name="row">The row of the table, with the OpenSSL version of the runtime, for a failure message.</param>
     /// <returns><c>true</c> if the table says that the client offers X25519MLKEM768.</returns>
-    /// <exception cref="AssertionException">The table has no row for the OpenSSL version of the runtime.</exception>
+    /// <exception cref="AssertionException">The table has no row for the OpenSSL version of the runtime, or
+    /// <see cref="RequiredVariable"/> is <c>classical</c> and the table marks the runtime "yes".</exception>
     /// <exception cref="InvalidOperationException">The OS is not Linux.</exception>
     internal static bool TableSaysHybrid(out string row)
     {
         if (!OperatingSystem.IsLinux())
             throw new InvalidOperationException("The hybrid support table is for .NET on Linux. Call it after StartOrSkipAsync, which skips a test on another OS.");
 
-        return TableSaysHybrid(SafeEvpPKeyHandle.OpenSslVersion, out row);
+        return TableSaysHybrid(SafeEvpPKeyHandle.OpenSslVersion, Requirement, out row);
     }
 
-    /// <summary>Gets whether the table <c>HybridSupport</c> says that the client offers X25519MLKEM768 on an OpenSSL.</summary>
+    /// <summary>
+    /// Gets whether the table <c>HybridSupport</c> says that the client offers X25519MLKEM768 on an OpenSSL, in a CI
+    /// lane with the value <paramref name="requirement"/> of <see cref="RequiredVariable"/>. The lanes that set it to
+    /// <c>classical</c> are the ones that check the "no" row, so there a "yes" row fails: such a lane would check no
+    /// "no" row, with no failure. (A <c>true</c> lane on a runtime with the "no" row fails in the hybrid cases, in
+    /// <see cref="FailIfHybridIsRequired"/>.)
+    /// </summary>
     /// <param name="version">The <c>OPENSSL_VERSION_NUMBER</c> of the OpenSSL.</param>
+    /// <param name="requirement">The value of <see cref="RequiredVariable"/>.</param>
     /// <param name="row">The row of the table, with the OpenSSL version, for a failure message.</param>
     /// <returns><c>true</c> if the table says that the client offers X25519MLKEM768.</returns>
-    /// <exception cref="AssertionException">The table has no row for <paramref name="version"/>.</exception>
-    internal static bool TableSaysHybrid(long version, out string row)
+    /// <exception cref="AssertionException">The table has no row for <paramref name="version"/>, or
+    /// <paramref name="requirement"/> is <c>classical</c> and the row is "yes".</exception>
+    internal static bool TableSaysHybrid(long version, string requirement, out string row)
+    {
+        bool offersHybrid = LookUpRow(version, out row);
+        if (offersHybrid && IsClassical(requirement))
+            throw new AssertionException($"{RequiredVariable} is classical, so this CI lane must check the \"no\" row of the hybrid support table, but this runtime has the row \"{row}\". Run the lane on a runtime that the table marks \"no\", or set the variable to true if no lane is to check the \"no\" row.");
+
+        return offersHybrid;
+    }
+
+    // The row of the table HybridSupport for an OpenSSL version, with no check of the CI lane. Only the overload of
+    // TableSaysHybrid with a requirement calls it, so each caller names a requirement (the unit tests give null).
+    private static bool LookUpRow(long version, out string row)
     {
         // OPENSSL_VERSION_NUMBER is 0xMNN00PP0 (major, minor, patch) from OpenSSL 3.0, and 0x10101PPS (patch letter,
         // status) for OpenSSL 1.1.1.
@@ -313,16 +335,18 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// <param name="reply">The bytes to send to the client after each handshake.</param>
     /// <param name="traceHandshakes">Runs the server with <c>-trace</c>, so that it records
     /// <see cref="ClientHelloGroups"/> and <see cref="ServerHelloGroups"/>.</param>
+    /// <param name="tls12">Accepts only TLS 1.2, in place of only TLS 1.3. For a TLS 1.2 handshake, the trace reader
+    /// records the groups of the ClientHello, but no group of the ServerHello.</param>
     /// <returns>The running server.</returns>
-    internal static async Task<OpenSslTestServer> StartOrSkipAsync(string groups, byte[] reply, bool traceHandshakes = false)
+    internal static async Task<OpenSslTestServer> StartOrSkipAsync(string groups, byte[] reply, bool traceHandshakes = false, bool tls12 = false)
     {
         // On Windows and macOS, .NET does not use OpenSSL for TLS.
         if (!OperatingSystem.IsLinux())
             throw Unsupported("The test needs Linux, where .NET uses the system OpenSSL for TLS.");
 
-        // The server accepts only TLS 1.3.
+        // The table and most servers need TLS 1.3.
         if (HasNoTls13(SafeEvpPKeyHandle.OpenSslVersion))
-            throw Unsupported($"The runtime OpenSSL (0x{SafeEvpPKeyHandle.OpenSslVersion:X}) has no TLS 1.3, which the test server needs.");
+            throw Unsupported($"The runtime OpenSSL (0x{SafeEvpPKeyHandle.OpenSslVersion:X}) has no TLS 1.3, which the tests need.");
 
         string directory = Path.Combine(Path.GetTempPath(), $"openssl-test-server-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
@@ -342,7 +366,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            foreach (string argument in new[] { "s_server", "-accept", "127.0.0.1:0", "-tls1_3", "-groups", groups, "-cert", certificatePath, "-key", keyPath })
+            foreach (string argument in new[] { "s_server", "-accept", "127.0.0.1:0", tls12 ? "-tls1_2" : "-tls1_3", "-groups", groups, "-cert", certificatePath, "-key", keyPath })
             {
                 startInfo.ArgumentList.Add(argument);
             }
@@ -445,10 +469,12 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
 
     private static bool IsRequired => string.Equals(Requirement, "true", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsClassical(string requirement) => string.Equals(requirement, "classical", StringComparison.OrdinalIgnoreCase);
+
     // A skip is a failure when the variable is true. When it is classical, only a server that needs an openssl command
     // of 3.5 or later is skipped.
     private static ResultStateException Unsupported(string reason, bool needsHybridCommand = false)
-        => IsRequired || (!needsHybridCommand && string.Equals(Requirement, "classical", StringComparison.OrdinalIgnoreCase))
+        => IsRequired || (!needsHybridCommand && IsClassical(Requirement))
             ? new AssertionException($"{reason} {RequiredVariable} is {Requirement}, so the test must run.")
             : new IgnoreException(reason);
 

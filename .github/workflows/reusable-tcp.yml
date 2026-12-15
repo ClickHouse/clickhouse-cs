@@ -73,7 +73,8 @@ jobs:
           FRAMEWORK: ${{ inputs.framework }}
           COVERAGE: ${{ inputs.coverage }}
           # The PostQuantumTls tests must run their classical cases here; only the hybrid servers, which need an
-          # openssl command of 3.5 or later, skip on this OpenSSL 3.0 runner.
+          # openssl command of 3.5 or later, skip on this OpenSSL 3.0 runner. This lane checks the "no" row of their
+          # hybrid support table: the tests that read the table fail if the OpenSSL that .NET loads has the "yes" row.
           CLICKHOUSE_TEST_REQUIRE_PQ_TLS: classical
 
       # The tcp flag keeps this report apart from the HTTP report (flag http). codecov.yml carries each

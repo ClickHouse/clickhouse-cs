@@ -24,7 +24,8 @@ namespace ClickHouse.Driver.Tcp.Tests.Client;
 /// <see cref="ClickHouseTcpClientOptions.ConfigureTls"/> callback that trusts only the certificate of the test server, and
 /// <see cref="ClickHouseTcpConnectionStringBuilder.TlsAllowInvalidCertificates"/>. One case uses
 /// <see cref="ClickHouseTcpClient"/> with no TLS option other than <c>UseTls</c>, which must refuse the certificate of
-/// the test server after the key exchange.
+/// the test server after the key exchange. Servers that accept only one other group of the default offer of the client,
+/// or only TLS 1.2, check that the client connects to them.
 /// </summary>
 [TestFixture]
 [Category("PostQuantumTls")]
@@ -113,6 +114,40 @@ public class PostQuantumTlsTests
         Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
     }
 
+    // The other groups that the default offers of OpenSSL 3.0 and 3.5 share (3.0 also offers ffdhe4096, ffdhe6144 and
+    // ffdhe8192). The client sends no key share for them, so the server asks for one in a HelloRetryRequest, and the
+    // client must go on.
+    [Test]
+    public async Task CreateAsync_ServerAcceptsOnlyAnotherDefaultGroup_ReachesReady(
+        [Values("X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072")] string group,
+        [Values] Trust trust)
+    {
+        byte[] hello = await FakeConnectionFactory.ServerHelloBytesAsync(CancellationToken.None);
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync(group, hello);
+
+        using var factory = CreateFactory(server, trust);
+        using ClickHouseTcpConnection connection = await ConnectAsync(factory, server);
+
+        Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
+    }
+
+    // A server that has no TLS 1.3 (TLS 1.2 has no hybrid group): the client must connect with each classical EC
+    // group of its default offer. The certificate of the test server is ECDSA P-256, and in TLS 1.2 a server can use it
+    // only when the client offers P-256, so a client that drops P-256 fails each of these cases.
+    [Test]
+    public async Task CreateAsync_Tls12ServerWithOneClassicalGroup_ReachesReady(
+        [Values("X25519", "P-256", "X448", "P-384", "P-521")] string group,
+        [Values] Trust trust)
+    {
+        byte[] hello = await FakeConnectionFactory.ServerHelloBytesAsync(CancellationToken.None);
+        await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync(group, hello, tls12: true);
+
+        using var factory = CreateFactory(server, trust);
+        using ClickHouseTcpConnection connection = await ConnectAsync(factory, server);
+
+        Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
+    }
+
     [TestCase(Trust.CaFile)]
     [TestCase(Trust.MachineWithCallback)]
     [TestCase(Trust.AllowInvalidCertificates)]
@@ -194,7 +229,7 @@ public class PostQuantumTlsTests
         }
         else
         {
-            Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { OpenSslTestServer.X25519 }), $"The hybrid support table in OpenSslTestServer says \"{row}\". Groups of the client: {groups}");
+            Assert.That(server.ServerHelloGroups, Is.EqualTo(new[] { OpenSslTestServer.X25519 }), $"The hybrid support table in OpenSslTestServer says \"{row}\", but the server did not select X25519 in one ServerHello. A Groups line or a crypto policy in the OpenSSL configuration of the machine also changes the group. Groups of the client: {groups}");
         }
     }
 
@@ -278,14 +313,14 @@ public class PostQuantumTlsTests
     [TestCase(0x100000000L)]
     public void TableSaysHybrid_NumberThatIsNoRelease_FailsAndSaysToUpdateTheTable(long version)
     {
-        var exception = Assert.Throws<AssertionException>(() => OpenSslTestServer.TableSaysHybrid(version, out _));
+        var exception = Assert.Throws<AssertionException>(() => OpenSslTestServer.TableSaysHybrid(version, null, out _));
         Assert.That(exception.Message, Does.Contain("Update the table"));
     }
 
     [Test]
     public void TableSaysHybrid_OpenSsl111_IsTheOldestRow()
     {
-        bool tableSaysHybrid = OpenSslTestServer.TableSaysHybrid(0x1010100FL, out string row);
+        bool tableSaysHybrid = OpenSslTestServer.TableSaysHybrid(0x1010100FL, null, out string row);
 
         Assert.That(tableSaysHybrid, Is.False, row);
         Assert.That(row, Does.StartWith("runtime OpenSSL 1.1.1 (0x1010100F): no"));
@@ -299,10 +334,10 @@ public class PostQuantumTlsTests
     [TestCase(0x40000000L, true)]
     public void TableSaysHybrid_Release_HasARow(long version, bool expected)
     {
-        Assert.That(OpenSslTestServer.TableSaysHybrid(version, out string row), Is.EqualTo(expected), row);
+        Assert.That(OpenSslTestServer.TableSaysHybrid(version, null, out string row), Is.EqualTo(expected), row);
     }
 
-    // The test server accepts only TLS 1.3, so the tests skip on OpenSSL 1.0 and 1.1.0. A version below 1.0 is not a
+    // The table check and most test servers need TLS 1.3, so the tests skip on OpenSSL 1.0 and 1.1.0. A version below 1.0 is not a
     // release, so the tests run and the table check fails on it.
     [TestCase(0x1000214FL, true)]
     [TestCase(0x1010007FL, true)]
@@ -312,6 +347,29 @@ public class PostQuantumTlsTests
     public void HasNoTls13_OpenSslVersion_IsTrueOnlyForReleasesBefore111(long version, bool expected)
     {
         Assert.That(OpenSslTestServer.HasNoTls13(version), Is.EqualTo(expected));
+    }
+
+    // A CI lane that sets the variable to classical checks the "no" row. On a runtime with the "yes" row, the tests that
+    // read the table fail there, so a new runner of the lane does not leave the "no" row unchecked with no failure.
+    // OpenSSL 3.5.5 and 4.0.0.
+    [TestCase(0x30500050L, "classical")]
+    [TestCase(0x30500050L, "Classical")]
+    [TestCase(0x40000000L, "classical")]
+    public void TableSaysHybrid_YesRowInAClassicalLane_Fails(long version, string requirement)
+    {
+        var exception = Assert.Throws<AssertionException>(() => OpenSslTestServer.TableSaysHybrid(version, requirement, out _));
+        Assert.That(exception.Message, Does.Contain("must check the \"no\" row").And.Contain($"(0x{version:X}): yes"));
+    }
+
+    // OpenSSL 3.0.2 (0x30000020) and 3.5.5 (0x30500050).
+    [TestCase(0x30000020L, "classical", false)]
+    [TestCase(0x30500050L, "true", true)]
+    [TestCase(0x30000020L, "true", false)]
+    [TestCase(0x30500050L, null, true)]
+    [TestCase(0x30500050L, "", true)]
+    public void TableSaysHybrid_OtherLanes_GivesTheRow(long version, string requirement, bool expected)
+    {
+        Assert.That(OpenSslTestServer.TableSaysHybrid(version, requirement, out string row), Is.EqualTo(expected), row);
     }
 
     // The trace excerpt of HandshakeTrace_OpenSsl30TraceOfAHybridOffer_ReadsTheCodePointOfTheUnknownGroup.
