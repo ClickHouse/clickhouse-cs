@@ -519,8 +519,9 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// lines of a message are indented. In a ClientHello, the supported_groups extension has one line
     /// "&lt;name&gt; (&lt;code&gt;)" for each group, and an empty line or a line that is not indented ends the message.
     /// In a ServerHello, the key_share extension has the line "NamedGroup: &lt;name&gt; (&lt;code&gt;)" with the group
-    /// that the server selected. OpenSSL 3.0 and 3.5 print the same lines; for a group that the command does not know,
-    /// the name is "UNKNOWN".
+    /// that the server selected. OpenSSL 3.0 and 3.5 print the same message lines, but name a record "Received Record"
+    /// (3.0) or "Received TLS Record" (3.5), and "Sent ..." in the same way. For a group that the command does not
+    /// know, the name is "UNKNOWN".
     /// </summary>
     internal sealed class HandshakeTrace
     {
@@ -583,7 +584,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
                 inSupportedGroups = false;
                 offered.Clear();
             }
-            else if (line.StartsWith("Sent TLS Record", StringComparison.Ordinal) || line.StartsWith("Received TLS Record", StringComparison.Ordinal))
+            else if (line is "Sent Record" or "Received Record" or "Sent TLS Record" or "Received TLS Record")
             {
                 inServerHello = false;
             }
