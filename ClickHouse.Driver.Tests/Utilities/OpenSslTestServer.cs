@@ -43,9 +43,11 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // The result of a server that closed its output before it printed its port.
     private const int Exited = -1;
 
-    /// <summary>The code points of the hybrid post-quantum groups: SecP256r1MLKEM768, X25519MLKEM768 and
-    /// SecP384r1MLKEM1024.</summary>
-    internal static readonly int[] HybridGroups = { 4587, X25519MLKEM768, 4589 };
+    /// <summary>
+    /// The code points of the post-quantum groups: MLKEM512, MLKEM768, MLKEM1024, SecP256r1MLKEM768, X25519MLKEM768,
+    /// SecP384r1MLKEM1024, and the draft groups X25519Kyber768Draft00 and SecP256r1Kyber768Draft00.
+    /// </summary>
+    internal static readonly int[] PostQuantumGroups = { 512, 513, 514, 4587, X25519MLKEM768, 4589, 25497, 25498 };
 
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
 
@@ -217,7 +219,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// colons.</param>
     /// <param name="reply">The bytes to send to the client after each handshake.</param>
     /// <param name="traceHandshakes">Runs the server with <c>-trace</c>, so that it records
-    /// <see cref="ServerHelloGroups"/>.</param>
+    /// <see cref="ClientHelloGroups"/> and <see cref="ServerHelloGroups"/>.</param>
     /// <returns>The running server.</returns>
     internal static async Task<OpenSslTestServer> StartOrSkipAsync(string groups, byte[] reply, bool traceHandshakes = false)
     {

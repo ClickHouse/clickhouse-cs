@@ -145,9 +145,9 @@ jobs:
   post-quantum-tls:
     name: Post-quantum TLS
     # OpenSSL 3.5, so that the hybrid PostQuantumTls cases run in this workflow, for every target framework: the lanes
-    # of reusable.yml run on ubuntu-22.04 (OpenSSL 3.0), where the openssl command cannot start a hybrid server, so only
-    # the check of the hybrid support table runs there. The tests use a local openssl s_server; the suite's set-up
-    # fixture still starts a ClickHouse container for each framework.
+    # of reusable.yml run on ubuntu-22.04 (OpenSSL 3.0), where the openssl command cannot start a hybrid server, so the
+    # hybrid cases skip there. The tests use a local openssl s_server; the suite's set-up fixture still starts a
+    # ClickHouse container for each framework.
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:

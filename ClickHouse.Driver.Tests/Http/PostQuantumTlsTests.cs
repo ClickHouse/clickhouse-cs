@@ -13,8 +13,9 @@ namespace ClickHouse.Driver.Tests.Http;
 /// server that accepts only one group, and to a server that accepts X25519 and the hybrid post-quantum group. A change
 /// in the client or in the platform that removes the hybrid group, or that prefers X25519 to it, fails here. A table in
 /// <see cref="OpenSslTestServer"/> says on which runtime OpenSSL the client offers X25519MLKEM768. One test compares it
-/// with the ClientHello of the client; on a runtime that the table marks "no", the hybrid cases check that the client
-/// does not negotiate the hybrid group (see <see cref="OpenSslTestServer.RequiredVariable"/>).
+/// with the ClientHello of the client. On a runtime that the table marks "no", the hybrid cases check that the client
+/// does not negotiate the hybrid group; they need an <c>openssl</c> command of 3.5 or later, so they skip where the
+/// command is older (see <see cref="OpenSslTestServer.RequiredVariable"/>).
 /// </summary>
 [TestFixture]
 [Category("PostQuantumTls")]
@@ -48,7 +49,7 @@ public class PostQuantumTlsTests
         }
         else
         {
-            Assert.That(offered.Intersect(OpenSslTestServer.HybridGroups), Is.Empty, $"The hybrid support table in OpenSslTestServer says \"{row}\", but the client offers a hybrid group (groups: {groups}). The runtime has hybrid support now: update the table.");
+            Assert.That(offered.Intersect(OpenSslTestServer.PostQuantumGroups), Is.Empty, $"The hybrid support table in OpenSslTestServer says \"{row}\", but the client offers a post-quantum group (groups: {groups}). The runtime has hybrid support now: update the table.");
         }
     }
 
