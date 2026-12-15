@@ -123,8 +123,9 @@ client offers `X25519MLKEM768`, by the version of the runtime OpenSSL (3.5 and l
 no). One test reads the offer from the ClientHello and fails when it does not agree with the table:
 update the table then (or check the `Groups` line or crypto policy of the machine). On a runtime that
 the table marks "no", the hybrid cases check that the client does not connect to a server that
-accepts only `X25519MLKEM768`, and that it gets X25519 from a server that accepts both. The hybrid
-cases skip when the `openssl` command is older than 3.5. Two tests read the handshake trace of
+accepts only `X25519MLKEM768`, and that it gets X25519 from a server that also accepts classical
+groups. The hybrid cases skip when the `openssl` command is older than 3.5. The options of the client
+come from `ClickHouseTcpConnectionStringBuilder.ToOptions()`. Two tests read the handshake trace of
 `openssl s_server -trace`, and skip when the command has no trace. The test server reads an empty
 OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the machine applies only to the
 client. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip, and so do the

@@ -44,10 +44,12 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     private const int Exited = -1;
 
     /// <summary>
-    /// The code points of the post-quantum groups: MLKEM512, MLKEM768, MLKEM1024, SecP256r1MLKEM768, X25519MLKEM768,
-    /// SecP384r1MLKEM1024, and the draft groups X25519Kyber768Draft00 and SecP256r1Kyber768Draft00.
+    /// The code points of the post-quantum groups in the TLS supported groups registry: MLKEM512, MLKEM768, MLKEM1024,
+    /// SecP256r1MLKEM512, MLKEM512X25519, SecP256r1MLKEM768, X25519MLKEM768, SecP384r1MLKEM1024, curveSM2MLKEM768,
+    /// MLKEM1024X448, and the draft groups X25519Kyber768Draft00 and SecP256r1Kyber768Draft00.
     /// </summary>
-    internal static readonly int[] PostQuantumGroups = { 512, 513, 514, 4587, X25519MLKEM768, 4589, 25497, 25498 };
+    internal static readonly int[] PostQuantumGroups =
+        { 512, 513, 514, 4585, 4586, 4587, X25519MLKEM768, 4589, 4590, 4591, 25497, 25498 };
 
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
 
@@ -66,17 +68,17 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     private readonly byte[] reply;
     private readonly StringBuilder errors = new();
     private readonly List<int> serverHelloGroups = new();
-    private readonly List<string> clientGroups = new();
     private readonly List<int[]> clientHelloGroups = new();
     private readonly TaskCompletionSource<int> listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task output;
 
-    private OpenSslTestServer(Process process, string directory, string certificatePath, byte[] reply)
+    private OpenSslTestServer(Process process, string directory, string certificatePath, byte[] certificateData, byte[] reply)
     {
         this.process = process;
         this.directory = directory;
         this.reply = reply;
         CertificatePath = certificatePath;
+        CertificateData = certificateData;
         process.ErrorDataReceived += (_, e) =>
         {
             if (e.Data is not null)
@@ -100,6 +102,9 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// <summary>Gets the path of the self-signed server certificate (PEM), for a client that pins it.</summary>
     internal string CertificatePath { get; }
 
+    /// <summary>Gets the DER encoding of the server certificate, for a client that pins it.</summary>
+    internal byte[] CertificateData { get; }
+
     /// <summary>Gets what the server wrote to stderr, for example why a handshake failed.</summary>
     internal string Errors
     {
@@ -108,21 +113,6 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             lock (errors)
             {
                 return errors.ToString();
-            }
-        }
-    }
-
-    /// <summary>
-    /// Gets, for each completed handshake, the groups of the ClientHello in the order of the client, separated by
-    /// colons (the "Supported groups" line of <c>s_server</c>). An OpenSSL client ranks its groups in this order.
-    /// </summary>
-    internal IReadOnlyList<string> ClientGroups
-    {
-        get
-        {
-            lock (clientGroups)
-            {
-                return clientGroups.ToArray();
             }
         }
     }
@@ -233,9 +223,10 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         string keyPath = Path.Combine(directory, "server.key");
 
         Process process;
+        byte[] certificateData;
         try
         {
-            WriteSelfSignedCertificate(certificatePath, keyPath);
+            certificateData = WriteSelfSignedCertificate(certificatePath, keyPath);
 
             var startInfo = new ProcessStartInfo("openssl")
             {
@@ -271,7 +262,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             throw;
         }
 
-        var server = new OpenSslTestServer(process, directory, certificatePath, reply);
+        var server = new OpenSslTestServer(process, directory, certificatePath, certificateData, reply);
         int port;
         try
         {
@@ -360,7 +351,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             && int.TryParse(line.AsSpan(open + 1, line.Length - open - 2), NumberStyles.None, CultureInfo.InvariantCulture, out code);
     }
 
-    private static void WriteSelfSignedCertificate(string certificatePath, string keyPath)
+    private static byte[] WriteSelfSignedCertificate(string certificatePath, string keyPath)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest($"CN={HostName}", key, HashAlgorithmName.SHA256);
@@ -372,6 +363,7 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         using X509Certificate2 certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddHours(1));
         File.WriteAllText(certificatePath, new string(PemEncoding.Write("CERTIFICATE", certificate.RawData)));
         File.WriteAllText(keyPath, new string(PemEncoding.Write("PRIVATE KEY", key.ExportPkcs8PrivateKey())));
+        return certificate.RawData;
     }
 
     // s_server writes "ACCEPT <address>:<port>" when it listens, and "CIPHER is <suite>" after each handshake. Then it
@@ -385,7 +377,6 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     private async Task ReadOutputAsync()
     {
         const string namedGroup = "NamedGroup: ";
-        const string supportedGroups = "Supported groups: ";
         bool inServerHello = false;
         bool inClientHello = false;
         bool inSupportedGroups = false;
@@ -431,13 +422,6 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
                     Stream input = process.StandardInput.BaseStream;
                     await input.WriteAsync(reply).ConfigureAwait(false);
                     await input.FlushAsync().ConfigureAwait(false);
-                }
-                else if (line.StartsWith(supportedGroups, StringComparison.Ordinal))
-                {
-                    lock (clientGroups)
-                    {
-                        clientGroups.Add(line.Substring(supportedGroups.Length));
-                    }
                 }
                 else if (line.StartsWith("Sent TLS Record", StringComparison.Ordinal) || line.StartsWith("Received TLS Record", StringComparison.Ordinal))
                 {
