@@ -5,6 +5,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -62,6 +65,11 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// </summary>
     internal static readonly int[] PostQuantumGroups =
         { 512, 513, 514, 4585, 4586, 4587, X25519MLKEM768, 4589, 4590, 4591, 25497, 25498 };
+
+    /// <summary>
+    /// The line that s_server writes to stderr for each connection that it ends with an error, before the reason.
+    /// </summary>
+    internal const string RefusedHandshake = "ERROR";
 
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
 
@@ -148,15 +156,19 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     internal IReadOnlyList<int[]> ClientHelloGroups => trace.ClientHelloGroups;
 
     /// <summary>
-    /// Waits until the stderr of the server has <paramref name="text"/>, at most for the start-up timeout. s_server
-    /// writes why a handshake failed after it sent the alert, so the client can see the failure first.
+    /// Waits until the stderr of the server has <paramref name="text"/> at least <paramref name="count"/> times, at
+    /// most for the start-up timeout. For each connection that it ends with an error (a refused handshake, and also a
+    /// connection with no handshake), s_server writes a line <see cref="RefusedHandshake"/> and the reason, so a test
+    /// can check that the server ended at least that many connections. The count is from the start of the server, not
+    /// for each attempt. s_server writes the lines after it sent the alert, so the client can see the failure first.
     /// </summary>
     /// <param name="text">The text to wait for, for example an OpenSSL error reason.</param>
-    /// <returns><c>true</c> if stderr has the text.</returns>
-    internal async Task<bool> WaitForErrorAsync(string text)
+    /// <param name="count">The number of times, from the start of the server.</param>
+    /// <returns><c>true</c> if stderr has the text that many times.</returns>
+    internal async Task<bool> WaitForErrorCountAsync(string text, int count)
     {
         var elapsed = Stopwatch.StartNew();
-        while (!Errors.Contains(text, StringComparison.Ordinal))
+        while (CountOf(Errors, text) < count)
         {
             if (elapsed.Elapsed >= StartTimeout)
                 return false;
@@ -242,6 +254,44 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
             // Process.Dispose does not close a redirected stream that this method read.
             client.StandardOutput.Dispose();
             client.StandardError.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Starts a server as <see cref="StartOrSkipAsync"/> does, connects a client of the runtime to it once, and gets
+    /// whether the handshake completes. The client is an <see cref="SslStream"/> with the default TLS options (the TLS
+    /// stack of the client under test, which sets no TLS version either) that trusts only the certificate of the server.
+    /// The TLS policy of the machine applies to it as to the client under test, so a test can expect what the runtime
+    /// does on this machine: for example, with <c>MinProtocol = TLSv1.3</c> in the OpenSSL configuration, it does not
+    /// connect to a TLS 1.2 server. A CI lane that sets <see cref="RequiredVariable"/> must run the case that the server
+    /// is for, so there the handshake must complete.
+    /// </summary>
+    /// <param name="groups">The key-exchange groups that the server accepts, as for <see cref="StartOrSkipAsync"/>.</param>
+    /// <param name="tls12">Accepts only TLS 1.2, as for <see cref="StartOrSkipAsync"/>.</param>
+    /// <returns><c>true</c> if the handshake completes.</returns>
+    internal static async Task<bool> RuntimeConnectsAsync(string groups, bool tls12 = false)
+    {
+        await using OpenSslTestServer server = await StartOrSkipAsync(groups, Array.Empty<byte>(), tls12: tls12).ConfigureAwait(false);
+        using var socket = new TcpClient();
+        await socket.ConnectAsync(IPAddress.Loopback, server.Port).ConfigureAwait(false);
+        using var stream = new SslStream(socket.GetStream());
+        byte[] trusted = server.CertificateData;
+        var options = new SslClientAuthenticationOptions
+        {
+            TargetHost = HostName,
+            RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                certificate is not null && certificate.GetRawCertData().AsSpan().SequenceEqual(trusted),
+        };
+        try
+        {
+            await stream.AuthenticateAsClientAsync(options).WaitAsync(StartTimeout).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception e) when (e is AuthenticationException or IOException)
+        {
+            if (IsRequired || IsClassical(Requirement))
+                throw new AssertionException($"A client of the runtime with the default TLS options does not connect to the server (-groups {groups}{(tls12 ? ", TLS 1.2" : string.Empty)}) on this machine: {e.Message} {RequiredVariable} is {Requirement}, so the CI lane must run on a machine where it connects. Check the OpenSSL configuration of the machine (MinProtocol, MaxProtocol, Groups, a crypto policy).{Environment.NewLine}openssl s_server stderr:{Environment.NewLine}{server.Errors}");
+            return false;
         }
     }
 
@@ -485,6 +535,17 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
         => IsRequired || (!needsHybridCommand && IsClassical(Requirement))
             ? new AssertionException($"{reason} {RequiredVariable} is {Requirement}, so the test must run.")
             : new IgnoreException(reason);
+
+    private static int CountOf(string value, string text)
+    {
+        int count = 0;
+        for (int index = value.IndexOf(text, StringComparison.Ordinal); index >= 0; index = value.IndexOf(text, index + text.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
+    }
 
     // Reads the code point at the end of a trace line, for example 23 in "secp256r1 (P-256) (23)".
     private static bool TryReadCodePoint(string line, out int code)

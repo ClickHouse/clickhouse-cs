@@ -141,13 +141,21 @@ known group lists, and the test expects each ClientHello exactly. Another test r
 an OpenSSL 3.0 trace with a group that the command does not know (`UNKNOWN (4588)`). One case uses
 the client with no TLS option: it must refuse the certificate of the test server after the key
 exchange, which the trace shows. Another case runs it against a TLS 1.2 server, where it must refuse
-the certificate too. Servers that accept only one other group that the default offers of OpenSSL 3.0
-and 3.5 share (X448, P-384, P-521, ffdhe2048, ffdhe3072), or only TLS 1.2 with one classical group,
-check that the client connects to them. The test server reads an empty OpenSSL configuration file
-(`OPENSSL_CONF`), so the TLS policy of the machine applies only to the client: a policy that removes
-a group or TLS 1.2 fails the cases that need it. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these
-tests fail instead of a skip, and so do the hybrid cases on a runtime that the table marks "no".
-With `classical`, only the cases whose server needs an ML-KEM group that the `openssl` command
+the certificate too where a client of the runtime connects (see below). Servers that accept only one
+other group that the default offers of OpenSSL 3.0 and 3.5 share (X448, P-384, P-521, ffdhe2048,
+ffdhe3072), or only TLS 1.2 with one classical group, check that the client connects to them. The
+test server reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the
+machine applies only to the client: a policy that removes `X25519MLKEM768` or `X25519`, or the key
+share of either, fails the cases that need them. The cases whose server accepts only `P-256` or one
+other classical group, or only TLS 1.2, expect what a client of the runtime with the default TLS
+options does on the machine (`OpenSslTestServer.RuntimeConnectsAsync`): where it does not connect
+(for example with `MinProtocol = TLSv1.3`, or a `Groups` line without the group), the client must
+fail in the handshake too, and a CI lane that sets `CLICKHOUSE_TEST_REQUIRE_PQ_TLS` fails there.
+After a failed handshake, the same client connects again and must fail in the same way. The fixture
+runs with the host `127.0.0.1` and with `localhost`; the tests of the table and of the trace reader
+are in `PostQuantumTlsTableAndTraceTests` and run once. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`,
+these tests fail instead of a skip, and so do the hybrid cases on a runtime that the table marks
+"no". With `classical`, only the cases whose server needs an ML-KEM group that the `openssl` command
 cannot set skip; `reusable-tcp.yml` sets it on its OpenSSL 3.0 runner. That lane checks the "no" row
 of the table, so with `classical` the tests that read the table also fail on a runtime that the
 table marks "yes". `tests-cloud-tcp.yml` and the `post-quantum-tls-tcp` job of `tests-tcp.yml` set
