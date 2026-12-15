@@ -269,15 +269,20 @@ On Linux, .NET uses the OpenSSL library of the system. `SafeEvpPKeyHandle.OpenSs
 (namespace `System.Security.Cryptography`) gives the version that .NET loaded: `0x30500000` or more
 is OpenSSL 3.5 or later.
 
-With a server that does not support `X25519MLKEM768`, the client uses a classical group. Of the
-hybrid groups, the default OpenSSL configuration offers only `X25519MLKEM768`: a server that accepts
-only another hybrid group, for example `SecP384r1MLKEM1024`, refuses the client.
+With a server that does not support `X25519MLKEM768`, the client uses a classical group that both
+support. Of the hybrid groups, the default OpenSSL configuration offers only `X25519MLKEM768`: a
+server that accepts only another hybrid group, for example `SecP384r1MLKEM1024`, refuses the client.
 
 A `Groups` setting in the OpenSSL configuration file of the system, or in the file that the
 `OPENSSL_CONF` environment variable names, replaces the default groups for all TLS connections of
 the process. A Linux distribution can set it: for example, the default crypto policy of Rocky Linux
 9.9 sets only classical groups. In a `Groups` setting, include `X25519MLKEM768` to keep the
-post-quantum key exchange, and `X25519` to also connect to a server without it.
+post-quantum key exchange. To also connect to a server without `X25519MLKEM768`, include the
+classical groups that the server supports, for example `X25519`, `P-256` and `P-384`:
+`Groups = X25519MLKEM768:X25519:P-256:P-384`. With `X25519` as the only classical group, a server
+that accepts only `P-256` or only `P-384` refuses the client. With OpenSSL 3.5 and later, `DEFAULT`
+in a `Groups` setting is the default list of groups. To add a group and keep the defaults, put the
+group after `DEFAULT`, for example `Groups = DEFAULT:SecP384r1MLKEM1024`.
 
 A proxy or a load balancer that terminates TLS negotiates the key exchange that it supports. The FAQ
 above shows how to check what an endpoint negotiates.
