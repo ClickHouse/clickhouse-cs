@@ -172,24 +172,25 @@ server (see `TestEnv` in `Utilities/TestUtilities.cs`).
 use. The suite asks the server for its version only when the variable is unset, `latest` or `head`.
 Do not set it to a version other than that of the server you point the suite at.
 
-The `PostQuantumTls` tests (`Http/PostQuantumTlsTests.cs`) use a local `openssl s_server`. They skip
-on an OS other than Linux, on a runtime OpenSSL with no TLS 1.3 (1.0 and 1.1.0), and when there is
-no `openssl` command. A table in `Utilities/OpenSslTestServer.cs` says whether the client offers
-`X25519MLKEM768`, by the version of the runtime OpenSSL (3.5 and later: yes; 1.1.1 to 3.4: no). One
-test reads the offer from the ClientHello and fails when it does not agree with the table: update
-the table then (or check the `Groups` line or crypto policy of the machine). A version that the
-table has no row for fails every test that reads the table: add a row for it. On a runtime that the
-table marks "no", the hybrid cases check that the client does not connect to a server that accepts
-only `X25519MLKEM768`, and that it gets X25519 from a server that also accepts classical groups. The
-hybrid cases skip when the `openssl` command is older than 3.5. Each case runs on the handler that
-`HttpHandlerProvider.CreateHandler` makes for a client that validates certificates (the test adds
-only a callback that trusts the certificate of the test server, and gives the handler to the client
-as `HttpClient`), and with `SkipServerCertificateValidation`. The tests that read the handshake
-trace of `openssl s_server -trace` skip when the command has no trace. The test server reads an
-empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the machine applies only to
-the client. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip, and so
-do the hybrid cases on a runtime that the table marks "no". `tests-cloud.yml` and the
-`post-quantum-tls` job of `tests.yml` set it.
+The `PostQuantumTls` tests (`Http/PostQuantumTlsTests.cs`) use a local `openssl s_server`. The tests
+that start a server skip on an OS other than Linux, on a runtime OpenSSL with no TLS 1.3 (1.0 and
+1.1.0), and when there is no `openssl` command. A table in `Utilities/OpenSslTestServer.cs` says
+whether the client offers `X25519MLKEM768`, by the version of the runtime OpenSSL (3.5 and later:
+yes; 1.1.1 to 3.4: no). One test reads the offer from the ClientHello and fails when it does not
+agree with the table: update the table then (or check the `Groups` line or crypto policy of the
+machine). A version that the table has no row for fails every test that reads the table: add a row
+for it. On a runtime that the table marks "no", the hybrid cases check that the client does not
+connect to a server that accepts only `X25519MLKEM768`, and that it gets X25519 from a server that
+also accepts classical groups. The hybrid cases skip when the `openssl` command is older than 3.5.
+Each case runs on the HTTP client factory that the client makes for itself
+(`DefaultPoolHttpClientFactory`), with certificate validation (the test adds only a callback that
+trusts the certificate of the test server, on the handler of that factory) and with
+`SkipServerCertificateValidation`. The tests that read the handshake trace of `openssl s_server
+-trace` skip when the command has no trace. The test server reads an empty OpenSSL configuration
+file (`OPENSSL_CONF`), so the TLS policy of the machine applies only to the client. With
+`CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`, these tests fail instead of a skip, and so do the hybrid
+cases on a runtime that the table marks "no". `tests-cloud.yml` and the `post-quantum-tls` job of
+`tests.yml` set it.
 
 ### Table names
 

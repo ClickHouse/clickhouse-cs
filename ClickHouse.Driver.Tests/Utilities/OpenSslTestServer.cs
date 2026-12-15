@@ -63,9 +63,10 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     // runtime loads: the first row whose minimum version the runtime has. .NET sets no key-exchange groups, so the
     // default groups of OpenSSL apply. A test compares this table with the ClientHello of the client, so a change of
     // the runtime (for example a backport of ML-KEM to an older OpenSSL) fails until the table is updated. The tests
-    // need TLS 1.3, so the table starts at OpenSSL 1.1.1, and they skip on OpenSSL 1.0 and 1.1.0. A version below 1.0
-    // is not an OpenSSL release that the table knows. The tests that read the table fail on it: a "no" would let a
-    // runtime with the hybrid group turned off pass the hybrid checks with a classical group.
+    // need TLS 1.3, so the table starts at OpenSSL 1.1.1, and they skip on OpenSSL 1.0 and 1.1.0. A number that does not
+    // have the form of a 1.1.1 or 3.0 (and later) release is not a release that the table knows. The tests that read the
+    // table fail on it: a "no" would let a runtime with the hybrid group turned off pass the hybrid checks with a
+    // classical group.
     private static readonly (long MinimumVersion, bool OffersHybrid, string Reason)[] HybridSupport =
     {
         (OpenSsl35, true, "OpenSSL 3.5 and later offer X25519MLKEM768 by default"),
@@ -193,13 +194,16 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     /// <exception cref="AssertionException">The table has no row for <paramref name="version"/>.</exception>
     internal static bool TableSaysHybrid(long version, out string row)
     {
-        // OPENSSL_VERSION_NUMBER is 0xMNN00PP0 (major, minor, patch) from OpenSSL 3.0, and 0xMNNFFPPS before it.
-        string name = version >= 0x30000000
+        // OPENSSL_VERSION_NUMBER is 0xMNN00PP0 (major, minor, patch) from OpenSSL 3.0, and 0x101010PS (patch letter,
+        // status) for OpenSSL 1.1.1.
+        bool isVersion3 = version >= 0x30000000 && version <= 0xFFFFFFFFL;
+        bool isRelease = isVersion3 ? (version & 0x000FF00F) == 0 : (version & ~0xFFFL) == OpenSsl111;
+        string name = isVersion3
             ? $"{version >> 28}.{(version >> 20) & 0xFF}.{(version >> 4) & 0xFF}"
             : $"{version >> 28}.{(version >> 20) & 0xFF}.{(version >> 12) & 0xFF}";
         foreach ((long minimumVersion, bool offersHybrid, string reason) in HybridSupport)
         {
-            if (version >= minimumVersion)
+            if (isRelease && version >= minimumVersion)
             {
                 row = $"runtime OpenSSL {name} (0x{version:X}): {(offersHybrid ? "yes" : "no")}, {reason}";
                 return offersHybrid;
@@ -210,8 +214,9 @@ internal sealed class OpenSslTestServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Gets whether an OpenSSL is a release that has no TLS 1.3 (1.0 and 1.1.0), so that the tests cannot run on it. A
-    /// version below 1.0 is not a release: the tests run, and the table check fails on it.
+    /// Gets whether an OpenSSL is a release that has no TLS 1.3 (1.0 and 1.1.0: a number from 1.0.0 to before 1.1.1),
+    /// so that the tests cannot run on it. On any other number that is no release, the tests run, and the table check
+    /// fails on it.
     /// </summary>
     /// <param name="version">The <c>OPENSSL_VERSION_NUMBER</c> of the OpenSSL.</param>
     /// <returns><c>true</c> if the OpenSSL is 1.0 or 1.1.0.</returns>

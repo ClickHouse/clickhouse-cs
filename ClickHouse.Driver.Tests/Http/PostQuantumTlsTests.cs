@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
@@ -18,8 +19,8 @@ namespace ClickHouse.Driver.Tests.Http;
 /// X25519MLKEM768, and one test compares it with the ClientHello of the client. The hybrid cases need an
 /// <c>openssl</c> command of 3.5 or later, and skip where it is older (see
 /// <see cref="OpenSslTestServer.RequiredVariable"/>). On a runtime that the table marks "no", they check that the client
-/// does not negotiate the hybrid group. Each case runs on the handler of <see cref="HttpHandlerProvider.CreateHandler"/>,
-/// with certificate validation and with <see cref="ClickHouseClientSettings.SkipServerCertificateValidation"/>.
+/// does not negotiate the hybrid group. Each case runs on the HTTP client factory that the client makes for itself, with
+/// certificate validation and with <see cref="ClickHouseClientSettings.SkipServerCertificateValidation"/>.
 /// </summary>
 [TestFixture]
 [Category("PostQuantumTls")]
@@ -38,8 +39,7 @@ public class PostQuantumTlsTests
         await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", PingReply, traceHandshakes: true);
         bool tableSaysHybrid = OpenSslTestServer.TableSaysHybrid(out string row);
 
-        using HttpClient httpClient = skipServerCertificateValidation ? null : CreateTrustingHttpClient(server);
-        using var client = CreateClient(server, httpClient);
+        using var client = CreateClient(server, skipServerCertificateValidation);
         bool connected = await client.PingAsync();
 
         Assert.That(connected, Is.True, $"openssl s_server stderr:\n{server.Errors}");
@@ -67,12 +67,11 @@ public class PostQuantumTlsTests
         // HelloRetryRequest, which costs a round trip on each new connection.
         await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("X25519", PingReply, traceHandshakes: true);
 
-        using HttpClient httpClient = skipServerCertificateValidation ? null : CreateTrustingHttpClient(server);
-        using var client = CreateClient(server, httpClient);
+        using var client = CreateClient(server, skipServerCertificateValidation);
         bool connected = await client.PingAsync();
 
         Assert.That(connected, Is.True, $"openssl s_server stderr:\n{server.Errors}");
-        Assert.That(server.ClientHelloGroups, Has.Count.EqualTo(1), "The server sent a HelloRetryRequest: the first ClientHello of the client has no X25519 key share.");
+        Assert.That(server.ClientHelloGroups, Has.Count.EqualTo(1), "The server got a ClientHello count other than one. Two mean a HelloRetryRequest: the first ClientHello of the client has no X25519 key share (also check a Groups line or a crypto policy in the OpenSSL configuration of the machine). None means that the trace has no ClientHello.");
     }
 
     [TestCase(false)]
@@ -82,8 +81,7 @@ public class PostQuantumTlsTests
         // A server that accepts only NIST groups (for example in FIPS mode) needs P-256 in the offer of the client.
         await using OpenSslTestServer server = await OpenSslTestServer.StartOrSkipAsync("P-256", PingReply);
 
-        using HttpClient httpClient = skipServerCertificateValidation ? null : CreateTrustingHttpClient(server);
-        using var client = CreateClient(server, httpClient);
+        using var client = CreateClient(server, skipServerCertificateValidation);
         bool connected = await client.PingAsync();
 
         Assert.That(connected, Is.True, $"openssl s_server stderr:\n{server.Errors}");
@@ -98,8 +96,7 @@ public class PostQuantumTlsTests
         if (!tableSaysHybrid)
             OpenSslTestServer.FailIfHybridIsRequired(row);
 
-        using HttpClient httpClient = skipServerCertificateValidation ? null : CreateTrustingHttpClient(server);
-        using var client = CreateClient(server, httpClient);
+        using var client = CreateClient(server, skipServerCertificateValidation);
         bool connected = await client.PingAsync();
 
         if (tableSaysHybrid)
@@ -129,8 +126,7 @@ public class PostQuantumTlsTests
         if (!tableSaysHybrid)
             OpenSslTestServer.FailIfHybridIsRequired(row);
 
-        using HttpClient httpClient = skipServerCertificateValidation ? null : CreateTrustingHttpClient(server);
-        using var client = CreateClient(server, httpClient);
+        using var client = CreateClient(server, skipServerCertificateValidation);
         bool connected = await client.PingAsync();
 
         Assert.That(connected, Is.True, $"openssl s_server stderr:\n{server.Errors}");
@@ -153,12 +149,18 @@ public class PostQuantumTlsTests
         }
     }
 
-    // A version that is not an OpenSSL release that the table knows fails every test that reads the table. A "no" for
+    // A number that is not an OpenSSL release that the table knows fails every test that reads the table. A "no" for
     // it would let a runtime with the hybrid group turned off pass the hybrid cases with a classical group.
     [TestCase(0L)]
     [TestCase(-1L)]
     [TestCase(0x0FFFFFFFL)]
-    public void TableSaysHybrid_VersionBelowEveryRow_FailsAndSaysToUpdateTheTable(long version)
+    [TestCase(0x10102000L)]
+    [TestCase(0x1FFFFFFFL)]
+    [TestCase(0x20000000L)]
+    [TestCase(0x30000001L)]
+    [TestCase(0x30001000L)]
+    [TestCase(0x100000000L)]
+    public void TableSaysHybrid_NumberThatIsNoRelease_FailsAndSaysToUpdateTheTable(long version)
     {
         var exception = Assert.Throws<AssertionException>(() => OpenSslTestServer.TableSaysHybrid(version, out _));
         Assert.That(exception.Message, Does.Contain("Update the table"));
@@ -173,6 +175,17 @@ public class PostQuantumTlsTests
         Assert.That(row, Does.StartWith("runtime OpenSSL 1.1.1 (0x1010100F): no"));
     }
 
+    // 1.1.1w, 3.0.2, 3.4.1, 3.5.5 and 4.0.0.
+    [TestCase(0x1010117FL, false)]
+    [TestCase(0x30000020L, false)]
+    [TestCase(0x30400010L, false)]
+    [TestCase(0x30500050L, true)]
+    [TestCase(0x40000000L, true)]
+    public void TableSaysHybrid_Release_HasARow(long version, bool expected)
+    {
+        Assert.That(OpenSslTestServer.TableSaysHybrid(version, out string row), Is.EqualTo(expected), row);
+    }
+
     // The test server accepts only TLS 1.3, so the tests skip on OpenSSL 1.0 and 1.1.0. A version below 1.0 is not a
     // release, so the tests run and the table check fails on it.
     [TestCase(0x1000214FL, true)]
@@ -185,25 +198,32 @@ public class PostQuantumTlsTests
         Assert.That(OpenSslTestServer.HasNoTls13(version), Is.EqualTo(expected));
     }
 
-    // With no HTTP client, the client makes its own handler with SkipServerCertificateValidation.
-    private static ClickHouseClient CreateClient(OpenSslTestServer server, HttpClient httpClient) => new(new ClickHouseClientSettings
+    // The client makes its own DefaultPoolHttpClientFactory, as for a user of the client. The client has no option for a
+    // private CA, so with certificate validation the test adds a callback that trusts only the certificate of the test
+    // server, on the TLS options of the handler of that factory, before the first request. The other TLS options stay
+    // as the client sets them.
+    private static ClickHouseClient CreateClient(OpenSslTestServer server, bool skipServerCertificateValidation)
     {
-        Host = "127.0.0.1",
-        Port = (ushort)server.Port,
-        Protocol = "https",
-        SkipServerCertificateValidation = httpClient is null,
-        HttpClient = httpClient,
-    });
+        var client = new ClickHouseClient(new ClickHouseClientSettings
+        {
+            Host = "127.0.0.1",
+            Port = (ushort)server.Port,
+            Protocol = "https",
+            SkipServerCertificateValidation = skipServerCertificateValidation,
+        });
+        if (!skipServerCertificateValidation)
+        {
+            var factory = (DefaultPoolHttpClientFactory)typeof(ClickHouseClient)
+                .GetField("httpClientFactory", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(client);
+            var handler = (SocketsHttpHandler)typeof(DefaultPoolHttpClientFactory)
+                .GetField("handler", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(factory);
+            byte[] trusted = server.CertificateData;
+            handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                certificate is not null && certificate.GetRawCertData().AsSpan().SequenceEqual(trusted);
+        }
 
-    // The handler that HttpHandlerProvider makes for a client that validates certificates. The client has no option for
-    // a private CA, so the test adds a callback that trusts only the certificate of the test server, on the TLS options
-    // of that handler. The other TLS options stay as HttpHandlerProvider sets them.
-    private static HttpClient CreateTrustingHttpClient(OpenSslTestServer server)
-    {
-        var handler = (SocketsHttpHandler)HttpHandlerProvider.CreateHandler(skipServerCertificateValidation: false);
-        byte[] trusted = server.CertificateData;
-        handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, _) =>
-            certificate is not null && certificate.GetRawCertData().AsSpan().SequenceEqual(trusted);
-        return new HttpClient(handler);
+        return client;
     }
 }
