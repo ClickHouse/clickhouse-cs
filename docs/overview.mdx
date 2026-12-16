@@ -46,3 +46,13 @@ Use the native TCP client when you need:
 - W3C trace context propagation to ClickHouse.
 
 [Read the native TCP client documentation](./tcp).
+
+## Post-quantum TLS {#post-quantum-tls}
+
+Neither client chooses the TLS key exchange: the TLS stack of the operating system chooses it. On
+Linux, the hybrid post-quantum group `X25519MLKEM768` needs OpenSSL 3.5 or later; with an earlier
+OpenSSL, the key exchange is classical. On Windows and macOS, the key exchange is classical by
+default, and neither client is verified on them yet. The server must also support the group.
+
+See post-quantum TLS for the [HTTP client](./http#post-quantum-tls) and for the
+[native TCP client](./tcp#post-quantum-tls).
