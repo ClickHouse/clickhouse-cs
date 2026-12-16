@@ -27,7 +27,8 @@ permissions:
 jobs:
   cloud-tcp:
     name: Cloud Tests (TCP) - AWS
-    runs-on: ubuntu-22.04
+    # OpenSSL 3.5, so that the TLS connections to the Cloud service can use the hybrid key exchange X25519MLKEM768.
+    runs-on: ubuntu-26.04
     timeout-minutes: 30 # the whole integration suite, every round trip over the public internet
     # One run at a time: every run shares one Cloud service, and concurrent runs made its Keeper lose the
     # connection during DDL. GitHub keeps one waiting run per group, so a newer run replaces an older waiting one.
@@ -149,10 +150,14 @@ jobs:
             sleep 5
           done
 
+      # The PostQuantumTls tests skip on an OpenSSL older than 3.5. This check makes sure that they run here.
+      - name: Check OpenSSL version for X25519MLKEM768
+        run: openssl version && dpkg --compare-versions "$(openssl version | cut -d ' ' -f 2)" ge 3.5
+
       - name: Test
         run: dotnet test ClickHouse.Driver.Tcp.Tests/ClickHouse.Driver.Tcp.Tests.csproj
               --framework net10.0 --configuration Release --verbosity normal --logger GitHubActions
-              /clp:ErrorsOnly --filter "Category=Cloud"
+              /clp:ErrorsOnly --filter "Category=Cloud|Category=PostQuantumTls"
         env:
           # The connection string the whole suite already runs on, pointed at Cloud, so every test reaches the
           # service through the same options a container run uses. Port is omitted on purpose: with UseTls the
