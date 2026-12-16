@@ -1,0 +1,1 @@
+* Fixed `GetDataTypeName`, `GetSchemaTable` and `GetSchema("Columns")` dropping the parameters of the aggregate function of a `SimpleAggregateFunction` column: `SimpleAggregateFunction(groupUniqArrayArray(10), Array(UInt8))` was reported as `SimpleAggregateFunction(groupUniqArrayArray, Array(UInt8))`. ([#804](https://github.com/ClickHouse/clickhouse-cs/issues/804))
