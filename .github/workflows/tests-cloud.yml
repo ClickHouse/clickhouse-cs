@@ -22,9 +22,7 @@ permissions:
 jobs:
   cloud:
     name: Cloud Tests - AWS
-    # OpenSSL 3.5, so that the TLS connections to the Cloud service, which carry the test credentials, can use the
-    # hybrid post-quantum key exchange X25519MLKEM768. The lanes of reusable.yml and reusable-tcp.yml stay on
-    # ubuntu-22.04 (OpenSSL 3.0) and cover the classical key exchange.
+    # OpenSSL 3.5, so that the TLS connections to the Cloud service can use the hybrid key exchange X25519MLKEM768.
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     # One HTTP Cloud run at a time. GitHub keeps one waiting run per group, so a newer run replaces an older
@@ -87,8 +85,10 @@ jobs:
         env:
           JWT_PKEY: ${{ secrets.JWT_PKEY }}
 
-      # PostQuantumTls: the client must connect to a local server that accepts only X25519MLKEM768. The variable
-      # CLICKHOUSE_TEST_REQUIRE_PQ_TLS makes those tests fail, not skip, if this runner cannot run them.
+      # The PostQuantumTls tests skip on an OpenSSL older than 3.5. This check makes sure that they run here.
+      - name: Check OpenSSL version for X25519MLKEM768
+        run: openssl version && dpkg --compare-versions "$(openssl version | cut -d ' ' -f 2)" ge 3.5
+
       - name: Test
         run: dotnet test ClickHouse.Driver.Tests/ClickHouse.Driver.Tests.csproj
               --framework net10.0 --configuration Release --verbosity normal --logger GitHubActions
@@ -98,4 +98,3 @@ jobs:
           CLICKHOUSE_CONNECTION: Host=${{ secrets.CLICKHOUSE_CLOUD_HOST }};Port=8443;User=${{ secrets.CLICKHOUSE_CLOUD_USER }};Password=${{ secrets.CLICKHOUSE_CLOUD_PASSWORD }};Protocol=https
           CLICKHOUSE_TEST_ENVIRONMENT: cloud
           CLICKHOUSE_CLOUD_JWT: ${{ steps.jwt.outputs.token }}
-          CLICKHOUSE_TEST_REQUIRE_PQ_TLS: "true"

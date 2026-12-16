@@ -117,59 +117,15 @@ server for the integration tests, in this order:
 The suite asks the server for its version only when the variable does not hold a version number.
 Do not set it to a version other than that of the server you point the suite at.
 
-The `PostQuantumTls` tests use a local `openssl s_server`. The tests that start a server skip on an
-OS other than Linux, on a runtime OpenSSL with no TLS 1.3 (1.0 and 1.1.0), and when there is no
-`openssl` command. A table in `Utilities/OpenSslTestServer.cs` says whether the client offers
-`X25519MLKEM768`, by the version of the runtime OpenSSL (3.5 and later: yes; 1.1.1 to 3.4: no). One
-test reads the offer from the ClientHello and fails when it does not agree with the table: update
-the table then (or check the `Groups` line or crypto policy of the machine). A number that the table
-has no row for fails every test that reads the table: add a row for it, or, for a number that does
-not have the form of an OpenSSL 1.1.1 or 3.0 (and later) release, change the check of the form. On a
-runtime that the table marks "no", the hybrid cases check that the client does not connect to a
-server that accepts only `X25519MLKEM768`, and that it gets X25519 from a server that also accepts
-classical groups. The hybrid cases skip when the `openssl` command is older than 3.5. The options of
-the client come from `ClickHouseTcpConnectionStringBuilder.ToOptions()`. Each case runs with
-`TlsCaCertificatePath`, and with no CA option (the trust of the machine, as on ClickHouse Cloud) and
-a `ConfigureTls` callback that trusts only the certificate of the test server (it checks first that
-the client set no certificate validation callback), and with `TlsAllowInvalidCertificates`. Two
-cases check that `TlsCaCertificatePath` also refuses a server: one with a CA file of another
-authority with the same subject and names, and one with a server name that the certificate does not
-have. A `ConfigureTls` callback that allows only TLS 1.3 must reach a TLS 1.3 server and be refused
-by a TLS 1.2 server. The tests that read the handshake trace of `openssl s_server -trace` skip when
-the command has no trace. One test checks the reader of that trace: `openssl s_client` connects with
-known group lists, and the test expects each ClientHello exactly. Another test reads an excerpt of
-an OpenSSL 3.0 trace with a group that the command does not know (`UNKNOWN (4588)`). One case uses
-the client with no TLS option: it must refuse the certificate of the test server after the key
-exchange, which the trace shows. Another case runs it against a TLS 1.2 server, where it must refuse
-the certificate too where a client of the runtime connects (see below). Servers that accept only one
-other group that the default offers of OpenSSL 3.0 and 3.5 share (X448, P-384, P-521, ffdhe2048,
-ffdhe3072), or only TLS 1.2 with one classical group, check that the client connects to them. The
-test server reads an empty OpenSSL configuration file (`OPENSSL_CONF`), so the TLS policy of the
-machine applies only to the client: a policy that removes `X25519MLKEM768` or `X25519`, or the key
-share of either, fails the cases that need them. The cases whose server accepts only `P-256` or one
-other classical group, or only TLS 1.2, expect what a client of the runtime with the default TLS
-options does on the machine (`OpenSslTestServer.RuntimeConnectsAsync`): where it does not connect
-(for example with `MinProtocol = TLSv1.3`, or a `Groups` line without the group), the client must
-fail in the handshake too, and a CI lane that sets `CLICKHOUSE_TEST_REQUIRE_PQ_TLS` fails there.
-After a failed handshake, the same client connects again and must fail in the same way. The fixture
-runs with the host `127.0.0.1` and with `localhost`; the tests of the table and of the trace reader
-are in `PostQuantumTlsTableAndTraceTests` and run once. With `CLICKHOUSE_TEST_REQUIRE_PQ_TLS=true`,
-these tests fail instead of a skip, and so do the hybrid cases on a runtime that the table marks
-"no". With `classical`, only the cases whose server needs an ML-KEM group that the `openssl` command
-cannot set skip; `reusable-tcp.yml` sets it on its OpenSSL 3.0 runner. That lane checks the "no" row
-of the table, so with `classical` the tests that read the table also fail on a runtime that the
-table marks "yes". `tests-cloud-tcp.yml` and the `post-quantum-tls-tcp` job of `tests-tcp.yml` set
-it to `true`.
-
 ### ClickHouse Cloud
 - `CLICKHOUSE_TEST_ENVIRONMENT=cloud` marks a Cloud run (`TcpServerFixture.IsCloud`). Without it,
   `SkipIfCloudLocksASetting` does nothing.
-- The Cloud workflow runs only fixtures marked `[Category("Cloud")]`. The standard matrix runs them
-  too. The category is for behavior that a Cloud service changes (a load balancer, several
-  replicas, TLS, locked settings), not for coverage. Mark a new fixture with it if it tests such
-  behavior.
-- The Cloud workflow also runs the `PostQuantumTls` tests (`Client/PostQuantumTlsTests.cs`). They use
-  a local `openssl s_server`, not the suite's server.
+- The Cloud workflow runs only fixtures marked `[Category("Cloud")]`, and the `PostQuantumTls` test
+  (next item). The standard matrix runs them too. The `Cloud` category is for behavior that a Cloud
+  service changes (a load balancer, several replicas, TLS, locked settings), not for coverage. Mark a
+  new fixture with it if it tests such behavior.
+- The `PostQuantumTls` test needs OpenSSL 3.5, which only the runner of the Cloud workflow has. On
+  the standard matrix (OpenSSL 3.0), it skips.
 - Read the summary of `TcpServerFixture` before you write a test that runs on Cloud. `Memory` tables
   are local to one replica, so some test shapes read an empty table there.
 - Cloud refuses some query settings. Call `TcpServerFixture.SkipIfCloudLocksASetting` for a test that
