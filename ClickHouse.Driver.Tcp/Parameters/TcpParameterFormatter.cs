@@ -313,27 +313,61 @@ internal static class TcpParameterFormatter
     /// <param name="text">The decimal in invariant form.</param>
     /// <returns>The parsed value.</returns>
     /// <exception cref="ArgumentException"><paramref name="text"/> is not a decimal.</exception>
-    /// <remarks>
-    /// Uses <see cref="decimal"/> for its supported forms and <see cref="BigInteger"/> for wider plain values.
-    /// </remarks>
     private static ClickHouseTcpDecimal ParseDecimalText(string text)
     {
-        if (decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal narrow))
+        string trimmed = text.Trim();
+        bool parsed = decimal.TryParse(trimmed, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal narrow);
+        int exponent = 0;
+        int e = trimmed.AsSpan().IndexOfAny('e', 'E');
+        if (parsed && e >= 0)
+        {
+            // Leave any trailing sign or closing parenthesis on the mantissa.
+            int end = trimmed.AsSpan().LastIndexOfAnyInRange('0', '9') + 1;
+            ReadOnlySpan<char> power = trimmed.AsSpan(e + 1, end - e - 1);
+            if (!int.TryParse(power, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exponent))
+            {
+                throw new ArgumentException($"Cannot convert value '{text}' to a ClickHouse decimal");
+            }
+
+            trimmed = trimmed.Remove(e, end - e);
+        }
+
+        int point = trimmed.IndexOf('.');
+        int fraction = point < 0 ? 0 : Math.Max(0, trimmed.AsSpan().LastIndexOfAnyInRange('0', '9') - point);
+        long scale = fraction - (long)exponent;
+
+        // Decimal.TryParse can silently discard fractional digits. A smaller scale means
+        // we must recover the original mantissa, even when the parse succeeded.
+        if (parsed && narrow.Scale >= scale)
         {
             return ClickHouseTcpDecimal.FromDecimal(narrow);
         }
 
-        string trimmed = text.Trim();
-        int point = trimmed.IndexOf('.');
         string digits = point < 0 ? trimmed : trimmed.Remove(point, 1);
-        int scale = point < 0 ? 0 : trimmed.Length - point - 1;
-
-        if (!BigInteger.TryParse(digits, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out BigInteger mantissa))
+        NumberStyles styles = parsed ? NumberStyles.Currency & ~NumberStyles.AllowDecimalPoint : NumberStyles.AllowLeadingSign;
+        if (!BigInteger.TryParse(digits, styles, CultureInfo.InvariantCulture, out BigInteger mantissa))
         {
             throw new ArgumentException($"Cannot convert value '{text}' to a ClickHouse decimal");
         }
 
-        return new ClickHouseTcpDecimal(mantissa, scale);
+        // Remove only redundant zeros if the scale exceeds Decimal256 or the mantissa exceeds Int256.
+        if (mantissa.IsZero)
+        {
+            return ClickHouseTcpDecimal.FromDecimal(narrow);
+        }
+
+        while (scale > 0 && (scale > 76 || mantissa.GetByteCount() > 32))
+        {
+            mantissa = BigInteger.DivRem(mantissa, 10, out BigInteger remainder);
+            if (!remainder.IsZero)
+            {
+                throw new ArgumentException($"Cannot convert value '{text}' to a ClickHouse decimal");
+            }
+
+            scale--;
+        }
+
+        return new ClickHouseTcpDecimal(mantissa, (int)scale);
     }
 
     private static string FormatDate(object value, bool quote)
