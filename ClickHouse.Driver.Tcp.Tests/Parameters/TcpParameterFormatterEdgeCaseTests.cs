@@ -436,6 +436,21 @@ public class TcpParameterFormatterEdgeCaseTests
     public string FormatSqlText_DecimalStringForm_AcceptsWhatTheHttpFormatterAccepts(string text)
         => Format(text, "Decimal64(4)");
 
+    [TestCase("-0.123456789012345678901234567895", "-0.123456789012345678901234567895")]
+    [TestCase("(1.23e-28)", "-0.000000000000000000000000000123")]
+    [TestCase("(1,234.567890123456789012345678901230)", "-1234.567890123456789012345678901230")]
+    public void FormatSqlText_WideDecimalString_PreservesAllFractionalDigits(string text, string expected)
+        => Assert.That(Format(text, "Decimal128(30)"), Is.EqualTo(expected));
+
+    [TestCase("1e-77")]
+    [TestCase("1e-2147483648")]
+    [TestCase("1e-2147483649")]
+    public void FormatSqlText_ExponentBeyondDecimal256Scale_Throws(string text)
+    {
+        var exception = Assert.Throws<ArgumentException>(() => Format(text, "Decimal256(76)"));
+        Assert.That(exception.Message, Does.Contain("Parameter 'p'").And.Contain(text));
+    }
+
     [Test]
     public void FormatSqlText_Time64AtAMidpoint_RoundsToEven()
     {

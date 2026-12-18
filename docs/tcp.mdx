@@ -634,6 +634,10 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+For values that exceed the precision or scale of `System.Decimal`, pass an invariant decimal string
+or a `ClickHouseTcpDecimal`. For example, pass `"0.000000000000000000000000000001"` to
+`{amount:Decimal(38,30)}` to preserve all 30 fractional digits.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When
