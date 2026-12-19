@@ -25,7 +25,10 @@ internal static class SqlParameterTypeExtractor
 
         var i = 0;
 
-        while (i < sql.Length)
+        // The server does not substitute parameters in the inline data of INSERT ... FORMAT
+        var end = SqlTextScanner.FindInsertFormatDataStart(sql);
+
+        while (i < end)
         {
             var c = sql[i];
 
