@@ -18,6 +18,8 @@ public static class Parser
                 case "(":
                     // The parameter list is a new scope; keeping the parent node in current
                     // would make an empty list add the parent to its own child nodes
+                    if (current != null)
+                        current.HasArgumentList = true;
                     stack.Push(current);
                     current = null;
                     break;
