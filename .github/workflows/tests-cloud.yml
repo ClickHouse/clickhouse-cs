@@ -67,6 +67,7 @@ jobs:
         with:
           dotnet-version: |
             10.x
+            11.x
 
       # The JWT tests (BearerAuthenticationTests) need a valid token. Sign a new, short-lived one for
       # this run with the JWT_PKEY secret; .github/scripts/README.md describes the Cloud setup. Only

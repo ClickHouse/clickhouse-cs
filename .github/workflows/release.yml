@@ -47,6 +47,13 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v7
 
+    # The package has a net11.0 build, which needs the .NET 11 SDK. Install it here, so that the build
+    # does not depend on the SDKs of the runner image.
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 11.x
+
     # As in verify_changelog, the version reaches the run script through the environment. This
     # job runs on windows-latest, where the default shell is PowerShell, hence $env:VERSION.
     - name: Build & pack

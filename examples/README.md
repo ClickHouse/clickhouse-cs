@@ -154,7 +154,7 @@ These use `ClickHouseTcpClient` and need port 9000. See [Tcp/README.md](Tcp/READ
 
 ### Prerequisites
 
-- .NET 10.0 SDK or later
+- .NET 11.0 SDK or later, and the .NET 10.0 runtime (the examples target `net10.0`)
 - ClickHouse server (local or remote)
   - For local runs, you can use Docker:
     ```bash

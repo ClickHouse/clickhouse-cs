@@ -9,7 +9,10 @@ Please share your ideas, contribute to the codebase, and help us maintain up-to-
 
 You will need:
 
-- **.NET SDK 9.0+** (the project also targets .NET 6.0, 8.0, .NET Standard 2.1, and .NET Framework 4.6.2/4.8)
+- **.NET SDK 11.0+** (the projects target .NET 6.0, 8.0, 9.0, 10.0 and 11.0)
+- The .NET runtime of each framework that you run tests on. The .NET 11 SDK contains only the .NET 11
+  runtime. The unit test commands below use `net9.0`. The integration tests and the benchmarks target
+  only `net10.0`.
 
 You can verify your .NET installation:
 
@@ -88,7 +91,7 @@ docker run --rm -d \
 Integration tests use the same ClickHouse instance but are in a separate project:
 
 ```bash
-dotnet test ClickHouse.Driver.IntegrationTests/ClickHouse.Driver.IntegrationTests.csproj --framework net9.0 -c Release
+dotnet test ClickHouse.Driver.IntegrationTests/ClickHouse.Driver.IntegrationTests.csproj --framework net10.0 -c Release
 ```
 
 ### Running tests with code coverage

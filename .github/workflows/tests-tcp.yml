@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        framework: ["net10.0", "net9.0", "net8.0"] # TCP library targets net8.0+ only
+        framework: ["net11.0", "net10.0", "net9.0", "net8.0"] # TCP library targets net8.0+ only
 
   build-http-driver:
     name: HTTP driver build (TCP)
@@ -121,12 +121,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-nuget-
 
-      # The .NET 10 SDK builds the older target frameworks too: their reference packs come from NuGet.
+      # The .NET 11 SDK builds the older target frameworks too: their reference packs come from NuGet.
       - name: Setup .NET Core
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
-            10.x
+            11.x
 
       # GeneratePackageOnBuild=false: compile only, without the NuGet package.
       - name: Build

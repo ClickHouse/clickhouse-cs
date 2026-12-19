@@ -28,8 +28,8 @@ in it.**
     `CHTCP0001`).
 - **One NuGet package**: the `ClickHouse.Driver` package contains `ClickHouse.Driver.Tcp.dll` and
   `ClickHouse.Driver.Common.dll`. Those two projects are not packages of their own.
-- **Frameworks**: the HTTP client targets `net6.0`, `net8.0`, `net9.0`, `net10.0`. The TCP client
-  targets `net8.0` and later, so the package's `net6.0` build does not contain it.
+- **Frameworks**: the HTTP client targets `net6.0`, `net8.0`, `net9.0`, `net10.0`, `net11.0`. The TCP
+  client targets `net8.0` and later, so the package's `net6.0` build does not contain it.
   `ClickHouse.Driver.IntegrationTests` and `ClickHouse.Driver.Benchmark` target `net10.0` only.
 - **Critical priorities**: Stability, correctness, performance, and comprehensive testing
 - **Supported ClickHouse versions**: the last 3 releases plus the last 2 LTS releases (a moving

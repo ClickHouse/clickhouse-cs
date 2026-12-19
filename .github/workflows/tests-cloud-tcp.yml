@@ -75,6 +75,7 @@ jobs:
         with:
           dotnet-version: |
             10.x
+            11.x
 
       - name: Wake up the Cloud service
         # An idle Cloud service wakes on the first request, and that can take longer than the 30 s DialTimeout of
