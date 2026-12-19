@@ -1,0 +1,1 @@
+* Fixed the HTTP client allocating memory for a declared byte length before the bytes arrived, which let a corrupt or hostile response request gigabytes of memory. Large values are now read in chunks (#808).
