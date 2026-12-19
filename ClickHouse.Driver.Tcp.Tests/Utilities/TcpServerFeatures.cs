@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Reflection;
 using ClickHouse.Driver.Tcp.Client;
+using ClickHouse.Driver.Tcp.Tests.Integration;
 
 namespace ClickHouse.Driver.Tcp.Tests.Utilities;
 
@@ -13,8 +14,10 @@ namespace ClickHouse.Driver.Tcp.Tests.Utilities;
 /// asked at that point. When that names no version — unset, or a moving tag such as <c>latest</c> — and a server
 /// is already configured to connect to, the server is asked instead. That is the Cloud case: the version is
 /// whatever the service happens to run, so pinning it in the workflow would be a guess that goes stale, and
-/// treating it as <see cref="TcpFeature.All"/> runs cases the service rejects. Failing that too, everything
-/// resolves to <see cref="TcpFeature.All"/>, so an unsupported feature fails rather than being skipped quietly.
+/// treating it as <see cref="TcpFeature.All"/> runs cases the service rejects. A Cloud run whose transport fails
+/// the fixture's checks is not asked, because asking would send the password before the fixture refuses the run.
+/// Failing that too, everything resolves to <see cref="TcpFeature.All"/>, so an unsupported feature fails rather
+/// than being skipped quietly.
 /// </remarks>
 public static class TcpServerFeatures
 {
@@ -35,7 +38,10 @@ public static class TcpServerFeatures
     /// named by the environment: with no connection string and no host, the server is a container that
     /// <c>TcpServerFixture</c> has not started yet, and there is nothing to ask.
     /// </summary>
-    /// <returns>The server's version, or null when there is no server to ask or it could not be reached.</returns>
+    /// <returns>
+    /// The server's version, or null when there is no server to ask, when it could not be reached, or when the run
+    /// is a Cloud run whose transport fails the fixture's checks.
+    /// </returns>
     private static Version AskTheServer()
     {
         string connectionString = Environment.GetEnvironmentVariable("CLICKHOUSE_TCP_CONNECTION");
@@ -58,12 +64,34 @@ public static class TcpServerFeatures
             connectionString = builder.ConnectionString;
         }
 
+        return AskTheServer(connectionString, TcpServerFixture.IsCloud);
+    }
+
+    /// <summary>Asks the server that a connection string names for its version.</summary>
+    /// <param name="connectionString">The connection string the suite connects with.</param>
+    /// <param name="isCloud">Whether the run is a Cloud run.</param>
+    /// <returns>
+    /// The server's version, or null when it could not be reached, or when the run is a Cloud run whose transport
+    /// fails the checks of <see cref="TcpServerFixture.CloudTransportProblems"/>.
+    /// </returns>
+    internal static Version AskTheServer(string connectionString, bool isCloud)
+    {
         // Swallowing everything on purpose: this runs in a static initializer, where a throw would take down
         // every test with a TypeInitializationException instead of the one thing that could not be determined.
         // Returning null leaves the gating exactly where it was before the server was asked.
         try
         {
-            using var client = new ClickHouseTcpClient(ClickHouseTcpClientOptions.FromConnectionString(connectionString));
+            ClickHouseTcpClientOptions options = ClickHouseTcpClientOptions.FromConnectionString(connectionString);
+
+            // The fixture refuses a Cloud run whose transport fails its checks, but only in its setup, which runs
+            // after this. Connecting first would send the password with that transport. Not asking leaves the
+            // refusal to the fixture, with its own message.
+            if (isCloud && TcpServerFixture.CloudTransportProblems(options).Count > 0)
+            {
+                return null;
+            }
+
+            using var client = new ClickHouseTcpClient(options);
             object version = client.ExecuteScalarAsync("SELECT version()").GetAwaiter().GetResult();
             return Parse(version as string);
         }
