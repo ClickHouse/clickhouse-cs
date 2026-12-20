@@ -916,9 +916,13 @@ The formatter runs both for top-level collection parameters and every element in
 
 **Single-quote wrapping in composite contexts:**
 
-For string-like ClickHouse types (`String`, `FixedString`, `Enum8`, `Enum16`, `IPv4`, `IPv6`, `UUID`) embedded inside a composite literal, the driver wraps the formatter's output in single quotes but does not escape its contents. If your returned string contains an unescaped single quote or backslash, the composite literal will be malformed and the server will reject the query.
+For string-like ClickHouse types (`String`, `FixedString`, `Enum8`, `Enum16`, `IPv4`, `IPv6`, `UUID`, `Time`, `Time64`) embedded inside a composite literal, the driver wraps the formatter's output in single quotes but does not escape its contents. If your returned string contains an unescaped single quote or backslash, the composite literal will be malformed and the server will reject the query.
 
 Top-level string parameters (not embedded in a composite) are used verbatim without wrapping, so escaping is not required there.
+
+`Time` and `Time64` values are clock readings in the range `-999:59:59.999999999` through
+`999:59:59.999999999`. Inside `Array`, `Tuple`, or `Map`, the driver quotes each one, for example
+`['1:02:03.500']` or `('1:02:03.500', 1)` for `Time64(3)`; a top-level clock parameter is unquoted.
 
 **Formatter precedence:**
 

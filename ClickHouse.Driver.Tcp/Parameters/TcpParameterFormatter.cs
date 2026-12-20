@@ -146,19 +146,22 @@ internal static class TcpParameterFormatter
                 return QuoteIfNeeded(FormatDateTime64(type, value), quote);
 
             // A TimeOnly is a time of day and a TimeSpan an elapsed time, but both print as one clock reading.
+            // Composite contexts quote it, as they already do for DateTime/DateTime64 elements.
             case "Time" when value is TimeOnly timeOfDay:
-                return FormatTime(timeOfDay.ToTimeSpan());
+                return QuoteIfNeeded(FormatTime(timeOfDay.ToTimeSpan()), quote);
 
             case "Time":
-                return value is TimeSpan timeSpan
-                    ? FormatTime(timeSpan)
-                    : FormatTime(Convert.ToInt32(value, CultureInfo.InvariantCulture));
+                return QuoteIfNeeded(
+                    value is TimeSpan timeSpan
+                        ? FormatTime(timeSpan)
+                        : FormatTime(Convert.ToInt32(value, CultureInfo.InvariantCulture)),
+                    quote);
 
             case "Time64" when value is TimeOnly time64OfDay:
-                return FormatTime64(time64OfDay.ToTimeSpan(), ScaleOf(type, defaultScale: 3));
+                return QuoteIfNeeded(FormatTime64(time64OfDay.ToTimeSpan(), ScaleOf(type, defaultScale: 3)), quote);
 
             case "Time64" when value is TimeSpan time64:
-                return FormatTime64(time64, ScaleOf(type, defaultScale: 3));
+                return QuoteIfNeeded(FormatTime64(time64, ScaleOf(type, defaultScale: 3)), quote);
 
             case "Nullable" when type.Arguments.Count == 1:
                 return value is null or DBNull

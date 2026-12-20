@@ -221,4 +221,133 @@ public class HttpParameterFormatterTests
             CultureInfo.CurrentUICulture = originalUICulture;
         }
     }
+
+    // Issue #815: the Time/Time64 arms ignored the quote flag that the Array/Tuple/Map arms set for
+    // every element, so the server got a bare clock reading ("[1:02:03.500]") and rejected the value.
+    // The DateTime64 arms already quoted; these tests pin the same behavior for the time types.
+    [Test]
+    public void Format_ArrayOfTime_QuotesEachElement()
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "t", Value = new[] { 3723 } };
+
+        Assert.That(
+            HttpParameterFormatter.Format(parameter, "Array(Time)", TypeSettings.Default),
+            Is.EqualTo("['1:02:03']"));
+    }
+
+    [Test]
+    public void Format_ArrayOfTime64_QuotesEachElement()
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "t",
+            Value = new[] { TimeSpan.FromSeconds(3723.5) },
+        };
+
+        Assert.That(
+            HttpParameterFormatter.Format(parameter, "Array(Time64(3))", TypeSettings.Default),
+            Is.EqualTo("['1:02:03.500']"));
+    }
+
+    [Test]
+    public void Format_ArrayOfNullableTime64_QuotesElementsAndKeepsNull()
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "t",
+            Value = new TimeSpan?[] { TimeSpan.FromSeconds(3723.5), null },
+        };
+
+        Assert.That(
+            HttpParameterFormatter.Format(parameter, "Array(Nullable(Time64(3)))", TypeSettings.Default),
+            Is.EqualTo("['1:02:03.500',null]"));
+    }
+
+    [Test]
+    public void Format_TupleWithTime64_QuotesTheTimeElementOnly()
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "t",
+            Value = Tuple.Create(TimeSpan.FromSeconds(3723.5), (byte)1),
+        };
+
+        Assert.That(
+            HttpParameterFormatter.Format(parameter, "Tuple(Time64(3), UInt8)", TypeSettings.Default),
+            Is.EqualTo("('1:02:03.500',1)"));
+    }
+
+    [Test]
+    public void Format_MapWithTime64Value_QuotesTheTimeValueOnly()
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "t",
+            Value = new Dictionary<string, TimeSpan> { ["k"] = TimeSpan.FromSeconds(3723.5) },
+        };
+
+        Assert.That(
+            HttpParameterFormatter.Format(parameter, "Map(String, Time64(3))", TypeSettings.Default),
+            Is.EqualTo("{'k' : '1:02:03.500'}"));
+    }
+
+    [Test]
+    public void Format_ScalarTime64_StaysUnquoted()
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "t",
+            Value = TimeSpan.FromSeconds(3723.5),
+        };
+
+        Assert.That(
+            HttpParameterFormatter.Format(parameter, "Time64(3)", TypeSettings.Default),
+            Is.EqualTo("1:02:03.500"));
+    }
+
+    [Test]
+    public void Format_ArrayOfDateTime64_QuotingIsUnchanged()
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "t",
+            Value = new[] { new DateTime(2024, 1, 15, 12, 30, 45, 123, DateTimeKind.Unspecified) },
+        };
+
+        Assert.That(
+            HttpParameterFormatter.Format(parameter, "Array(DateTime64(3))", TypeSettings.Default),
+            Is.EqualTo("['2024-01-15 12:30:45.1230000']"));
+    }
+
+    [Test]
+    public void Format_CustomFormatterOnTime64Element_IsQuotedInsideAComposite()
+    {
+        var formatter = new TimeTextFormatter();
+        var arrayParameter = new ClickHouseDbParameter
+        {
+            ParameterName = "t",
+            Value = new[] { TimeSpan.FromSeconds(3723.5) },
+        };
+        var scalarParameter = new ClickHouseDbParameter
+        {
+            ParameterName = "t",
+            Value = TimeSpan.FromSeconds(3723.5),
+        };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                HttpParameterFormatter.Format(arrayParameter, "Array(Time64(3))", TypeSettings.Default, formatter),
+                Is.EqualTo("['CUSTOM']"));
+            Assert.That(
+                HttpParameterFormatter.Format(scalarParameter, "Time64(3)", TypeSettings.Default, formatter),
+                Is.EqualTo("CUSTOM"));
+        });
+    }
+
+    private sealed class TimeTextFormatter : IParameterFormatter
+    {
+        public string Format(object value, string typeName, string parameterName)
+            => typeName.StartsWith("Array", System.StringComparison.Ordinal) ? null : "CUSTOM";
+    }
 }

@@ -693,6 +693,59 @@ public class TcpParameterFormatterEdgeCaseTests
         Assert.That(exception.Message, Does.Contain("Point"));
     }
 
+    // Issue #815: the Time/Time64 arms ignored the quote flag that the Array/Tuple/Map arms set for
+    // every element, so the server got a bare clock reading ("[1:02:03.500]") and rejected the value.
+    [Test]
+    public void FormatSqlText_ArrayOfTime_QuotesEachElement()
+    {
+        Assert.That(Format(new[] { 3723 }, "Array(Time)"), Is.EqualTo("['1:02:03']"));
+    }
+
+    [Test]
+    public void FormatSqlText_ArrayOfTime64_QuotesEachElement()
+    {
+        Assert.That(
+            Format(new[] { TimeSpan.FromSeconds(3723.5) }, "Array(Time64(3))"),
+            Is.EqualTo("['1:02:03.500']"));
+    }
+
+    [Test]
+    public void FormatSqlText_ArrayOfNullableTime64_QuotesElementsAndKeepsNull()
+    {
+        Assert.That(
+            Format(new TimeSpan?[] { TimeSpan.FromSeconds(3723.5), null }, "Array(Nullable(Time64(3)))"),
+            Is.EqualTo("['1:02:03.500',null]"));
+    }
+
+    [Test]
+    public void FormatSqlText_TupleWithTime64_QuotesTheTimeElementOnly()
+    {
+        Assert.That(
+            Format(Tuple.Create(TimeSpan.FromSeconds(3723.5), (byte)1), "Tuple(Time64(3), UInt8)"),
+            Is.EqualTo("('1:02:03.500',1)"));
+    }
+
+    [Test]
+    public void FormatSqlText_MapWithTime64Value_QuotesTheTimeValueOnly()
+    {
+        Assert.That(
+            Format(new Dictionary<string, TimeSpan> { ["k"] = TimeSpan.FromSeconds(3723.5) }, "Map(String, Time64(3))"),
+            Is.EqualTo("{'k' : '1:02:03.500'}"));
+    }
+
+    [Test]
+    public void FormatSqlText_ScalarTime64_StaysUnquoted()
+    {
+        Assert.That(Format(TimeSpan.FromSeconds(3723.5), "Time64(3)"), Is.EqualTo("1:02:03.500"));
+    }
+
+    [Test]
+    public void FormatSqlText_ArrayOfDateTime64_QuotingIsUnchanged()
+    {
+        Assert.That(
+            Format(new[] { new DateTime(2024, 1, 15, 12, 30, 45, DateTimeKind.Unspecified) }, "Array(DateTime64(3))"),
+            Is.EqualTo("['2024-01-15 12:30:45.0000000']"));
+    }
 }
 
 // Retained for future client-side placeholders and used today for Variant matching.
