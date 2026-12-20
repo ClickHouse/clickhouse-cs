@@ -135,7 +135,10 @@ internal static class QuotedText
             // Preserve unknown escapes, matching the server lexer.
             default:
                 decoded?.Add((byte)'\\');
-                decoded?.Add((byte)c);
+                if (decoded is not null)
+                {
+                    return AppendUtf8(input, backslash + 1, decoded);
+                }
                 break;
         }
 
