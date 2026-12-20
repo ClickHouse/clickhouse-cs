@@ -1,0 +1,1 @@
+* Fixed JSON type declarations with `SHARED` paths (e.g. `JSON(SHARED a UInt64)`): the `SHARED` keyword is now read as a storage modifier, so the real path name is used as the hint key instead of `SHARED`. Previously such paths were read as Dynamic and duplicate keys were produced. (#802)

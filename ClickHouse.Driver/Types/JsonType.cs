@@ -245,8 +245,20 @@ internal class JsonType : ParameterizedType
             .Where(childNode => !IsJsonSetting(childNode.Value))
             .Select(childNode =>
             {
-                var separator = childNode.Value.IndexOfNameTypeSeparator();
-                var hintedTypeName = separator > 0 ? childNode.Value.Substring(separator + 1).Trim() : string.Empty;
+                // A typed path may be declared as SHARED, e.g. 'SHARED a UInt64': the SHARED
+                // keyword only marks how the path is stored, and the real path name follows it.
+                // Strip the SHARED prefix first, so the real path name and its type can be parsed
+                // the same way as an ordinary typed path.
+                var value = childNode.Value.Trim();
+                const string sharedPrefix = "SHARED ";
+                if (value.StartsWith(sharedPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = value.Substring(sharedPrefix.Length).Trim();
+                }
+
+                var separator = value.IndexOfNameTypeSeparator();
+                var pathName = separator > 0 ? value.Substring(0, separator).Trim() : string.Empty;
+                var hintedTypeName = separator > 0 ? value.Substring(separator + 1).Trim() : string.Empty;
                 if (separator <= 0 || hintedTypeName.Length == 0)
                 {
                     throw new SerializationException($"Unsupported path in JSON hint: {childNode.Value}");
@@ -263,7 +275,7 @@ internal class JsonType : ParameterizedType
                 }
 
                 return (
-                    path: childNode.Value.Substring(0, separator).DiscloseColumnName(),
+                    path: pathName.DiscloseColumnName(),
                     type: parseClickHouseType(hintTypeSyntaxTreeNode));
             })
             .ToDictionary(
