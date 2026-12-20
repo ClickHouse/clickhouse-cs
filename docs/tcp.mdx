@@ -634,6 +634,10 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+`SimpleAggregateFunction(func, T)` parameters are formatted as the inner type `T`; the function
+name does not change the wire representation. The TCP client does not have a custom parameter
+formatter hook; its built-in formatter delegates to `T`.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When

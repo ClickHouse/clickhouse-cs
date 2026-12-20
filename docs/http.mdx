@@ -914,6 +914,12 @@ You can also set a formatter per-query via `QueryOptions.ParameterFormatter`. Wh
 
 The formatter runs both for top-level collection parameters and every element inside composite values (`Array`, `Tuple`, `Map`, `Nullable`, `LowCardinality`, `Variant`). For example, a `typeof(int)` mapping formats every `Int32` element of an `Array(Int32)` individually.
 
+`SimpleAggregateFunction(func, T)` is formatted as a value of its inner type `T`, including when
+the inner type is another wrapper. A custom `IParameterFormatter` receives `T`'s type name, not the
+outer `SimpleAggregateFunction(...)` name, and its returned text is then quoted when `T` requires
+quoting in a composite context. This is a behavior change for formatters that previously matched
+only the outer name.
+
 **Single-quote wrapping in composite contexts:**
 
 For string-like ClickHouse types (`String`, `FixedString`, `Enum8`, `Enum16`, `IPv4`, `IPv6`, `UUID`) embedded inside a composite literal, the driver wraps the formatter's output in single quotes but does not escape its contents. If your returned string contains an unescaped single quote or backslash, the composite literal will be malformed and the server will reject the query.

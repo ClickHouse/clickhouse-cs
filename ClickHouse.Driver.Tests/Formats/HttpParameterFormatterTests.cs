@@ -1,4 +1,4 @@
-using ClickHouse.Driver.ADO.Parameters;
+﻿using ClickHouse.Driver.ADO.Parameters;
 using ClickHouse.Driver.Formats;
 using ClickHouse.Driver.Types;
 using NUnit.Framework;
@@ -219,6 +219,78 @@ public class HttpParameterFormatterTests
         {
             CultureInfo.CurrentCulture = originalCulture;
             CultureInfo.CurrentUICulture = originalUICulture;
+        }
+    }
+
+    // Issue #835: a SimpleAggregateFunction(func, T) parameter stores a value of T, and the server
+    // accepts the text of T for a {name:SimpleAggregateFunction(...)} placeholder. The formatter used
+    // to have no arm for the type, so every non-null value hit the default arm and threw
+    // ArgumentException before the request was sent. It now delegates to the inner type, as the
+    // binary write path and TcpParameterFormatter already do.
+    private static IEnumerable<TestCaseData> SimpleAggregateFunctionCases()
+    {
+        static TestCaseData Case(string name, object value, string clickHouseType, string expected)
+            => new TestCaseData(value, clickHouseType).Returns(expected).SetName($"Format_SimpleAggregateFunction_{name}");
+
+        yield return Case("UInt64FromInt", 42, "SimpleAggregateFunction(sum, UInt64)", "42");
+        yield return Case("UInt64FromUlong", 42UL, "SimpleAggregateFunction(sum, UInt64)", "42");
+        yield return Case("DateFromDateOnly", new DateOnly(2024, 1, 15), "SimpleAggregateFunction(max, Date)", "2024-01-15");
+        yield return Case("DateFromString", "2024-01-15", "SimpleAggregateFunction(max, Date)", "2024-01-15");
+        yield return Case("String", "O'Brien", "SimpleAggregateFunction(any, String)", @"O\'Brien");
+        yield return Case(
+            "DateTime64",
+            new DateTime(2024, 1, 15, 12, 30, 45, 123, DateTimeKind.Unspecified),
+            "SimpleAggregateFunction(max, DateTime64(3))",
+            "2024-01-15 12:30:45.1230000");
+        yield return Case("NullableInt32", 5, "SimpleAggregateFunction(sum, Nullable(Int32))", "5");
+        yield return Case("ArrayUInt8", new byte[] { 1, 2, 3 }, "SimpleAggregateFunction(any, Array(UInt8))", "[1,2,3]");
+        yield return Case(
+            "TupleOfArrays",
+            Tuple.Create<object, object>(new byte[] { 1 }, new ulong[] { 2 }),
+            "SimpleAggregateFunction(any, Tuple(Array(UInt8), Array(UInt64)))",
+            "([1],[2])");
+        yield return Case("LowCardinalityString", "abc", "SimpleAggregateFunction(any, LowCardinality(String))", "abc");
+    }
+
+    [TestCaseSource(nameof(SimpleAggregateFunctionCases))]
+    public string Format_SimpleAggregateFunction_DelegatesToInnerType(object value, string clickHouseType)
+        => HttpParameterFormatter.Format(
+            new ClickHouseDbParameter { ParameterName = "p", Value = value }, clickHouseType, TypeSettings.Default);
+
+    // The null short-circuit runs before the type is parsed, so a null value kept working even when
+    // the non-null path threw; pin that behavior so the new arm does not regress it.
+    [TestCase("SimpleAggregateFunction(sum, Nullable(Int32))")]
+    [TestCase("SimpleAggregateFunction(sum, UInt64)")]
+    public void Format_SimpleAggregateFunction_NullValue_ReturnsNullMarker(string clickHouseType)
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "p", Value = null, ClickHouseType = clickHouseType };
+        Assert.That(HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default), Is.EqualTo("\\N"));
+    }
+
+    // A wrapper is transparent: the custom formatter must see the inner type name, exactly as it does
+    // for LowCardinality(T), and the delegated default formatting is used when it returns null.
+    [Test]
+    public void Format_SimpleAggregateFunction_CustomFormatterSeesInnerType()
+    {
+        var formatter = new CapturingParameterFormatter();
+        var formatted = HttpParameterFormatter.Format(
+            new ClickHouseDbParameter { ParameterName = "p", Value = 42UL },
+            "SimpleAggregateFunction(sum, UInt64)",
+            TypeSettings.Default,
+            formatter);
+
+        Assert.That(formatter.SeenTypes, Is.EqualTo(new[] { "UInt64" }));
+        Assert.That(formatted, Is.EqualTo("42"));
+    }
+
+    private sealed class CapturingParameterFormatter : global::ClickHouse.Driver.ADO.Parameters.IParameterFormatter
+    {
+        public System.Collections.Generic.List<string> SeenTypes { get; } = new();
+
+        public string Format(object value, string typeName, string parameterName)
+        {
+            SeenTypes.Add(typeName);
+            return null;
         }
     }
 }
