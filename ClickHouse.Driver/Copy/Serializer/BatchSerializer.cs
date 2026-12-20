@@ -53,6 +53,17 @@ internal class BatchSerializer : IBatchSerializer
             for (; currentRowIndex < rows.Length; currentRowIndex++)
             {
                 row = rows[currentRowIndex];
+
+                // RowBinary has no row delimiters: a row with fewer values than columns would leave the
+                // next row's leading values to fill the gap, and the payload would decode without an
+                // error. Reject such a row here, where the row index and the actual counts are known.
+                if (row.Length != types.Length)
+                {
+                    throw new ArgumentException(
+                        $"Row {currentRowIndex} has {row.Length} value(s) but the insert expects {types.Length} column(s). " +
+                        "Every row must supply exactly one value per inserted column.");
+                }
+
                 rowSerializer.Serialize(row, types, writer);
             }
         }
