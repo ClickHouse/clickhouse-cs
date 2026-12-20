@@ -500,6 +500,29 @@ public class ConnectionTests : AbstractConnectionTestFixture
         Assert.That(rows.Single(r => (string)r["Name"] == "t")["ProviderType"], Is.EqualTo("Tuple()"));
     }
 
+    // Describing columns parses every type reported by system.columns, so one AggregatingMergeTree table
+    // with an AggregateFunction column used to fail the whole database/server column list. It must now
+    // describe the column instead (#805).
+    [Test]
+    public async Task GetSchema_ColumnsOfTableWithAggregateFunctionColumn_DescribesThatColumn()
+    {
+        var targetTable = CreateTableName();
+        await connection.ExecuteStatementAsync(
+            $"CREATE TABLE {targetTable} (u AggregateFunction(uniq, UInt64), value Int32) " +
+            "ENGINE AggregatingMergeTree ORDER BY value");
+
+        var schema = connection.GetSchema("Columns", [TestUtilities.TestDatabase, TestUtilities.BareTableName(targetTable)]);
+
+        var rows = schema.Rows.Cast<DataRow>().ToList();
+        Assert.That(rows.Select(r => (string)r["Name"]), Is.EquivalentTo(new[] { "u", "value" }));
+        var aggregateRow = rows.Single(r => (string)r["Name"] == "u");
+        Assert.Multiple(() =>
+        {
+            Assert.That((string)aggregateRow["ProviderType"], Does.StartWith("AggregateFunction("));
+            Assert.That(aggregateRow["DataType"], Is.EqualTo("Object"));
+        });
+    }
+
     [Test]
     public void ChangeDatabaseShouldChangeDatabase()
     {
