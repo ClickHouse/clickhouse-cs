@@ -48,6 +48,22 @@ public class RowLimitAppenderTests
         // Contrast: a bare '#' is not a comment marker for the server (it rejects the query), so it is
         // code here as well and cancels the pending terminator instead of hiding it.
         yield return new TestCaseData("SELECT 1; #x", "LIMIT 0").Returns("SELECT 1; #x\nLIMIT 0").SetName("bare_hash_is_code_not_comment");
+
+        // An INSERT is not a row-returning query: the clause must not be appended, and the inline data
+        // (which for `INSERT ... FORMAT` is everything after the format name) must stay byte-for-byte
+        // as written, including a trailing ';' with no final newline (issue #868).
+        yield return new TestCaseData("INSERT INTO t FORMAT TSV\nabc;;", "LIMIT 1").Returns("INSERT INTO t FORMAT TSV\nabc;;").SetName("insert_format_trailing_semicolon_unchanged");
+        yield return new TestCaseData("INSERT INTO t FORMAT TSV\nabc;;", "LIMIT 0").Returns("INSERT INTO t FORMAT TSV\nabc;;").SetName("insert_format_trailing_semicolon_unchanged_schema_only");
+        yield return new TestCaseData("INSERT INTO t FORMAT TSV\na;", "LIMIT 1").Returns("INSERT INTO t FORMAT TSV\na;").SetName("insert_format_data_unchanged");
+        yield return new TestCaseData("INSERT INTO t FORMAT CSV\n1,2\n3,4", "LIMIT 1").Returns("INSERT INTO t FORMAT CSV\n1,2\n3,4").SetName("insert_format_multicolumn_unchanged");
+        yield return new TestCaseData("INSERT INTO t FORMAT TSV\na;\n", "LIMIT 0").Returns("INSERT INTO t FORMAT TSV\na;\n").SetName("insert_format_with_newline_unchanged");
+        yield return new TestCaseData("INSERT INTO t VALUES (1)", "LIMIT 1").Returns("INSERT INTO t VALUES (1)").SetName("insert_values_unchanged");
+        yield return new TestCaseData("INSERT INTO t SELECT * FROM numbers(10)", "LIMIT 0").Returns("INSERT INTO t SELECT * FROM numbers(10)").SetName("insert_select_unchanged");
+        yield return new TestCaseData("  insert into t format TSV\nx;", "LIMIT 1").Returns("  insert into t format TSV\nx;").SetName("insert_lowercase_unchanged");
+        yield return new TestCaseData("-- note\nINSERT INTO t FORMAT TSV\nx;", "LIMIT 1").Returns("-- note\nINSERT INTO t FORMAT TSV\nx;").SetName("insert_after_line_comment_unchanged");
+
+        // Contrast: `INSERT` as the start of a longer identifier is not the INSERT keyword.
+        yield return new TestCaseData("INSERTION INTO t", "LIMIT 0").Returns("INSERTION INTO t\nLIMIT 0").SetName("insert_prefix_word_still_limited");
     }
 
     [TestCaseSource(nameof(AppendCases))]

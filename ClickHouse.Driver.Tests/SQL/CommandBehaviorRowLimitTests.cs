@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Data;
 using System.Threading.Tasks;
 using ClickHouse.Driver;
@@ -81,6 +82,101 @@ public class CommandBehaviorRowLimitTests : AbstractConnectionTestFixture
         while (await reader.ReadAsync())
             rows++;
         Assert.That(rows, Is.EqualTo(10), "Default must return all rows unaffected by row-limit handling");
+    }
+
+    [TestCase(CommandBehavior.Default, "a;", TestName = "default")]
+    [TestCase(CommandBehavior.SingleRow, "b;", TestName = "single_row")]
+    [TestCase(CommandBehavior.SchemaOnly, "c;", TestName = "schema_only")]
+    public async Task ExecuteReaderAsync_InsertFormatInlineData_StoresDataAsWritten(CommandBehavior behavior, string value)
+    {
+        // A row-limiting clause has no meaning for an INSERT. Before #868, SingleRow/SchemaOnly
+        // appended LIMIT and stripped a trailing ';' inside the inline data, so the stored value
+        // changed and (with an added LIMIT row) the insert could be rejected. The data must be
+        // stored exactly as written and exactly one row must be present.
+        var table = CreateTableName();
+
+        using (var create = connection.CreateCommand())
+        {
+            create.CommandText = $"CREATE TABLE {table} (s String) ENGINE = Memory";
+            await create.ExecuteNonQueryAsync();
+        }
+
+        using (var insert = connection.CreateCommand())
+        {
+            insert.CommandText = $"INSERT INTO {table} FORMAT TSV\n{value}";
+            using (await insert.ExecuteReaderAsync(behavior))
+            {
+            }
+        }
+
+        Assert.That(await ReadStringsAsync(table), Is.EqualTo(new[] { value }));
+    }
+
+    [Test]
+    public async Task ExecuteReaderAsync_SingleRowInsertFormatMultiColumn_StoresDataAsWritten()
+    {
+        // Multi-column inline data would previously fail to parse once a LIMIT row was appended
+        // (server error code 27). The data must be stored as written and no extra row may appear.
+        var table = CreateTableName();
+
+        using (var create = connection.CreateCommand())
+        {
+            create.CommandText = $"CREATE TABLE {table} (a String, b String) ENGINE = Memory";
+            await create.ExecuteNonQueryAsync();
+        }
+
+        using (var insert = connection.CreateCommand())
+        {
+            insert.CommandText = $"INSERT INTO {table} FORMAT TSV\nfoo;\tbar;";
+            using (await insert.ExecuteReaderAsync(CommandBehavior.SingleRow))
+            {
+            }
+        }
+
+        using var select = connection.CreateCommand();
+        select.CommandText = $"SELECT a, b FROM {table}";
+        using var reader = await select.ExecuteReaderAsync();
+
+        Assert.That(await reader.ReadAsync(), Is.True);
+        Assert.That(reader.GetString(0), Is.EqualTo("foo;"));
+        Assert.That(reader.GetString(1), Is.EqualTo("bar;"));
+        Assert.That(await reader.ReadAsync(), Is.False, "no extra row must be inserted");
+    }
+
+    [Test]
+    public async Task ExecuteReaderAsync_SingleRowInsertValues_StoresDataAsWritten()
+    {
+        // `INSERT ... VALUES` keeps SQL expressions as data; appending a LIMIT previously made the
+        // server reject the statement (code 27). The value must be stored unchanged.
+        var table = CreateTableName();
+
+        using (var create = connection.CreateCommand())
+        {
+            create.CommandText = $"CREATE TABLE {table} (s String) ENGINE = Memory";
+            await create.ExecuteNonQueryAsync();
+        }
+
+        using (var insert = connection.CreateCommand())
+        {
+            insert.CommandText = $"INSERT INTO {table} VALUES ('d;')";
+            using (await insert.ExecuteReaderAsync(CommandBehavior.SingleRow))
+            {
+            }
+        }
+
+        Assert.That(await ReadStringsAsync(table), Is.EqualTo(new[] { "d;" }));
+    }
+
+    private async Task<IReadOnlyList<string>> ReadStringsAsync(string table)
+    {
+        using var select = connection.CreateCommand();
+        select.CommandText = $"SELECT s FROM {table} ORDER BY s";
+        using var reader = await select.ExecuteReaderAsync();
+
+        var values = new List<string>();
+        while (await reader.ReadAsync())
+            values.Add(reader.GetString(0));
+        return values;
     }
 
     [TestCase(CommandBehavior.Default, TestName = "default")]
