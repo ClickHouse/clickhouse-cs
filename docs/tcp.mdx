@@ -634,6 +634,12 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+`DateTime(P[, tz])` and `Time(P)` are precision aliases. `P` is an integer from 0 through 9:
+`P > 0` maps `DateTime(P[, tz])` to `DateTime64(P[, tz])` and `Time(P)` to `Time64(P)`, keeping
+the fractional seconds; `P = 0` maps to the whole-second `DateTime` / `Time` and drops the
+fraction. A precision outside 0..9 throws `FormatException`. A leading `+` or `-` sign on the
+precision is accepted, for example `Time(+6)` or `DateTime64(+3)`.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When

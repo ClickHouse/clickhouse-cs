@@ -651,7 +651,7 @@ internal static class TcpParameterFormatter
 
     private static int ScaleOf(TypeNode type, int defaultScale)
         => type.Arguments.Count > 0
-            && int.TryParse(type.Arguments[0].Name, NumberStyles.None, CultureInfo.InvariantCulture, out int scale)
+            && int.TryParse(type.Arguments[0].Name, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int scale)
             ? scale
             : defaultScale;
 

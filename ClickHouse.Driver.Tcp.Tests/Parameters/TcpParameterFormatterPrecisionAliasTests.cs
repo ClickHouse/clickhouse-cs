@@ -27,6 +27,12 @@ public class TcpParameterFormatterPrecisionAliasTests
 
         yield return new TestCaseData(WallClockWithFraction, "DateTime(0)")
             .Returns("2024-01-02T03:04:05").SetName("DateTime(0) stays the whole-second type");
+
+        yield return new TestCaseData(new TimeSpan(0, 0, 0, 1, 123, 456), "Time(+6)")
+            .Returns("0:00:01.123456").SetName("Time(+6) keeps six fractional digits");
+
+        yield return new TestCaseData(WallClockWithFraction, "DateTime64(+3)")
+            .Returns("2024-01-02 03:04:05.6780000").SetName("DateTime64(+3) keeps the fraction");
     }
 
     [TestCaseSource(nameof(AliasCases))]

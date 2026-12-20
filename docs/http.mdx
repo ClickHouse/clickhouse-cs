@@ -2068,6 +2068,12 @@ The driver respects `DateTime.Kind` when writing values:
 
 `DateTimeOffset` values always preserve the exact instant.
 
+`DateTime(P)` and `Time(P)` are precision aliases. The server reads `P` as an integer in the range
+0 through 9: `P > 0` maps `DateTime(P[, tz])` to `DateTime64(P[, tz])` and `Time(P)` to
+`Time64(P)`, keeping the fractional seconds. `P = 0` maps to the whole-second `DateTime` /
+`Time` and drops the fraction. A precision outside 0..9 throws `FormatException`. The same rules
+apply to `{name:Type}` query parameters and to `DateTime64` / `Time64` scales.
+
 **Example: UTC DateTime (instant preserved)**
 ```csharp
 var utcTime = new DateTime(2024, 1, 15, 12, 0, 0, DateTimeKind.Utc);
