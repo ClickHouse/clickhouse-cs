@@ -733,6 +733,10 @@ INSERT INTO table VALUES ({val1:Int32}, {val2:Array(UInt8)})
 SQL 'bind' parameters are passed as HTTP URI query parameters, so using too many of them may result in a "URL too long" exception. Use `InsertBinaryAsync` for bulk data insertion to avoid this limitation.
 </Note>
 
+A `TimeSpan` or `TimeOnly` bound to a `{name:Time}` parameter is clamped to ClickHouse's range
+`[-999:59:59, 999:59:59]` before formatting, so a value beyond it is sent as the nearest boundary
+rather than overflowing.
+
 #### ADO-style `@name` placeholders {#at-style-placeholders}
 
 The driver also accepts `@name` placeholders, which ORMs such as Dapper emit. These are a
