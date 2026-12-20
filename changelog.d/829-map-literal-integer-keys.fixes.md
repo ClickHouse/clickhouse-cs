@@ -1,0 +1,1 @@
+* Fixed an `ArgumentException` ("has conflicting type hints") when an inline `INSERT ... VALUES` statement contains a `Map` literal with an integer key. The client no longer reads `{1:'a'}` as a parameter named `1`; an all-digit name is a numeric literal, not a parameter.

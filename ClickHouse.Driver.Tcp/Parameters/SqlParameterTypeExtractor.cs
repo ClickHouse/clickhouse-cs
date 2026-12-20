@@ -139,7 +139,10 @@ internal static class SqlParameterTypeExtractor
         }
 
         string paramName = sql[(startIndex + 1)..colonIndex].Trim();
-        if (string.IsNullOrEmpty(paramName))
+        // A name that is all digits is a numeric literal, not a parameter. This keeps a Map literal
+        // such as {1:'a'} out of the scanner: it must not be read as a parameter named "1" with type
+        // 'a', which would then clash with another {1:...} in the same query.
+        if (string.IsNullOrEmpty(paramName) || IsAllAsciiDigits(paramName))
         {
             return (null, null, 0);
         }
@@ -191,6 +194,19 @@ internal static class SqlParameterTypeExtractor
     /// <returns>True when the character can appear in a parameter name.</returns>
     private static bool IsParameterNameChar(char c) =>
         (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$';
+
+    private static bool IsAllAsciiDigits(string value)
+    {
+        foreach (char c in value)
+        {
+            if (c < '0' || c > '9')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     /// <summary>Returns the index after the next newline, or the end of the SQL.</summary>
     /// <param name="sql">The SQL query.</param>
