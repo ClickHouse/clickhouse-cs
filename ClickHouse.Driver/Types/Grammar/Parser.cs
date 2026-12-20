@@ -1,12 +1,26 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace ClickHouse.Driver.Types.Grammar;
 
 public static class Parser
 {
+    /// <summary>
+    /// Parses a ClickHouse type name into its syntax tree.
+    /// </summary>
+    /// <param name="input">The type name (e.g. <c>Array(Nullable(String))</c>).</param>
+    /// <returns>The root of the parsed type tree.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="input"/> is null.</exception>
+    /// <exception cref="FormatException">
+    /// The type name is empty, has unbalanced parentheses, or has a separator outside an argument list.
+    /// The server rejects these names as a syntax error, so the client must reject them too instead of
+    /// reading them as a different type or failing with an internal exception.
+    /// </exception>
     public static SyntaxTreeNode Parse(string input)
     {
+        ArgumentNullException.ThrowIfNull(input);
+
         var tokens = Tokenizer.GetTokens(input).ToList();
         var stack = new Stack<SyntaxTreeNode>();
         SyntaxTreeNode current = null;
@@ -22,10 +36,15 @@ public static class Parser
                     current = null;
                     break;
                 case ",":
-                    AddParsedNode(stack, ref current);
+                    AddParsedNode(stack, ref current, input);
                     break;
                 case ")":
-                    AddParsedNode(stack, ref current);
+                    if (stack.Count == 0)
+                    {
+                        throw new FormatException($"Malformed type name '{input}': ')' has no matching '('.");
+                    }
+
+                    AddParsedNode(stack, ref current, input);
                     current = stack.Pop();
                     break;
                 default:
@@ -33,11 +52,26 @@ public static class Parser
                     break;
             }
         }
+        if (stack.Count > 0)
+        {
+            throw new FormatException($"Malformed type name '{input}': '(' is never closed.");
+        }
+
+        if (current == null)
+        {
+            throw new FormatException($"Malformed type name '{input}': expected a type name.");
+        }
+
         return current;
     }
 
-    private static void AddParsedNode(Stack<SyntaxTreeNode> stack, ref SyntaxTreeNode current)
+    private static void AddParsedNode(Stack<SyntaxTreeNode> stack, ref SyntaxTreeNode current, string input)
     {
+        if (stack.Count == 0)
+        {
+            throw new FormatException($"Malformed type name '{input}': ',' or ')' outside an argument list.");
+        }
+
         if (current != null)
         {
             stack.Peek().ChildNodes.Add(current);
