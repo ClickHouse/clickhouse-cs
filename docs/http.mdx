@@ -324,7 +324,9 @@ await client.InsertBinaryAsync("my_table", ["id", "name", "score"], rows, option
 
 Each type string is parsed locally before any data is written. A malformed type name, including
 unbalanced parentheses such as `Nullable(String`, throws `FormatException` and does not send an
-insert request.
+insert request. Whitespace after a closing `)` and the server-accepted trailing comma before `)`
+are accepted; a missing required argument such as `Map(String, )` or `Array()` throws
+`ArgumentException`.
 
 **Option 2: Cache the schema**
 
