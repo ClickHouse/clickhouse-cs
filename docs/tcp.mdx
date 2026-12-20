@@ -634,6 +634,9 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+For a `Decimal` parameter, `null` sends SQL `NULL`. The TCP client parses decimal text rather than
+silently converting an empty or whitespace-only string to zero; pass a valid number or `null`.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When
