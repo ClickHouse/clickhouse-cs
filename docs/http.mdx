@@ -1754,6 +1754,12 @@ For non-UTC columns, `GetDateTime` returns the wall-clock time in the column tim
 `GetDateTimeOffset` includes that timezone's offset, including for `LowCardinality` and
 `SimpleAggregateFunction` columns.
 
+A `DateTimeOffset` cannot carry an offset with a seconds component. If the column timezone has a
+sub-minute offset (for example historical `Africa/Monrovia` at `-00:44:30`),
+`GetDateTimeOffset` truncates the displayed offset toward zero to whole minutes and preserves the
+exact instant. Its displayed local time can therefore differ from `GetDateTime` by the omitted
+seconds.
+
 ```csharp
 var reader = (ClickHouseDataReader)await connection.ExecuteReaderAsync(
     "SELECT toDateTime('2024-06-15 14:30:00', 'Europe/Amsterdam')");
