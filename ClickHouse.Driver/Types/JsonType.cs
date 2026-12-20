@@ -561,7 +561,14 @@ internal class JsonType : ParameterizedType
             uint ui => JsonValue.Create(ui),
             long l => JsonValue.Create(l),
             ulong ul => JsonValue.Create(ul),
+            // A non-finite float/double has no JSON number form: System.Text.Json throws when it
+            // serializes one, so a JsonObject that holds it cannot be written back (ToJsonString,
+            // JsonSerializer.Serialize, InsertBinaryAsync). Store the same named literals that
+            // JsonNumberHandling.AllowNamedFloatingPointLiterals emits ("NaN"/"Infinity"/"-Infinity");
+            // the server reads them back into Float64, so a read row still round-trips.
+            float f when !float.IsFinite(f) => JsonValue.Create(FormatNonFinite((double)f)),
             float f => JsonValue.Create(f),
+            double d when !double.IsFinite(d) => JsonValue.Create(FormatNonFinite(d)),
             double d => JsonValue.Create(d),
             decimal dec => JsonValue.Create(dec),
             DateTime dt => JsonValue.Create(dt),
@@ -573,6 +580,13 @@ internal class JsonType : ParameterizedType
             // Default: try JsonSerializer for complex types
             _ => JsonValue.Create(JsonSerializer.SerializeToElement(value))
         };
+    }
+
+    private static string FormatNonFinite(double value)
+    {
+        if (double.IsNaN(value))
+            return "NaN";
+        return double.IsPositiveInfinity(value) ? "Infinity" : "-Infinity";
     }
 
     /// <summary>

@@ -1786,6 +1786,12 @@ The return type for JSON columns is controlled by the `JsonReadMode` setting:
 
 - **`String`**: Returns the raw JSON as a `string`. Preserves the exact JSON representation from ClickHouse, which is useful when you need to pass the JSON through without parsing, or when you want to handle deserialization yourself.
 
+In `Binary` mode, a non-finite `Float32` or `Float64` path (`NaN`, `Infinity`, `-Infinity`) is
+returned as the JSON string `"NaN"`, `"Infinity"`, or `"-Infinity"` because JSON has no numeric
+form for these values. Read it with `GetValue<string>()`; normal finite floats remain JSON numbers.
+This applies to typed, nullable, variant, array, map, and dynamic float paths and lets a read
+`JsonObject` be serialized or written back.
+
 ```csharp
 // Configure string mode via settings
 var settings = new ClickHouseClientSettings("Host=localhost")
