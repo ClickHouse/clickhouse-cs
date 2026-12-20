@@ -633,6 +633,8 @@ Each parameter needs a type from its SQL placeholder or its
 `ClickHouseTcpParameter.ClickHouseType` property. Use the `Identifier` type for table and column
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
+Type names accept a trailing comma before `)`, such as `{ids:Array(Int8, )}`. Empty or doubled
+commas remain invalid.
 
 ### Query ID {#query-id}
 
@@ -969,6 +971,8 @@ bool canWrite = ClickHouseTcpTypes.CanWrite("FixedString(8)", typeof(byte[]));
 
 Mappings for `Nullable`, `Array`, `Tuple`, `Map`, and `LowCardinality` apply recursively to their
 inner types.
+`ClickHouseTcpTypes.CanRead` and `CanWrite` also accept a trailing comma before `)` in a type
+name, such as `Array(Int8, )`. Empty or doubled commas remain invalid.
 
 ### Type mapping: reading from ClickHouse {#type-map-reading}
 
