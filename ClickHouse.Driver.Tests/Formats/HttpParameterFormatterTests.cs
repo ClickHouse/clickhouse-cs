@@ -23,6 +23,23 @@ public class HttpParameterFormatterTests
         return HttpParameterFormatter.Format(parameter, "Identifier", TypeSettings.Default);
     }
 
+    // Issue #850: a double-quoted tuple element name is the same identifier as one in backticks.
+    [TestCase("Tuple(\"a b\" Int8)")]
+    [TestCase("Tuple(\"a,b\" Int8)")]
+    [TestCase("Tuple(\"a(b\" Int8)")]
+    public void Format_TupleWithDoubleQuotedElementName_FormatsLikeBacktickQuoted(string typeName)
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "p", Value = Tuple.Create((sbyte)7), ClickHouseType = typeName };
+        var actual = HttpParameterFormatter.Format(parameter, typeName, TypeSettings.Default);
+        var expected = HttpParameterFormatter.Format(parameter, typeName.Replace('\"', '`'), TypeSettings.Default);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(actual, Is.EqualTo(expected));
+            Assert.That(actual, Is.EqualTo("(7)"));
+        });
+    }
+
     [Test]
     public void Format_StringType_SingleQuote_EscapesValue()
     {

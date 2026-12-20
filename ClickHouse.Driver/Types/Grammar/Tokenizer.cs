@@ -8,10 +8,10 @@ public static class Tokenizer
 
     /// <summary>
     /// Quote characters ClickHouse uses when formatting a type name: single quotes for string
-    /// literals (enum values, timezones) and backticks for identifiers which need quoting
-    /// (such as a JSON typed path containing a space or a comma).
+    /// literals (enum values, timezones), and backticks or double quotes for identifiers which
+    /// need quoting (such as a JSON typed path containing a space or a comma).
     /// </summary>
-    private static readonly char[] Quotes = ['\'', '`'];
+    private static readonly char[] Quotes = ['\'', '`', '"'];
 
     public static IEnumerable<string> GetTokens(string input)
     {

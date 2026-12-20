@@ -233,6 +233,24 @@ public class TupleColumnCodecTests
         });
     }
 
+    [TestCase("Tuple(\"a b\" Int32, \"c,d\" String)", new[] { "a b", "c,d" })]
+    [TestCase("Tuple(\"a\\\"b\" Int32, \"x\\ny\" String)", new[] { "a\"b", "x\ny" })]
+    public async Task ReadColumn_DoubleQuotedElementNames_DecodeToTheNameTheServerHolds(string type, string[] expectedNames)
+    {
+        // A double-quoted field name is split off at its closing quote and its escapes are decoded,
+        // the same as a field name in backticks.
+        IColumnCodec codec = Resolve(type);
+        var column = new TupleColumn<int, string>("c", type, new (int, string)[] { (1, "a") });
+
+        using IColumn read = await CodecTestHarness.RoundTripAsync(codec, column, type, 1);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(codec.TypeName, Is.EqualTo(type));
+            Assert.That(((TupleColumnBase)read).FieldNames, Is.EqualTo(expectedNames));
+        });
+    }
+
     [Test]
     public void CanWrite_NonWritableElement_IsFalse()
     {
