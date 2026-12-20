@@ -204,6 +204,13 @@ When using a connection string to set custom settings, use the `set_` prefix, e.
 For a full list of available settings, see [here](/reference/settings/session-settings).
 </Note>
 
+`CustomSettings` values may be of any type. When a connection string is built from
+`ClickHouseClientSettings`, each non-null value is formatted with the same
+`Convert.ToString(value, CultureInfo.InvariantCulture)` conversion that HTTP requests use, so
+non-`IConvertible` values such as `Guid`, `TimeSpan`, `DateTimeOffset`, arrays and application
+classes no longer throw. Reading the connection string back yields a string for every setting, and
+a setting whose value is `null` is omitted from the connection string.
+
 ---
 
 ### Connection string examples {#connection-string-examples}
