@@ -1,2 +1,1 @@
-### Bug Fix
-- Fixed parsing of JSON type declarations with `SHARED` paths (e.g. `JSON(SHARED a UInt64)`). The `SHARED` keyword is now correctly recognized as a storage modifier, and the real path name (`a`) is used as the hint key instead of `SHARED`. Previously, such paths were parsed with `SHARED` as the path name, leaving the actual path without a type hint (read as Dynamic), and multiple SHARED paths produced duplicate keys. (#802)
+* Fixed JSON type declarations with `SHARED` paths (e.g. `JSON(SHARED a UInt64)`): the `SHARED` keyword is now read as a storage modifier, so the real path name is used as the hint key instead of `SHARED`. Previously such paths were read as Dynamic and duplicate keys were produced. (#802)
