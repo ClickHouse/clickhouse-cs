@@ -195,6 +195,19 @@ public class ColumnCodecRegistryTests
             ColumnCodecRegistry.Default.Resolve(written, ResolveContext.ForWrite).TypeName,
             Is.EqualTo(expectedTypeName));
 
+    // The server accepts a trailing comma in a type's arguments (ClickHouse/ClickHouse#59119), so the codec
+    // resolves the canonical spelling without it (issue #851).
+    [TestCase("Array(Int8,)", "Array(Int8)")]
+    [TestCase("Enum8('a' = 1, 'b' = 2,)", "Enum8('a' = 1, 'b' = 2)")]
+    [TestCase("Decimal(9, 2,)", "Decimal(9, 2)")]
+    [TestCase("Map(String, Int8,)", "Map(String, Int8)")]
+    [TestCase("Tuple(Int8, String,)", "Tuple(Int8, String)")]
+    [TestCase("Nullable(Int8,)", "Nullable(Int8)")]
+    public void Resolve_TrailingComma_ResolvesTheTypeWithoutIt(string written, string expectedTypeName)
+        => Assert.That(
+            ColumnCodecRegistry.Default.Resolve(written, ResolveContext.ForWrite).TypeName,
+            Is.EqualTo(expectedTypeName));
+
     [Test]
     public void Resolve_AggregateFunctionNamingNoFunction_ThrowsFormat()
         => Assert.Throws<FormatException>(() => ColumnCodecRegistry.Default.Resolve("AggregateFunction()", default));
@@ -219,7 +232,7 @@ public class ColumnCodecRegistryTests
     [TestCase("DateTime64", typeof(FormatException), TestName = "DateTime64 with no scale, which the server defaults to 3")]
     [TestCase("Decimal", typeof(FormatException), TestName = "Decimal with no precision, which the server defaults to (10, 0)")]
     [TestCase("Decimal(4)", typeof(FormatException), TestName = "Decimal with no scale, which the server defaults to 0")]
-    [TestCase("Tuple(UInt8,)", typeof(FormatException), TestName = "A trailing comma")]
+    [TestCase("Tuple(UInt8,,)", typeof(FormatException), TestName = "A doubled comma")]
     [TestCase("Array(/* c */ String)", typeof(NotSupportedException), TestName = "A comment inside a type")]
     [TestCase("`Int64`", typeof(NotSupportedException), TestName = "A backticked type name")]
     [TestCase("\"String\"", typeof(NotSupportedException), TestName = "A double-quoted type name")]

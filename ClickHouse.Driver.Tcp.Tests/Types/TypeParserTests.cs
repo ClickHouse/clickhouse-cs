@@ -211,6 +211,46 @@ public class TypeParserTests
     public void Parse_Null_ThrowsArgumentNull()
         => Assert.Throws<ArgumentNullException>(() => TypeParser.Parse(null));
 
+    [TestCase("Array(Int8,)", "Array(Int8)")]
+    [TestCase("Array(Int8, )", "Array(Int8)")]
+    [TestCase("Enum8('a' = 1, 'b' = 2,)", "Enum8('a' = 1, 'b' = 2)")]
+    [TestCase("Enum8('a' = 1,)", "Enum8('a' = 1)")]
+    [TestCase("Enum8('a' = 1, )", "Enum8('a' = 1)")]
+    [TestCase("Decimal(9, 2,)", "Decimal(9, 2)")]
+    [TestCase("Decimal(9 , 2 , )", "Decimal(9, 2)")]
+    [TestCase("DateTime64(3,)", "DateTime64(3)")]
+    [TestCase("Map(String, Int8,)", "Map(String, Int8)")]
+    [TestCase("Tuple(Int8, String,)", "Tuple(Int8, String)")]
+    [TestCase("Nullable(Int8,)", "Nullable(Int8)")]
+    [TestCase("Nullable(Enum8('a' = 1,))", "Nullable(Enum8('a' = 1))")]
+    [TestCase("Array(Tuple(Int8, String,),)", "Array(Tuple(Int8, String))")]
+    public void Parse_TrailingComma_DropsTheCommaLikeTheServer(string type, string expected)
+    {
+        // The server accepts a trailing comma in a type's arguments (ClickHouse/ClickHouse#59119).
+        TypeNode node = TypeParser.Parse(type);
+        Assert.That(node.ToString(), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Parse_TrailingCommaInSingleArgument_KeepsTheArgumentList()
+    {
+        TypeNode node = TypeParser.Parse("Nullable(Int8,)");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(node.Arguments.Single().Name, Is.EqualTo("Int8"));
+            Assert.That(node.HasArgumentList, Is.True);
+        });
+    }
+
+    [TestCase("Array(,Int8)")]
+    [TestCase("Array(Int8,,)")]
+    [TestCase("Array(Int8, ,)")]
+    [TestCase("Array(,)")]
+    [TestCase("Tuple(Int8,,")]
+    public void Parse_MissingArgumentAroundAComma_StillThrowsFormat(string type)
+        => Assert.Throws<FormatException>(() => TypeParser.Parse(type));
+
     [TestCase("")]
     [TestCase("   ")]
     [TestCase("(UInt8)")]

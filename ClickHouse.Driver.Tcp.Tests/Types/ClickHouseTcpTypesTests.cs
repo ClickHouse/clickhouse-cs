@@ -23,6 +23,22 @@ public class ClickHouseTcpTypesTests
     }
 
     [Test]
+    public void CanReadAndCanWrite_ATrailingCommaInTheTypeName_AnswersForTheTypeWithoutIt()
+    {
+        // Issue #851: the application can pass the column type of its own DDL, trailing comma included.
+        Assert.Multiple(() =>
+        {
+            Assert.That(ClickHouseTcpTypes.CanWrite("Array(Int8,)", typeof(sbyte[])), Is.True);
+            Assert.That(ClickHouseTcpTypes.CanWrite("Enum8('a' = 1, 'b' = 2,)", typeof(string)), Is.True);
+            Assert.That(ClickHouseTcpTypes.CanRead("Decimal(9, 2,)", typeof(decimal)), Is.True);
+            Assert.That(ClickHouseTcpTypes.CanRead("DateTime64(3,)", typeof(DateTime)), Is.True);
+            Assert.That(ClickHouseTcpTypes.CanRead("Map(String, Int8,)", typeof(System.Collections.Generic.KeyValuePair<string, sbyte>[])), Is.True);
+            Assert.That(ClickHouseTcpTypes.CanRead("Tuple(Int8, String,)", typeof(ValueTuple<sbyte, string>)), Is.True);
+            Assert.That(ClickHouseTcpTypes.CanRead("Nullable(Int8,)", typeof(sbyte?)), Is.True);
+        });
+    }
+
+    [Test]
     public void CanReadAndCanWrite_NullArgument_Throws()
     {
         Assert.Multiple(() =>
