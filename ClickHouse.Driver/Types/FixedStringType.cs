@@ -20,9 +20,14 @@ internal class FixedStringType : ParameterizedType, ITypedReader<string>, ITyped
 
     public override ParameterizedType Parse(SyntaxTreeNode node, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings)
     {
+        var lengthToken = node.SingleChild.Value.Trim();
+        var length = int.Parse(lengthToken, CultureInfo.InvariantCulture);
+        if (length <= 0)
+            throw new FormatException($"FixedString type '{node}' has an invalid length '{lengthToken}'; expected a positive integer.");
+
         return new FixedStringType
         {
-            Length = int.Parse(node.SingleChild.Value, CultureInfo.InvariantCulture),
+            Length = length,
             ReadAsByteArray = settings.readStringsAsByteArrays,
         };
     }

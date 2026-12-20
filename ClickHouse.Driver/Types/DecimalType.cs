@@ -52,6 +52,8 @@ internal class DecimalType : ParameterizedType, ITypedWriter<decimal>, ITypedWri
         var scale = int.Parse(node.ChildNodes[1].Value, CultureInfo.InvariantCulture);
 
         var size = GetSizeFromPrecision(precision);
+        if (scale is < 0 || scale > precision)
+            throw new FormatException($"Decimal type '{node}' has scale {scale} outside the supported range 0..{precision}.");
 
         return size switch
         {
