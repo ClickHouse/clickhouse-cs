@@ -634,6 +634,10 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+Type arguments are validated when parsed: `DateTime64` scale is `0..9`, `Decimal`/`Decimal32`/
+`Decimal64`/`Decimal128`/`Decimal256` scale is `0..precision`, and `FixedString` length is positive.
+An invalid type name throws `FormatException`.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When
