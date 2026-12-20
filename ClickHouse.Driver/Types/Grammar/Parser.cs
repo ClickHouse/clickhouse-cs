@@ -81,6 +81,11 @@ public static class Parser
 
                     AddParsedNode(stack, ref current, input);
                     current = stack.Pop();
+                    if (current == null)
+                    {
+                        throw new FormatException($"Malformed type name '{input}': expected a type name before '('.");
+                    }
+
                     ValidateParameterList(current, input);
                     break;
                 default:
