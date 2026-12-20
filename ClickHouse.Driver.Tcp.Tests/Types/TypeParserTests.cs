@@ -89,6 +89,17 @@ public class TypeParserTests
         Assert.That(TypeParser.Parse(type).ToString(), Is.EqualTo(type));
     }
 
+    [TestCase("JSON(\"a,b\" Int64)")]
+    [TestCase("Tuple(\"a b\" Int64, c String)")]
+    [TestCase("Nested(\"a(b\" UInt8)")]
+    [TestCase("Tuple(\"a\\\"b\" Int8)")]
+    [TestCase("Tuple(\"a\\nb\" Int8)")]
+    public void Parse_DoubleQuotedIdentifier_RoundTripsThroughToString(string type)
+    {
+        // A double-quoted identifier is the same identifier as one in backticks.
+        Assert.That(TypeParser.Parse(type).ToString(), Is.EqualTo(type));
+    }
+
     [Test]
     public void Parse_DoubledBacktick_ClosesAtTheFinalBacktick()
     {

@@ -633,6 +633,8 @@ Each parameter needs a type from its SQL placeholder or its
 `ClickHouseTcpParameter.ClickHouseType` property. Use the `Identifier` type for table and column
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
+Double quotes quote identifier parts in a type name, as backticks do:
+`{value:Tuple("a b" Int8)}` and `{value:JSON(a."b c" Int64)}` are valid placeholders.
 
 ### Query ID {#query-id}
 

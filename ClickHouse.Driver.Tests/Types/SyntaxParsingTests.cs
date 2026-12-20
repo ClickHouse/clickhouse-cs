@@ -40,6 +40,19 @@ public class TypeGrammarParsingTests
     }
 
     [Test]
+    [TestCase("JSON(\"a b\" Int64)")]
+    [TestCase("JSON(\"a,b\" Int64)")]
+    [TestCase("JSON(\"a b\" Decimal(10, 2))")]
+    [TestCase("JSON(\"a\\\"b\" Int64)")]
+    [TestCase("JSON(max_dynamic_paths=8, \"a b\" Int64, SKIP \"x,y\")")]
+    [TestCase("Tuple(\"a b\" Int8)")]
+    public static void ShouldRoundTripParsedTypeWhenIdentifiersAreDoubleQuoted(string input)
+    {
+        var output = Parser.Parse(input);
+        Assert.That(output.ToString(), Is.EqualTo(input));
+    }
+
+    [Test]
     public static void ParseShouldReturnNodeWithoutChildrenWhenParameterListIsEmpty()
     {
         var output = Parser.Parse("Tuple()");

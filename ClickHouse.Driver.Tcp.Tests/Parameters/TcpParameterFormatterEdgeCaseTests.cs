@@ -13,6 +13,21 @@ public class TcpParameterFormatterEdgeCaseTests
     private static string Format(object value, string typeName)
         => TcpParameterFormatter.FormatSqlText(value, typeName, "p");
 
+    // Issue #850: a double-quoted tuple element name is the same identifier as one in backticks.
+    [TestCase("Tuple(\"a b\" Int8)")]
+    [TestCase("Tuple(\"a,b\" Int8)")]
+    [TestCase("Tuple(\"a(b\" Int8)")]
+    public void FormatSqlText_TupleWithDoubleQuotedElementName_FormatsLikeBacktickQuoted(string typeName)
+    {
+        var value = Tuple.Create((sbyte)7);
+
+        var actual = Format(value, typeName);
+        var expected = Format(value, typeName.Replace('\"', '`'));
+
+        Assert.That(actual, Is.EqualTo(expected));
+        Assert.That(actual, Is.EqualTo("(7)"));
+    }
+
     // Unknown type names must not be reported as value-conversion failures.
     [TestCase("MultiPoint", TestName = "A geo name no version has")]
     [TestCase("Object", TestName = "A name a past version had")]

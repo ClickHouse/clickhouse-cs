@@ -364,6 +364,9 @@ public class JsonTypeTests : AbstractConnectionTestFixture
     [TestCase("JSON(`a b` Map(String, Array(Int32)))", "a b")]
     [TestCase("JSON(max_dynamic_paths=8, `a b` Int64, SKIP `x,y`)", "a b")]
     [TestCase(@"JSON(`a\nb` Int64)", "a\nb")]
+    [TestCase(@"JSON(`a\x41b` Int64)", "aAb")]
+    [TestCase(@"JSON(`a\e` Int64)", "a\u001B")]
+    [TestCase(@"JSON(`a\z` Int64)", @"a\z")]
     [TestCase(@"JSON(`a\\b` Int64)", @"a\b")]
     [TestCase("JSON(`a.b c` Int64)", "a.b c")]
     public void ParseShouldUnquotePathWhenPathIsBacktickQuoted(string typeName, string expectedPath)
@@ -374,8 +377,51 @@ public class JsonTypeTests : AbstractConnectionTestFixture
     }
 
     [Test]
+    [TestCase("JSON(\"a\" Int64)", "a")]
+    [TestCase("JSON(\"a b\" Int64)", "a b")]
+    [TestCase("JSON(\"a,b\" Int64)", "a,b")]
+    [TestCase("JSON(\"a)b\" Int64)", "a)b")]
+    [TestCase("JSON(\"a b\" Decimal(10, 2))", "a b")]
+    [TestCase("JSON(\"a\\\"b\" Int64)", "a\"b")]
+    [TestCase("JSON(\"a b\" Map(String, Array(Int32)))", "a b")]
+    [TestCase("JSON(max_dynamic_paths=8, \"a b\" Int64, SKIP \"x,y\")", "a b")]
+    [TestCase("JSON(\"a\\nb\" Int64)", "a\nb")]
+    [TestCase("JSON(\"a\\x41b\" Int64)", "aAb")]
+    [TestCase("JSON(\"a\\e\" Int64)", "a\u001B")]
+    [TestCase("JSON(\"a\\z\" Int64)", "a\\z")]
+    [TestCase("JSON(\"a\\\\b\" Int64)", "a\\b")]
+    [TestCase("JSON(\"a.b c\" Int64)", "a.b c")]
+    [TestCase("JSON(a.\"b\" Int64)", "a.b")]
+    [TestCase("JSON(a.\"b c\" Int64)", "a.b c")]
+    [TestCase("JSON(`a`.b Int64)", "a.b")]
+    public void ParseShouldUnquotePathWhenPathIsDoubleQuoted(string typeName, string expectedPath)
+    {
+        var type = (JsonType)TypeConverter.ParseClickHouseType(typeName, TypeSettings.Default);
+
+        Assert.That(type.HintedTypes.Keys, Is.EquivalentTo(new[] { expectedPath }));
+    }
+
+    [Test]
+    [TestCase("JSON(\"a\" Int64)", "JSON(`a` Int64)")]
+    [TestCase("JSON(\"a b\" Int64)", "JSON(`a b` Int64)")]
+    [TestCase("JSON(\"a,b\" Int64)", "JSON(`a,b` Int64)")]
+    [TestCase("JSON(a.\"b c\" Int64)", "JSON(a.`b c` Int64)")]
+    public void ParseShouldReadDoubleQuotedPathLikeBacktickQuotedPath(string doubleQuotedType, string backtickType)
+    {
+        var doubleQuoted = (JsonType)TypeConverter.ParseClickHouseType(doubleQuotedType, TypeSettings.Default);
+        var backtick = (JsonType)TypeConverter.ParseClickHouseType(backtickType, TypeSettings.Default);
+
+        Assert.That(doubleQuoted.HintedTypes.Keys, Is.EquivalentTo(backtick.HintedTypes.Keys));
+        foreach (var path in backtick.HintedTypes.Keys)
+            Assert.That(doubleQuoted.HintedTypes[path].ToString(), Is.EqualTo(backtick.HintedTypes[path].ToString()));
+    }
+
+    [Test]
     [TestCase("JSON(`a b` Int64)", "a b", "Int64")]
+    [TestCase("JSON(\"a b\" Int64)", "a b", "Int64")]
     [TestCase("JSON(`a b` Decimal(10, 2))", "a b", "Decimal64(2)")]
+    [TestCase("JSON(\"a b\" Decimal(10, 2))", "a b", "Decimal64(2)")]
+    [TestCase("JSON(\"a\" String)", "a", "String")]
     [TestCase("JSON(`a b` Map(String, Array(Int32)))", "a b", "Map(String, Array(Int32))")]
     public void ParseShouldMapQuotedPathToItsHintedType(string typeName, string path, string expectedHintedType)
     {

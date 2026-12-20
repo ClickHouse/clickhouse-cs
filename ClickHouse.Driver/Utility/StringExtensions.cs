@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Collections.Generic;
 using System.Text;
 
 namespace ClickHouse.Driver.Utility;
@@ -45,50 +46,127 @@ internal static class StringExtensions
     }
 
     /// <summary>
-    /// Removes the enclosing backticks (`) from an identifier and unescapes the escape sequences
-    /// ClickHouse uses inside a quoted identifier. Does nothing if the identifier is not enclosed.
+    /// Removes the enclosing quotes from an identifier or a dotted path and unescapes the escape
+    /// sequences ClickHouse uses inside a quoted identifier. ClickHouse reads a name in double quotes
+    /// the same way as a name in backticks, and each part of a dotted path may be quoted on its own.
+    /// Does nothing to an unquoted name.
     /// </summary>
-    /// <param name="str">Possibly backtick-enclosed identifier</param>
-    /// <returns>Bare identifier</returns>
+    /// <param name="str">Possibly quoted identifier or dotted path</param>
+    /// <returns>Bare identifier or path</returns>
     public static string DiscloseColumnName(this string str)
     {
-        if (str == null || str.Length < 2 || str[0] != '`' || str[str.Length - 1] != '`')
+        if (str == null || str.Length < 2)
             return str;
 
-        var builder = new StringBuilder(str.Length - 2);
-        for (var i = 1; i < str.Length - 1; i++)
+        var builder = new StringBuilder(str.Length);
+        var bytes = new List<byte>();
+        for (var i = 0; i < str.Length;)
         {
-            var c = str[i];
-            if (c != '\\' || i == str.Length - 2)
+            var quote = str[i];
+            if ((i == 0 || str[i - 1] == '.') && (quote == '`' || quote == '"'))
             {
-                builder.Append(c);
+                for (i++; i < str.Length;)
+                {
+                    var c = str[i++];
+                    if (c == quote)
+                    {
+                        // The server escapes a quote inside a quoted identifier as \` or \" ;
+                        // a hand-written name may double it instead, the way SQL does.
+                        if (i < str.Length && str[i] == quote)
+                        {
+                            builder.Append(quote);
+                            i++;
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    if (c != '\\' || i == str.Length)
+                    {
+                        FlushPendingBytes(builder, bytes);
+                        builder.Append(c);
+                        continue;
+                    }
+
+                    c = str[i++];
+                    if (c == 'x' && i + 1 < str.Length
+                        && TryHexDigit(str[i], out int high)
+                        && TryHexDigit(str[i + 1], out int low))
+                    {
+                        // Consecutive \xHH escapes are bytes of one UTF-8 string.
+                        bytes.Add((byte)((high << 4) | low));
+                        i += 2;
+                        continue;
+                    }
+
+                    FlushPendingBytes(builder, bytes);
+                    switch (c)
+                    {
+                        case 'n': builder.Append('\n'); break;
+                        case 't': builder.Append('\t'); break;
+                        case 'r': builder.Append('\r'); break;
+                        case '0': builder.Append('\0'); break;
+                        case 'a': builder.Append('\a'); break;
+                        case 'b': builder.Append('\b'); break;
+                        case 'e': builder.Append('\u001B'); break;
+                        case 'f': builder.Append('\f'); break;
+                        case 'v': builder.Append('\v'); break;
+                        case '\\':
+                        case '`':
+                        case '"':
+                        case '\'':
+                        case '/':
+                        case '=':
+                            builder.Append(c);
+                            break;
+                        default:
+                            if (c <= '\u001F')
+                                builder.Append(c);
+                            else
+                                builder.Append('\\').Append(c);
+                            break;
+                    }
+                }
+
+                FlushPendingBytes(builder, bytes);
                 continue;
             }
 
-            c = str[++i];
-            builder.Append(c switch
-            {
-                'n' => '\n',
-                't' => '\t',
-                'r' => '\r',
-                '0' => '\0',
-                'a' => '\a',
-                'b' => '\b',
-                'f' => '\f',
-                'v' => '\v',
-                _ => c, // \\, \`, \' and anything else stand for the character itself
-            });
+            builder.Append(str[i++]);
         }
 
         return builder.ToString();
     }
 
+    private static void FlushPendingBytes(StringBuilder builder, List<byte> bytes)
+    {
+        if (bytes.Count == 0)
+            return;
+
+        builder.Append(Encoding.UTF8.GetString(bytes.ToArray()));
+        bytes.Clear();
+    }
+
+    private static bool TryHexDigit(char c, out int value)
+    {
+        value = c switch
+        {
+            >= '0' and <= '9' => c - '0',
+            >= 'a' and <= 'f' => c - 'a' + 10,
+            >= 'A' and <= 'F' => c - 'A' + 10,
+            _ => -1,
+        };
+
+        return value >= 0;
+    }
+
     /// <summary>
     /// Finds the space separating a leading identifier from the type which follows it, as used by
-    /// named type elements (for example <c>`a b` Int64</c> in a named tuple, a Nested element or a
-    /// JSON typed path). An identifier which needs quoting is enclosed in backticks by the server
-    /// and may itself contain spaces, so the enclosed identifier is skipped before looking for the
-    /// separator.
+    /// named type elements (for example <c>`a b` Int64</c> or <c>"a b" Int64</c> in a named tuple,
+    /// a Nested element or a JSON typed path). An identifier which needs quoting is enclosed in
+    /// backticks or double quotes and may itself contain spaces, so quoted spans are skipped before
+    /// looking for the separator.
     /// </summary>
     /// <param name="str">Element declaration, optionally prefixed with an identifier</param>
     /// <returns>Index of the separator, or -1 if there is none (including an unterminated identifier).</returns>
@@ -97,22 +175,33 @@ internal static class StringExtensions
         if (string.IsNullOrEmpty(str))
             return -1;
 
-        var i = 0;
-
-        if (str[0] == '`')
+        for (var i = 0; i < str.Length; i++)
         {
+            var c = str[i];
+            if (c == ' ')
+                return i;
+
+            if (c != '`' && c != '"')
+                continue;
+
             for (i++; i < str.Length; i++)
             {
-                // The server escapes a backtick inside a quoted identifier as \` ; a hand-written
-                // type name may double it instead, the way SQL does.
-                if (str[i] == '\\' || (str[i] == '`' && i + 1 < str.Length && str[i + 1] == '`'))
+                // The server escapes a quote inside a quoted identifier with a backslash;
+                // a hand-written type name may double it instead, the way SQL does.
+                if (str[i] == '\\' && i + 1 < str.Length)
                 {
                     i++;
                 }
-                else if (str[i] == '`')
+                else if (str[i] == c)
                 {
-                    i++;
-                    break;
+                    if (i + 1 < str.Length && str[i + 1] == c)
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        break;
+                    }
                 }
             }
 
@@ -120,7 +209,7 @@ internal static class StringExtensions
                 return -1; // unterminated identifier
         }
 
-        return str.IndexOf(' ', i);
+        return -1;
     }
 
     public static string ToSnakeCase(this string str)
