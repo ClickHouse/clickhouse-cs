@@ -1879,9 +1879,11 @@ A ClickHouse map can hold the same key twice, and a typed path of a map type is 
 pair. A map path reads into a `JsonObject`, which cannot hold two values for one key, so
 `JsonReadMode.Binary` and `JsonReadMode.None` throw a `SerializationException` naming the path and
 the key. This holds whatever `MapReadMode` is set to, because a map path is always a `JsonObject`,
-and for a map anywhere in the path's type: `JSON(v Map(String, UInt8))`, `JSON(a.v Map(...))`,
-`JSON(v Map(String, Map(...)))` and `JSON(arr Array(Map(...)))` all throw, naming the map which
-holds the repeated key (`v`, `a.v`, `v.inner` and `arr[0]`).
+and for a map reached directly or through `Array`/`Map` nesting in the path's type:
+`JSON(v Map(String, UInt8))`, `JSON(a.v Map(...))`, `JSON(v Map(String, Map(...)))` and
+`JSON(arr Array(Map(...)))` all throw, naming the map which holds the repeated key (`v`, `a.v`,
+`v.inner` and `arr[0]`). A `Map` reached only through a typed `Tuple`, `Variant` or `Dynamic`
+inside the path is not covered by this guarantee (see #628).
 
 Set `AllowDuplicateJsonKeys` to keep reading instead. The driver then keeps the last value of the
 repeated key and drops the earlier ones, so the result is lossy: `{"v":{"k":11,"k":22}}` reads as

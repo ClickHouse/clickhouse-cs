@@ -483,9 +483,15 @@ internal class JsonType : ParameterizedType
     {
         var count = reader.Read7BitEncodedInt();
         var array = new JsonArray();
+        var elementType = arrayType.UnderlyingType;
+        var buildPath = path != null && !TypeSettings.allowDuplicateJsonKeys
+            && elementType is MapType or ArrayType;
         for (int i = 0; i < count; i++)
         {
-            array.Add(ReadJsonNode(reader, arrayType.UnderlyingType, $"{path}[{i.ToString(CultureInfo.InvariantCulture)}]"));
+            var elementPath = buildPath
+                ? $"{path}[{i.ToString(CultureInfo.InvariantCulture)}]"
+                : null;
+            array.Add(ReadJsonNode(reader, elementType, elementPath));
         }
 
         return array;
@@ -500,10 +506,14 @@ internal class JsonType : ParameterizedType
 
         var count = reader.Read7BitEncodedInt();
         var obj = new JsonObject();
+        var valueType = mapType.ValueType;
+        var buildPath = path != null && !TypeSettings.allowDuplicateJsonKeys
+            && valueType is MapType or ArrayType;
         for (int i = 0; i < count; i++)
         {
             var key = DecodeString(mapType.KeyType.Read(reader));
-            var value = ReadJsonNode(reader, mapType.ValueType, $"{path}.{key}");
+            var valuePath = buildPath ? $"{path}.{key}" : null;
+            var value = ReadJsonNode(reader, valueType, valuePath);
 
             if (obj.TryAdd(key, value))
             {
