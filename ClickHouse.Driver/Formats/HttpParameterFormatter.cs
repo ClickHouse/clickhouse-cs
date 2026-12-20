@@ -144,17 +144,19 @@ internal static class HttpParameterFormatter
                 // DateTimeOffset: convert to parameter timezone (or UTC if not specified) to preserve instant
                 return QuoteIfNeeded(FormatDateTime64InTargetTimezone(dto, d64t.TimeZoneOrUtc), quote);
 
+            // A clock reading has no quotes of its own, so composite contexts must add them:
+            // the server rejects an unquoted Time/Time64 element of Array, Tuple or Map.
             case TimeType tt when value is TimeSpan ts:
-                return TimeType.FormatTimeString(ts);
+                return QuoteIfNeeded(TimeType.FormatTimeString(ts), quote);
             case TimeType tt when value is TimeOnly timeOnly:
-                return TimeType.FormatTimeString(timeOnly.ToTimeSpan());
+                return QuoteIfNeeded(TimeType.FormatTimeString(timeOnly.ToTimeSpan()), quote);
             case TimeType tt:
-                return TimeType.FormatTimeString(Convert.ToInt32(value, CultureInfo.InvariantCulture));
+                return QuoteIfNeeded(TimeType.FormatTimeString(Convert.ToInt32(value, CultureInfo.InvariantCulture)), quote);
 
             case Time64Type t64 when value is TimeSpan ts:
-                return t64.FormatTime64String(ts);
+                return QuoteIfNeeded(t64.FormatTime64String(ts), quote);
             case Time64Type t64 when value is TimeOnly timeOnly:
-                return t64.FormatTime64String(timeOnly.ToTimeSpan());
+                return QuoteIfNeeded(t64.FormatTime64String(timeOnly.ToTimeSpan()), quote);
 
             case NullableType nt:
                 return value is null || value is DBNull ? quote ? "null" : NullValueString : Format(nt.UnderlyingType, value, quote, customFormatter, parameterName);
@@ -216,7 +218,8 @@ internal static class HttpParameterFormatter
     {
         StringType or FixedStringType or Enum8Type or Enum16Type
             or IPv4Type or IPv6Type or UuidType
-            or DateType or DateTimeType or DateTime64Type => true,
+            or DateType or DateTimeType or DateTime64Type
+            or TimeType or Time64Type => true,
         LowCardinalityType lct => TypeRequiresQuoting(lct.UnderlyingType),
         NullableType nt => TypeRequiresQuoting(nt.UnderlyingType),
         _ => false,
