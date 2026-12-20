@@ -267,6 +267,12 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// SELECT, a DDL query with ON CLUSTER) can fail after the server has sent the start of the output, and the server
     /// then writes its error at the end of the body.
     /// </summary>
+    /// <remarks>
+    /// The body is not a row count. The server writes no row count into it: a statement with output writes its output
+    /// there (the column count in the default format, the formatted text with a <c>FORMAT</c> clause), and a statement
+    /// with no output writes nothing. The row count of an insert is only in the <c>X-ClickHouse-Summary</c> header,
+    /// which this client does not report here (see #26). So the result is always 0, as it was for an insert.
+    /// </remarks>
     /// <exception cref="ClickHouseServerException">The server wrote an error into the body.</exception>
     internal static async Task<int> ReadNonQueryResultAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
@@ -279,10 +285,10 @@ public sealed class ClickHouseClient : IClickHouseClient
         using var body = string.IsNullOrEmpty(exceptionTag) ? null : new ExceptionTagAwareStream(plaintext, exceptionTag, leaveOpen: true);
         try
         {
-            using var reader = new ExtendedBinaryReader(body ?? plaintext);
-            var result = reader.PeekChar() != -1 ? reader.Read7BitEncodedInt() : 0;
+            // Drain the body: this surfaces a server error written after the start of the output. Its bytes are the
+            // statement's output, not a row count, so they are not parsed.
             await (body ?? plaintext).CopyToAsync(Stream.Null, cancellationToken).ConfigureAwait(false);
-            return result;
+            return 0;
         }
         finally
         {

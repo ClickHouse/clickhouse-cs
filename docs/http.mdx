@@ -419,6 +419,11 @@ await client.ExecuteNonQueryAsync(
 await client.ExecuteNonQueryAsync("DROP TABLE IF EXISTS default.my_table");
 ```
 
+`ExecuteNonQueryAsync` always returns 0. ClickHouse does not send a row count in the response body: a statement
+with output writes its output there, and the rows written are only in the `X-ClickHouse-Summary` header, which this
+method does not report. The body is still read to its end, so a server error written after the start of the output
+is thrown as a `ClickHouseServerException`. Use `ExecuteScalarAsync` or `ExecuteReaderAsync` to read a result.
+
 Use `ExecuteScalarAsync` to retrieve a single value:
 
 ```csharp
