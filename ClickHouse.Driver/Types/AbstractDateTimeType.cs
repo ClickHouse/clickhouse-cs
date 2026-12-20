@@ -69,8 +69,8 @@ internal abstract class AbstractDateTimeType : ParameterizedType,
             DateOnly date => CoerceToDateTimeOffset(date),
             DateTimeOffset v => CoerceToDateTimeOffset(v),
             DateTime dt => CoerceToDateTimeOffset(dt),
-            OffsetDateTime o => ToDateTimeOffsetPreservingInstant(o),
-            ZonedDateTime z => ToDateTimeOffsetPreservingInstant(z),
+            OffsetDateTime o => CoerceToDateTimeOffset(o),
+            ZonedDateTime z => CoerceToDateTimeOffset(z),
             Instant i => ToDateTimeOffset(i),
             _ => throw new NotSupportedException()
         };
@@ -90,9 +90,13 @@ internal abstract class AbstractDateTimeType : ParameterizedType,
             // Local DateTime: convert to UTC using system timezone (preserves instant)
             DateTimeKind.Local => new DateTimeOffset(value),
             // Unspecified DateTime: treat as wall-clock time in target column timezone
-            _ => ToDateTimeOffsetPreservingInstant(TimeZoneOrUtc.AtLeniently(LocalDateTime.FromDateTime(value))),
+            _ => CoerceToDateTimeOffset(TimeZoneOrUtc.AtLeniently(LocalDateTime.FromDateTime(value))),
         };
     }
+
+    protected virtual DateTimeOffset CoerceToDateTimeOffset(ZonedDateTime value) => ToDateTimeOffsetPreservingInstant(value);
+
+    protected virtual DateTimeOffset CoerceToDateTimeOffset(OffsetDateTime value) => ToDateTimeOffsetPreservingInstant(value);
 
     // Box-free overloads mirroring the corresponding branches of CoerceToDateTimeOffset(object).
     public DateTimeOffset CoerceToDateTimeOffset(DateTimeOffset value) => value;

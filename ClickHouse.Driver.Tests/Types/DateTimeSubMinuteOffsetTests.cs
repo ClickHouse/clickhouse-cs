@@ -140,6 +140,33 @@ public class DateTimeSubMinuteOffsetTests
         });
     }
 
+    [TestCase("Date", 1971, 1, 1)]
+    [TestCase("Date32", 1971, 1, 1)]
+    public void DateColumn_PreservesLocalDate_WhenOffsetHasSeconds(string typeName, int year, int month, int day)
+    {
+        var type = typeName == "Date" ? (AbstractDateTimeType)new DateType() : new Date32Type();
+        var zoned = Monrovia.AtLeniently(new LocalDateTime(year, month, day, 0, 0, 0));
+
+        var result = type.CoerceToDateTimeOffset(zoned);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Date, Is.EqualTo(new DateTime(year, month, day)));
+            Assert.That(result.Offset, Is.EqualTo(new TimeSpan(0, -44, 0)));
+        });
+    }
+
+    [Test]
+    public void DateColumn_PreservesLocalDate_ForOffsetDateTimeWithSubMinuteOffset()
+    {
+        var type = new DateType();
+        var value = new OffsetDateTime(new LocalDateTime(1971, 1, 1, 0, 0, 0), Offset.FromSeconds(-2670));
+
+        var result = type.CoerceToDateTimeOffset(value);
+
+        Assert.That(result.Date, Is.EqualTo(new DateTime(1971, 1, 1)));
+    }
+
     private static DateTimeOffset ReadDateTimeOffset(AbstractDateTimeType type, byte[] wireValue)
     {
         using var stream = new MemoryStream(wireValue);
