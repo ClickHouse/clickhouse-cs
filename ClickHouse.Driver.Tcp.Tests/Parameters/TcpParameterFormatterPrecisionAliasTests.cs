@@ -14,10 +14,10 @@ public class TcpParameterFormatterPrecisionAliasTests
     private static IEnumerable<TestCaseData> AliasCases()
     {
         yield return new TestCaseData(WallClockWithFraction, "DateTime(3)")
-            .Returns("2024-01-02 03:04:05.6780000").SetName("DateTime(3) keeps the fraction");
+            .Returns("2024-01-02 03:04:05.678").SetName("DateTime(3) keeps the fraction");
 
         yield return new TestCaseData(new DateTimeOffset(2024, 1, 2, 3, 4, 5, 678, TimeSpan.Zero), "DateTime(3, 'Asia/Tokyo')")
-            .Returns("2024-01-02 12:04:05.6780000").SetName("DateTime(3, tz) keeps the fraction in the type timezone");
+            .Returns("2024-01-02 12:04:05.678").SetName("DateTime(3, tz) keeps the fraction in the type timezone");
 
         yield return new TestCaseData(TimeSpan.FromSeconds(1.5), "Time(1)")
             .Returns("0:00:01.5").SetName("Time(1) keeps the fraction");
@@ -32,7 +32,13 @@ public class TcpParameterFormatterPrecisionAliasTests
             .Returns("0:00:01.123456").SetName("Time(+6) keeps six fractional digits");
 
         yield return new TestCaseData(WallClockWithFraction, "DateTime64(+3)")
-            .Returns("2024-01-02 03:04:05.6780000").SetName("DateTime64(+3) keeps the fraction");
+            .Returns("2024-01-02 03:04:05.678").SetName("DateTime64(+3) keeps the fraction");
+
+        yield return new TestCaseData(WallClockWithFraction, "DateTime64(0)")
+            .Returns("2024-01-02 03:04:05").SetName("DateTime64(0) has no fractional part");
+
+        yield return new TestCaseData(WallClockWithFraction, "DateTime64(6)")
+            .Returns("2024-01-02 03:04:05.678000").SetName("DateTime64(6) keeps six fractional digits");
     }
 
     [TestCaseSource(nameof(AliasCases))]

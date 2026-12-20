@@ -366,13 +366,18 @@ internal static class TcpParameterFormatter
 
     private static string FormatDateTime64(TypeNode type, object value)
     {
+        int scale = ScaleOf(type, defaultScale: 3);
+        string format = scale == 0
+            ? "yyyy-MM-dd HH:mm:ss"
+            : "yyyy-MM-dd HH:mm:ss." + new string('f', scale);
+
         if (value is DateTime { Kind: DateTimeKind.Unspecified } unspecified)
         {
-            return unspecified.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture);
+            return unspecified.ToString(format, CultureInfo.InvariantCulture);
         }
 
         DateTime local = InTargetTimezone(ToOffset(value), RequireDeclaredTimezone(type, value));
-        return local.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture);
+        return local.ToString(format, CultureInfo.InvariantCulture);
     }
 
     /// <summary>

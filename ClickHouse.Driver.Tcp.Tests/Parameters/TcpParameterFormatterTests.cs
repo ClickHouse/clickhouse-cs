@@ -23,7 +23,7 @@ public class TcpParameterFormatterTests
         // An Unspecified DateTime is a wall clock with no instant attached, which is what a type declaring no
         // timezone carries, so it stays legal. The ISO separator and the fixed fraction are the client's form.
         yield return new TestCaseData(Unspecified, "DateTime").Returns("2024-01-02T03:04:05").SetName("DateTime unspecified");
-        yield return new TestCaseData(Unspecified, "DateTime64(3)").Returns("2024-01-02 03:04:05.0000000").SetName("DateTime64 unspecified");
+        yield return new TestCaseData(Unspecified, "DateTime64(3)").Returns("2024-01-02 03:04:05.000").SetName("DateTime64 unspecified");
 
         // A kinded value names an instant, so it is moved into the type's timezone to keep that instant.
         yield return new TestCaseData(new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc), "DateTime('Europe/Amsterdam')")

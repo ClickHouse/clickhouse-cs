@@ -651,7 +651,7 @@ public class TcpParameterFormatterEdgeCaseTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(Format(instant, "DateTime64(3, 'Europe/Amsterdam')"), Is.EqualTo("2024-01-02 04:04:05.0000000"));
+            Assert.That(Format(instant, "DateTime64(3, 'Europe/Amsterdam')"), Is.EqualTo("2024-01-02 04:04:05.000"));
             Assert.Throws<ArgumentException>(() => Format(instant, "DateTime64(3)"));
         });
     }
