@@ -134,7 +134,8 @@ public class BoxFreeReaderAccessorTests : AbstractConnectionTestFixture
 
         Assert.That(reader.FieldCount, Is.EqualTo(1));
         var ex = Assert.Throws<AggregateFunctionType.AggregateFunctionException>(() => reader.Read());
-        Assert.That(ex.Message, Does.Contain("Merge()"));
+        // Parameterized functions spell their parameters on the merge form too: quantileMerge(0.5)(state).
+        Assert.That(ex.Message, Does.Contain("quantileMerge(0.5)(state)"));
     }
 
     // ---- No current row ----

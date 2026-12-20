@@ -4,6 +4,7 @@ using System.Data.Common;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
 using ClickHouse.Driver.Tests.Attributes;
+using ClickHouse.Driver.Types;
 using ClickHouse.Driver.Utility;
 using NUnit.Framework;
 using System.Linq;
@@ -150,5 +151,46 @@ public class SqlSchemaTests : AbstractConnectionTestFixture
         }
         var errors = table.GetErrors().Select(e => e.RowError).ToList();
         Assert.That(errors, Is.Empty);
+    }
+
+    // A reader over an AggregateFunction column opens, and its metadata describes the column with the
+    // server type name and an object placeholder CLR type. Only a value read throws (#805).
+    [Test]
+    public async Task GetDataTypeNameAndFieldType_AggregateFunctionColumn_DescribeTheColumnWithoutThrowing()
+    {
+        using var reader = await connection.ExecuteReaderAsync("SELECT uniqState(1) AS u");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reader.GetDataTypeName(0), Does.StartWith("AggregateFunction("));
+            Assert.That(reader.GetDataTypeName(0), Does.Contain("uniq"));
+            Assert.That(reader.GetFieldType(0), Is.EqualTo(typeof(object)));
+        });
+    }
+
+    [Test]
+    public async Task GetSchemaTable_AggregateFunctionColumn_ReportsObjectDataTypeWithoutThrowing()
+    {
+        using var reader = await connection.ExecuteReaderAsync("SELECT uniqState(1) AS u");
+
+        var row = reader.GetSchemaTable().Rows[0];
+        Assert.Multiple(() =>
+        {
+            Assert.That(row["ColumnName"], Is.EqualTo("u"));
+            Assert.That((string)row["ProviderType"], Does.StartWith("AggregateFunction("));
+            Assert.That(row["DataType"], Is.EqualTo(typeof(object)));
+        });
+    }
+
+    // A Tuple that carries an AggregateFunction element used to fail at ExecuteReaderAsync, because the
+    // tuple built its framework type from the element's. The reader must open now; the value read still
+    // throws the AggregateFunctionException.
+    [Test]
+    public async Task ExecuteReaderAsync_TupleWithAggregateFunctionElement_OpensAndFailsOnlyOnTheValue()
+    {
+        using var reader = await connection.ExecuteReaderAsync("SELECT tuple(uniqState(1), 1) AS t");
+
+        Assert.That(reader.GetDataTypeName(0), Does.Contain("AggregateFunction("));
+        Assert.Throws<AggregateFunctionType.AggregateFunctionException>(() => reader.Read());
     }
 }

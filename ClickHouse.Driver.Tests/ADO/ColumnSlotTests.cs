@@ -268,11 +268,11 @@ public class ColumnSlotTests
             "every CLR type some ClickHouseType can read box-free needs a ColumnSlotFactory.Binders entry");
     }
 
-    // AggregateFunctionType throws from FrameworkType (and from Read and ToString) so that you learn you need
-    // xMerge() when you read the value. Slots are built for every column of the row on the reader's first
-    // Read(), so the factory must reach its no-typed-reader bail-out without ever evaluating FrameworkType —
-    // otherwise building the slots would throw before a single column had been decoded. Guards the ordering
-    // in TryCreateTyped, which is otherwise easy to "tidy up" into a regression.
+    // AggregateFunctionType throws from Read (so you learn you need xMerge() when you read the value) and
+    // its FrameworkType is only a metadata placeholder. Slots are built for every column of the row on the
+    // reader's first Read(), so the factory must reach its no-typed-reader bail-out without evaluating
+    // FrameworkType anyway — otherwise building the slots would depend on a type that cannot be read.
+    // Guards the ordering in TryCreateTyped, which is otherwise easy to "tidy up" into a regression.
     //
     // This is the only test that can guard it. End to end the two orderings are indistinguishable: both raise
     // AggregateFunctionException, with the same message, from the same Read() call.

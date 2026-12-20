@@ -3438,6 +3438,11 @@ Tuple.Create(1, 2, 3, 4, 5, 6, 7, Tuple.Create(Tuple.Create("a", "b")))
 
 Columns of type `AggregateFunction(...)` can't be queried or inserted directly.
 
+The column metadata is still available: `GetDataTypeName`, `GetFieldType`, `GetSchemaTable` and
+`GetSchema("Columns")` describe such a column with its `AggregateFunction(...)` type name (including
+the state version and function parameters the server reports) and use `object` as the CLR type. Only
+reading a value throws `AggregateFunctionException`.
+
 To insert:
 
 ```sql
