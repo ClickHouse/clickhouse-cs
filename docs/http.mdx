@@ -998,7 +998,10 @@ column:
 
 `IsDBNull` runs no converter at all: it reads the null flag directly, so a converter can never
 change whether a value counts as null. `TryGetEnumOrdinal` likewise bypasses it — see
-[reading an enum's ordinal](#ado-net-reader-enum-ordinal).
+[reading an enum's ordinal](#ado-net-reader-enum-ordinal). `GetBoolean` on an `Enum8` or `Enum16`
+column bypasses it for a non-NULL cell, because it converts by the raw ordinal. For a NULL cell,
+`GetValue` may invoke the converter; its exception type is not guaranteed to be
+`InvalidCastException`.
 
 The converter works with the ADO.NET `ClickHouseConnection` path — the settings are inherited by connections created from the client.
 
@@ -1498,6 +1501,13 @@ if (reader.TryGetEnumOrdinal(ordinal, out int value))
 It returns `true` for an `Enum8` or `Enum16` value, including `Nullable` and `SimpleAggregateFunction`
 columns. The signed wire ordinal can be negative or larger than a byte. For a NULL or non-enum
 value, it returns `false` and sets `value` to zero.
+
+`GetBoolean` on an `Enum8` or `Enum16` column converts a non-NULL cell by the ordinal, as the
+server's `CAST(value AS Bool)` does: an ordinal of `0` is `false` and any other ordinal is `true`.
+It does not parse the label, so a member such as `'false' = 1` reads as `true`, and a label such as
+`'inactive'` does not throw. Non-NULL cells bypass a read value converter. A NULL cell goes through
+`GetValue`, which may invoke the converter; the exception type is not guaranteed to be
+`InvalidCastException`.
 
 ## Best practices {#best-practices}
 
