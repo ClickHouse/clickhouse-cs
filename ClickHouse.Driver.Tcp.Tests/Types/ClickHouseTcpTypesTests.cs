@@ -9,6 +9,28 @@ namespace ClickHouse.Driver.Tcp.Tests.Types;
 public class ClickHouseTcpTypesTests
 {
     [Test]
+    public void CanWriteAndCanRead_EnumWithHexEscapedUtf8Labels_AgreeWithTheServer()
+    {
+        // '\xC3\xA9' is é on the server and 'Ã©' is a different label, so the first type has two labels and
+        // the second declares é twice. Also inside Nullable.
+        Assert.Multiple(() =>
+        {
+            Assert.That(ClickHouseTcpTypes.CanWrite("Enum8('\\xC3\\xA9' = 1, 'Ã©' = 2)", typeof(string)), Is.True);
+            Assert.That(ClickHouseTcpTypes.CanRead("Enum8('\\xC3\\xA9' = 1, 'Ã©' = 2)", typeof(string)), Is.True);
+            Assert.That(ClickHouseTcpTypes.CanWrite("Nullable(Enum8('\\xC3\\xA9' = 1, 'Ã©' = 2))", typeof(string)), Is.True);
+            Assert.That(ClickHouseTcpTypes.CanRead("Nullable(Enum8('\\xC3\\xA9' = 1, 'Ã©' = 2))", typeof(string)), Is.True);
+            Assert.Throws<FormatException>(() =>
+                ClickHouseTcpTypes.CanWrite("Enum8('\\xC3\\xA9' = 1, 'é' = 2)", typeof(string)));
+            Assert.Throws<FormatException>(() =>
+                ClickHouseTcpTypes.CanRead("Enum8('\\xC3\\xA9' = 1, 'é' = 2)", typeof(string)));
+            Assert.Throws<FormatException>(() =>
+                ClickHouseTcpTypes.CanWrite("Nullable(Enum8('\\xC3\\xA9' = 1, 'é' = 2))", typeof(string)));
+            Assert.Throws<FormatException>(() =>
+                ClickHouseTcpTypes.CanRead("Nullable(Enum8('\\xC3\\xA9' = 1, 'é' = 2))", typeof(string)));
+        });
+    }
+
+    [Test]
     public void CanReadAndCanWrite_AnAliasOrACaseVariant_AnswerForTheTypeItNames()
     {
         // A caller asking about a type writes it the way their query does, and the server takes any of these.

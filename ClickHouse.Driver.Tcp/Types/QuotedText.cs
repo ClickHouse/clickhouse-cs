@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.Text;
 
 namespace ClickHouse.Driver.Tcp.Types;
@@ -22,7 +24,7 @@ internal static class QuotedText
     /// <returns>True when the span is closed.</returns>
     public static bool TryRead(string input, int openIndex, out string text, out int end)
     {
-        var decoded = new StringBuilder();
+        var decoded = new List<byte>();
         int close = Scan(input, openIndex, decoded);
         if (close < 0)
         {
@@ -31,7 +33,7 @@ internal static class QuotedText
             return false;
         }
 
-        text = decoded.ToString();
+        text = Encoding.UTF8.GetString(decoded.ToArray());
         end = close + 1;
         return true;
     }
@@ -39,9 +41,9 @@ internal static class QuotedText
     /// <summary>Scans one quoted span.</summary>
     /// <param name="input">The text to scan.</param>
     /// <param name="openIndex">The index of the opening quote character.</param>
-    /// <param name="decoded">Receives decoded text, or null to scan only.</param>
+    /// <param name="decoded">Receives the decoded UTF-8 bytes, or null to scan only.</param>
     /// <returns>The index of the closing quote, or -1 when the span is never closed.</returns>
-    private static int Scan(string input, int openIndex, StringBuilder decoded)
+    private static int Scan(string input, int openIndex, List<byte> decoded)
     {
         char quote = input[openIndex];
         for (int i = openIndex + 1; i < input.Length; i++)
@@ -51,7 +53,7 @@ internal static class QuotedText
             {
                 if (i + 1 < input.Length && input[i + 1] == quote)
                 {
-                    decoded?.Append(quote);
+                    decoded?.Add((byte)quote);
                     i++;
                     continue;
                 }
@@ -65,18 +67,46 @@ internal static class QuotedText
                 continue;
             }
 
-            decoded?.Append(c);
+            if (decoded is not null)
+            {
+                i = AppendUtf8(input, i, decoded);
+            }
         }
 
         return -1;
     }
 
+    /// <summary>Appends the UTF-8 bytes of the unescaped character at <paramref name="index"/>.</summary>
+    /// <param name="input">The text to scan.</param>
+    /// <param name="index">The index of the character.</param>
+    /// <param name="decoded">Receives the bytes.</param>
+    /// <returns>The index of the character's last UTF-16 code unit.</returns>
+    private static int AppendUtf8(string input, int index, List<byte> decoded)
+    {
+        char c = input[index];
+        if (c < 0x80)
+        {
+            decoded.Add((byte)c);
+            return index;
+        }
+
+        int length = char.IsHighSurrogate(c) && index + 1 < input.Length && char.IsLowSurrogate(input[index + 1]) ? 2 : 1;
+        Span<byte> buffer = stackalloc byte[4];
+        int count = Encoding.UTF8.GetBytes(input.AsSpan(index, length), buffer);
+        for (int k = 0; k < count; k++)
+        {
+            decoded.Add(buffer[k]);
+        }
+
+        return index + length - 1;
+    }
+
     /// <summary>Decodes one escape sequence.</summary>
     /// <param name="input">The text to scan.</param>
     /// <param name="backslash">The index of the backslash.</param>
-    /// <param name="decoded">Receives decoded characters, or null to scan only.</param>
+    /// <param name="decoded">Receives decoded UTF-8 bytes, or null to scan only.</param>
     /// <returns>The index of the sequence's last character.</returns>
-    private static int AppendEscape(string input, int backslash, StringBuilder decoded)
+    private static int AppendEscape(string input, int backslash, List<byte> decoded)
     {
         char c = input[backslash + 1];
         if (c == 'x'
@@ -84,25 +114,29 @@ internal static class QuotedText
             && TryHexDigit(input[backslash + 2], out int high)
             && TryHexDigit(input[backslash + 3], out int low))
         {
-            decoded?.Append((char)((high << 4) | low));
+            // One byte of the label: the server decodes the label bytes as UTF-8.
+            decoded?.Add((byte)((high << 4) | low));
             return backslash + 3;
         }
 
         switch (c)
         {
-            case 'a': decoded?.Append('\a'); break;
-            case 'b': decoded?.Append('\b'); break;
-            case 'e': decoded?.Append('\u001B'); break;
-            case 'f': decoded?.Append('\f'); break;
-            case 'n': decoded?.Append('\n'); break;
-            case 'r': decoded?.Append('\r'); break;
-            case 't': decoded?.Append('\t'); break;
-            case 'v': decoded?.Append('\v'); break;
-            case '0': decoded?.Append('\0'); break;
-            case '\\' or '\'' or '"' or '`' or '/': decoded?.Append(c); break;
+            case 'a': decoded?.Add((byte)'\a'); break;
+            case 'b': decoded?.Add((byte)'\b'); break;
+            case 'e': decoded?.Add(0x1B); break;
+            case 'f': decoded?.Add((byte)'\f'); break;
+            case 'n': decoded?.Add((byte)'\n'); break;
+            case 'r': decoded?.Add((byte)'\r'); break;
+            case 't': decoded?.Add((byte)'\t'); break;
+            case 'v': decoded?.Add((byte)'\v'); break;
+            case '0': decoded?.Add(0); break;
+            case '\\' or '\'' or '"' or '`' or '/': decoded?.Add((byte)c); break;
 
             // Preserve unknown escapes, matching the server lexer.
-            default: decoded?.Append('\\').Append(c); break;
+            default:
+                decoded?.Add((byte)'\\');
+                decoded?.Add((byte)c);
+                break;
         }
 
         return backslash + 1;

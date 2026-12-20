@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using ClickHouse.Driver.Formats;
 using ClickHouse.Driver.Types.Grammar;
@@ -98,7 +99,55 @@ internal class EnumType : ParameterizedType
         }
 
         return new KeyValuePair<string, int>(
-            Regex.Unescape(rawLabel),
+            UnescapeEnumLabel(rawLabel),
             Convert.ToInt32(rawValue, CultureInfo.InvariantCulture));
+    }
+
+    // The server reads each \xHH escape as one byte of the label and the label bytes as UTF-8, so the escapes
+    // are collected as bytes and decoded together with the text around them.
+    private static string UnescapeEnumLabel(string rawLabel)
+    {
+        var bytes = new List<byte>(rawLabel.Length);
+        var segmentStart = 0;
+        for (int i = 0; i < rawLabel.Length; i++)
+        {
+            if (rawLabel[i] != '\\' || i + 1 >= rawLabel.Length)
+                continue;
+
+            if (rawLabel[i + 1] == 'x'
+                && i + 3 < rawLabel.Length
+                && TryHexDigit(rawLabel[i + 2], out int high)
+                && TryHexDigit(rawLabel[i + 3], out int low))
+            {
+                if (i > segmentStart)
+                    bytes.AddRange(Encoding.UTF8.GetBytes(Regex.Unescape(rawLabel[segmentStart..i])));
+
+                bytes.Add((byte)((high << 4) | low));
+                i += 3;
+                segmentStart = i + 1;
+                continue;
+            }
+
+            // Any other escape: skip its escaped character so that a "\\x" does not start a hex escape.
+            i++;
+        }
+
+        if (segmentStart < rawLabel.Length)
+            bytes.AddRange(Encoding.UTF8.GetBytes(Regex.Unescape(rawLabel[segmentStart..])));
+
+        return Encoding.UTF8.GetString(bytes.ToArray());
+    }
+
+    private static bool TryHexDigit(char c, out int value)
+    {
+        value = c switch
+        {
+            >= '0' and <= '9' => c - '0',
+            >= 'a' and <= 'f' => c - 'a' + 10,
+            >= 'A' and <= 'F' => c - 'A' + 10,
+            _ => -1,
+        };
+
+        return value >= 0;
     }
 }
