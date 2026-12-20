@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Numerics;
 using ClickHouse.Driver.Formats;
@@ -10,6 +11,7 @@ namespace ClickHouse.Driver.Types;
 internal class DecimalType : ParameterizedType, ITypedWriter<decimal>, ITypedWriter<ClickHouseDecimal>, ITypedReader<decimal>, ITypedReader<ClickHouseDecimal>
 {
     private const int MaxSystemDecimalScale = 28;
+    private static readonly ConcurrentDictionary<int, (BigInteger Min, BigInteger Max)> MantissaBounds = new();
 
     private int scale;
 
@@ -42,9 +44,16 @@ internal class DecimalType : ParameterizedType, ITypedWriter<decimal>, ITypedWri
 
     public override Type FrameworkType => UseBigDecimal ? typeof(ClickHouseDecimal) : typeof(decimal);
 
-    public ClickHouseDecimal MaxValue => new(BigInteger.Pow(10, Precision) - 1, Scale);
+    public ClickHouseDecimal MaxValue => new(GetMantissaBounds(Precision).Max, Scale);
 
-    public ClickHouseDecimal MinValue => new(1 - BigInteger.Pow(10, Precision), Scale);
+    public ClickHouseDecimal MinValue => new(GetMantissaBounds(Precision).Min, Scale);
+
+    private static (BigInteger Min, BigInteger Max) GetMantissaBounds(int precision) =>
+        MantissaBounds.GetOrAdd(precision, static p =>
+        {
+            var max = BigInteger.Pow(10, p) - BigInteger.One;
+            return (-max, max);
+        });
 
     public override ParameterizedType Parse(SyntaxTreeNode node, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings)
     {
@@ -128,34 +137,29 @@ internal class DecimalType : ParameterizedType, ITypedWriter<decimal>, ITypedWri
 
     public override void Write(ExtendedBinaryWriter writer, object value)
     {
-        try
-        {
-            ClickHouseDecimal @decimal = value is ClickHouseDecimal chd ? chd : Convert.ToDecimal(value, CultureInfo.InvariantCulture);
-            WriteScaled(writer, @decimal);
-        }
-        catch (OverflowException)
-        {
-            throw new ArgumentOutOfRangeException(nameof(value), value, $"Value cannot be represented");
-        }
+        ClickHouseDecimal @decimal = value is ClickHouseDecimal chd ? chd : Convert.ToDecimal(value, CultureInfo.InvariantCulture);
+        WriteScaled(writer, @decimal);
     }
 
     public void WriteValue(ExtendedBinaryWriter writer, decimal value) => WriteValue(writer, (ClickHouseDecimal)value);
 
     public void WriteValue(ExtendedBinaryWriter writer, ClickHouseDecimal value)
     {
-        try
-        {
-            WriteScaled(writer, value);
-        }
-        catch (OverflowException)
-        {
-            throw new ArgumentOutOfRangeException(nameof(value), value, $"Value cannot be represented");
-        }
+        WriteScaled(writer, value);
     }
 
     private void WriteScaled(ExtendedBinaryWriter writer, ClickHouseDecimal value)
     {
         var mantissa = ClickHouseDecimal.ScaleMantissa(value, Scale);
+
+        // ClickHouse rejects out-of-range decimal mantissas (TCP client throws OverflowException).
+        // The HTTP path previously only checked the storage width, not the decimal precision,
+        // so values such as Decimal(9,0)=1000000000 were silently stored. Enforce the precision
+        // range here: the scaled mantissa must fit in [-10^Precision, 10^Precision) exclusive.
+        var (min, max) = GetMantissaBounds(Precision);
+        if (mantissa < min || mantissa > max)
+            throw new OverflowException($"Value {mantissa} exceeds the declared precision {Precision} of decimal type '{Name}'.");
+
         WriteBigInteger(writer, mantissa);
     }
 

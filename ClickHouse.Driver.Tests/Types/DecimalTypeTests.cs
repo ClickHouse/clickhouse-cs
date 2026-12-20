@@ -116,16 +116,16 @@ public class DecimalTypeTests
     }
 
     [Test]
-    public void Write_WithValueExceedingSize_ThrowsArgumentOutOfRange()
+    public void Write_WithValueExceedingPrecision_ThrowsOverflow()
     {
-        // A value larger than Decimal32's precision overflows the 4-byte buffer
+        // A value with more than the declared precision of Decimal32 (9) is rejected.
         var type = new Decimal32Type { Precision = 9, Scale = 0, UseBigDecimal = true };
 
         var tooBig = new ClickHouseDecimal(BigInteger.Pow(10, 30), 0);
 
         using var stream = new MemoryStream();
         using var writer = new ExtendedBinaryWriter(stream);
-        Assert.Throws<ArgumentOutOfRangeException>(() => type.Write(writer, tooBig));
+        Assert.Throws<OverflowException>(() => type.Write(writer, tooBig));
     }
 
     [TestCase(4, 9, 3)]   // Decimal32
