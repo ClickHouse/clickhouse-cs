@@ -56,6 +56,20 @@ public class ClickHouseTcpParameterIntegrationTests
         yield return new TestCaseData("Decimal256(4)", "12345678901234567890123456789012345.6789")
             .Returns("12345678901234567890123456789012345.6789").SetName("Decimal256 wider than a CLR decimal");
 
+        // System.Decimal accepts these strings but loses fractional digits.
+        yield return new TestCaseData("Decimal(38, 30)", "0.000000000000000000000000000001")
+            .Returns("0.000000000000000000000000000001").SetName("Decimal with scale greater than 28");
+        yield return new TestCaseData("Decimal(38, 10)", "1234567890123456789012345678.0123456789")
+            .Returns("1234567890123456789012345678.0123456789").SetName("Decimal with 38 significant digits");
+        yield return new TestCaseData("Decimal256(76)", "1.0e-76")
+            .Returns("0." + new string('0', 75) + "1").SetName("Decimal256 at maximum scale");
+
+        string maxDecimal = new string('9', 76);
+        yield return new TestCaseData("Decimal256(0)", maxDecimal + ".0")
+            .Returns(maxDecimal).SetName("Decimal256 at maximum precision with a trailing zero");
+        yield return new TestCaseData("Decimal256(0)", "0e-100")
+            .Returns("0").SetName("Zero with a scale beyond Decimal256");
+
         // Caller-supplied aliases reach the server verbatim, including aliases inside composites.
         yield return new TestCaseData("VARCHAR", "abc").Returns("abc").SetName("VARCHAR, an alias of String");
         yield return new TestCaseData("BIGINT", -5L).Returns("-5").SetName("BIGINT, an alias of Int64");
