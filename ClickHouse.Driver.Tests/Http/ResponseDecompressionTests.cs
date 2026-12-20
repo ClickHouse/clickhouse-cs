@@ -351,6 +351,31 @@ public class ResponseDecompressionTests
     }
 
     [Test]
+    public async Task ExecuteNonQueryAsync_WithCompressedInBandExceptionOnHttp200_ThrowsWithCodeAndMessage()
+    {
+        // A server may report an in-band error with HTTP 200: the compressed body holds the tagged
+        // exception block. ExecuteNonQueryAsync must decode it and surface the error rather than
+        // returning 0 because the status line was OK.
+        const string tag = "PU1FNUFH98";
+        const string message = "Code: 395. DB::Exception: boom compressed";
+        var body = Encoding.UTF8.GetBytes(
+            $"\r\n__exception__\r\n{tag}\r\n{message}\n{Encoding.UTF8.GetByteCount(message)} {tag}\r\n__exception__\r\n");
+
+        var response = CreateResponse(Encode("lz4", body), "lz4");
+        response.Headers.Add("X-ClickHouse-Exception-Tag", tag);
+        using var taggedClient = CreateClient(response);
+
+        var ex = Assert.ThrowsAsync<ClickHouseServerException>(
+            () => taggedClient.ExecuteNonQueryAsync("SELECT 1"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.Message, Does.Contain("boom compressed"));
+            Assert.That(ex.ErrorCode, Is.EqualTo(395));
+        });
+    }
+
+    [Test]
     public void HandleError_WithLz4CompressedErrorBody_DecodesItIntoTheExceptionMessage()
     {
         const string serverError = "Code: 60. DB::Exception: Table default.missing does not exist.";
