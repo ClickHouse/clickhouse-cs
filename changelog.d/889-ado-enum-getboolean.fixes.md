@@ -1,0 +1,1 @@
+* Fixed `GetBoolean` on `Enum8`/`Enum16` columns to convert by the ordinal, as the server does (0 is false, any other ordinal is true), instead of parsing the label. A member such as `'false' = 1` now reads as true, and labels that are not boolean text no longer throw. (#889)

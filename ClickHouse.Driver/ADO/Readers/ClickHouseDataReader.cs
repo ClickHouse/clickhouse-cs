@@ -239,6 +239,13 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         if (slot is NullableSlot<bool> nullableSlot && nullableSlot.HasValue)
             return readValueConverter == null ? nullableSlot.Value : ConvertTyped(ordinal, nullableSlot.Value);
 
+        // An Enum8/Enum16 column converts by its ordinal, as the server's CAST(... AS Bool) does: 0 is false and
+        // any other ordinal is true. Convert.ToBoolean would read the label instead, so 'false' = 1 would be
+        // false and a label such as 'inactive' would throw. Like TryGetEnumOrdinal, this uses the raw wire
+        // label, so a read value converter does not change the result. A NULL cell still falls through.
+        if ((slot is ValueSlot<string> or NullableSlot<string>) && TryGetEnumOrdinal(ordinal, out var enumOrdinal))
+            return enumOrdinal != 0;
+
         return Convert.ToBoolean(GetValue(ordinal), CultureInfo.InvariantCulture);
     }
 

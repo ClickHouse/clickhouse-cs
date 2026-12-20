@@ -401,6 +401,40 @@ public class BoxFreeReaderAccessorTests : AbstractConnectionTestFixture
         Assert.That(reader.GetBoolean(0), Is.EqualTo(expected));
     }
 
+    // An enum column is converted by its ordinal, as the server's CAST(... AS Bool) does (0 = false, other = true),
+    // not by its label. The cases include labels that spell a boolean with the opposite ordinal, labels that are
+    // not boolean text at all, a negative ordinal, an Enum16 ordinal outside the byte range, and Nullable(Enum8).
+    [TestCase("CAST('false', 'Enum8(''false'' = 1, ''yes'' = 0)')", true)]
+    [TestCase("CAST('yes', 'Enum8(''false'' = 1, ''yes'' = 0)')", false)]
+    [TestCase("CAST('true', 'Enum16(''true'' = 0, ''false'' = 1)')", false)]
+    [TestCase("CAST('false', 'Enum16(''true'' = 0, ''false'' = 1)')", true)]
+    [TestCase("CAST('active', 'Enum8(''active'' = 1, ''inactive'' = 0)')", true)]
+    [TestCase("CAST('inactive', 'Enum8(''active'' = 1, ''inactive'' = 0)')", false)]
+    [TestCase("CAST('None', 'Enum8(''None'' = -1, ''Active'' = 1)')", true)]
+    [TestCase("CAST('High', 'Enum16(''Low'' = 0, ''High'' = 1000)')", true)]
+    [TestCase("CAST('Low', 'Enum16(''Low'' = 0, ''High'' = 1000)')", false)]
+    [TestCase("CAST('false', 'Nullable(Enum8(''false'' = 1, ''yes'' = 0))')", true)]
+    [TestCase("CAST('inactive', 'Nullable(Enum8(''active'' = 1, ''inactive'' = 0))')", false)]
+    public async Task GetBoolean_EnumColumn_ReturnsServerBoolCast(string expression, bool expected)
+    {
+        using var reader = await ReadOneAsync($"{expression} AS e, CAST({expression} AS Bool) AS b");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reader.GetBoolean(0), Is.EqualTo(expected));
+            Assert.That(reader.GetBoolean(0), Is.EqualTo(reader.GetBoolean(1)), "must agree with CAST(e AS Bool)");
+        });
+    }
+
+    // A NULL cell of a Nullable enum has no ordinal and no label, so it throws like a NULL Bool cell does.
+    [Test]
+    public async Task GetBoolean_NullNullableEnumCell_ThrowsInvalidCast()
+    {
+        using var reader = await ReadOneAsync("CAST(NULL AS Nullable(Enum8('active' = 1, 'inactive' = 0))) AS c");
+        Assert.That(reader.IsDBNull(0), Is.True);
+        Assert.Throws<InvalidCastException>(() => reader.GetBoolean(0));
+    }
+
     // GetString coerces too, and must keep doing so for columns that are not String at all.
     [Test]
     public async Task GetString_NonStringColumn_StillCoerces()
