@@ -153,4 +153,98 @@ public class EnumTypeTests
         Assert.That(reparsed.Values, Is.EqualTo(original.Values));
         Assert.That(reparsed.ToString(), Is.EqualTo(original.ToString()));
     }
+
+    // The server reads any string literal as an Enum label: a hexadecimal or binary string literal decodes to
+    // the label bytes, so x'61' and b'01100001' both declare the label 'a'.
+    [TestCase("x'61'")]
+    [TestCase("X'61'")]
+    [TestCase("b'01100001'")]
+    [TestCase("B'01100001'")]
+    public void ShouldDecodeHexAndBinaryStringLiteralLabels(string literal)
+    {
+        var type = (EnumType)TypeConverter.ParseClickHouseType($"Enum8({literal} = 5, 'b' = 6)", TypeSettings.Default);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(type.Lookup("a"), Is.EqualTo(5));
+            Assert.That(type.Lookup(5), Is.EqualTo("a"));
+            Assert.That(type.TryLookup(literal, out _), Is.False, "the literal text is not a label");
+        });
+    }
+
+    [TestCase("x'C3A9'", "é")]
+    [TestCase("x'612062'", "a b")]
+    [TestCase("x'a'", "\n")]
+    [TestCase("x'6'", "\u0006")]
+    public void ShouldDecodeMultiByteHexLabelAsUtf8(string literal, string expected)
+    {
+        var type = (EnumType)TypeConverter.ParseClickHouseType($"Enum8({literal} = 1)", TypeSettings.Default);
+
+        Assert.That(type.Lookup(expected), Is.EqualTo(1));
+    }
+
+    [TestCase("0x5", 5)]
+    [TestCase("0X5", 5)]
+    [TestCase("-0x5", -5)]
+    [TestCase("0b101", 5)]
+    [TestCase("0B101", 5)]
+    [TestCase("-0b101", -5)]
+    [TestCase("+5", 5)]
+    [TestCase("010", 10)]
+    [TestCase("1_0", 10)]
+    [TestCase("0x1_0", 16)]
+    [TestCase("0b1_0", 2)]
+    [TestCase("-1_0", -10)]
+    public void ShouldParseIntegerLiteralOrdinals(string literal, int expected)
+    {
+        var type = (EnumType)TypeConverter.ParseClickHouseType($"Enum8('a' = {literal})", TypeSettings.Default);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(type.Lookup("a"), Is.EqualTo(expected));
+            Assert.That(type.Lookup(expected), Is.EqualTo("a"));
+        });
+    }
+
+    [Test]
+    public void ShouldParseHexLabelAndLiteralOrdinalInsideEnum16AndNullable()
+    {
+        var enum16 = (Enum16Type)TypeConverter.ParseClickHouseType("Enum16(x'61' = 0x100, 'b' = 0x1_01)", TypeSettings.Default);
+        var nullable = (NullableType)TypeConverter.ParseClickHouseType("Nullable(Enum8(x'61' = 0b101, 'b' = 0b110))", TypeSettings.Default);
+        var inner = (Enum8Type)nullable.UnderlyingType;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(enum16.Lookup("a"), Is.EqualTo(256));
+            Assert.That(enum16.Lookup("b"), Is.EqualTo(257));
+            Assert.That(inner.Lookup("a"), Is.EqualTo(5));
+            Assert.That(inner.Lookup("b"), Is.EqualTo(6));
+        });
+    }
+
+    [TestCase("x'GG' = 1", TestName = "NotHexDigits")]
+    [TestCase("b'011' = 1", TestName = "NotWholeBytes")]
+    [TestCase("b'01200000' = 1", TestName = "NotBinaryDigits")]
+    [TestCase("x'61' extra = 1", TestName = "TextAfterLabel")]
+    [TestCase("garbage'x' = 1", TestName = "TextBeforeLabel")]
+    [TestCase("'a' = 0x", TestName = "EmptyHexOrdinal")]
+    [TestCase("'a' = 0xG", TestName = "InvalidHexOrdinal")]
+    [TestCase("'a' = 0b102", TestName = "InvalidBinaryOrdinal")]
+    [TestCase("'a' = 1_", TestName = "TrailingUnderscore")]
+    [TestCase("'a' = _1", TestName = "LeadingUnderscore")]
+    [TestCase("'a' = 1__0", TestName = "DoubleUnderscore")]
+    [TestCase("'a' = 0x_5", TestName = "UnderscoreAfterPrefix")]
+    public void ShouldRejectInvalidStringLiteralsAndOrdinals(string member)
+    {
+        Assert.Throws<FormatException>(() =>
+            TypeConverter.ParseClickHouseType($"Enum8({member})", TypeSettings.Default));
+    }
+
+    [Test]
+    public void ToString_WithHexLiteralLabel_RendersPlainQuotedLabel()
+    {
+        var type = (EnumType)TypeConverter.ParseClickHouseType("Enum8(x'61' = 0x5, b'01100010' = 0b110)", TypeSettings.Default);
+
+        Assert.That(type.ToString(), Is.EqualTo("Enum8('a' = 5, 'b' = 6)"));
+    }
 }
