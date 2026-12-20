@@ -1,0 +1,1 @@
+* Fixed binary JSON POCO inserts dropping `ValueTuple` properties with no error. A `ValueTuple` or `System.Tuple` property is now written as a single `Tuple` value; `System.Tuple` previously produced `Item1`/`Item2` sub-paths instead. (#844)

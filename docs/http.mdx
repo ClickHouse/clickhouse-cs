@@ -2223,6 +2223,11 @@ await client.InsertBinaryAsync(
 
 Property name matching with column type hints is case-sensitive. A property `UserId` will only match a hint defined as `UserId`, not `userid`. This matches ClickHouse behavior which allows paths like `userName` and `UserName` to coexist as separate fields.
 
+In Binary mode, a `System.Tuple<...>` or `ValueTuple<...>` POCO property is written as one
+`Tuple(...)` value at the property's path. For example, a `Pair` property with
+`JSON(Pair Tuple(Int32, String))` is stored at path `Pair`, not `Pair.Item1` and `Pair.Item2`.
+Both tuple types use this mapping. In String mode, serialization follows `System.Text.Json`.
+
 **Limitations (Binary mode only):**
 - POCO types must be registered on the connection with `connection.RegisterJsonSerializationType<T>()` before serialization. Attempting to serialize an unregistered type throws `ClickHouseJsonSerializationException`.
 - Dictionary and array/list properties require type hints in the column definition to be serialized correctly. Without hints, use String mode instead.

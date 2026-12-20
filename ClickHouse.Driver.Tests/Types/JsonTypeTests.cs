@@ -2292,4 +2292,173 @@ public class JsonTypeTests : AbstractConnectionTestFixture
         Assert.That(result["Id"].GetValue<int>(), Is.EqualTo(42));
         Assert.That(result["Name"].GetValue<string>(), Is.EqualTo("test"));
     }
+
+    private class ValueTuplePairData { public (int, string) Pair { get; set; } }
+
+    private class RefTuplePairData { public Tuple<int, string> Pair { get; set; } }
+
+    private class NullableValueTuplePairData { public (int, string)? Pair { get; set; } }
+
+    private class DecimalValueTuplePairData { public (decimal, decimal) Pair { get; set; } }
+
+    private class ObjectArrayPairData { public object[] Pair { get; set; } }
+
+    private static async Task InsertPocoAsync(ClickHouseClient binaryClient, string table, object poco)
+    {
+        using var bulkCopy = new ClickHouseBulkCopy(binaryClient.CreateConnection())
+        {
+            DestinationTableName = table,
+        };
+        await bulkCopy.WriteToServerAsync([new object[] { 1u, poco }]);
+    }
+
+    private static async Task<string[]> ReadPairAsync(ClickHouseClient binaryClient, string table)
+    {
+        using var reader = await binaryClient.ExecuteReaderAsync(
+            $@"SELECT toString(JSONAllPathsWithTypes(data)), toString(JSONAllPathsWithTypes(data)['Pair']), toJSONString(data)
+                FROM {table}");
+        ClassicAssert.IsTrue(reader.Read());
+        return [reader.GetString(0), reader.GetString(1), reader.GetString(2)];
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Write_ValueTupleProperty_BinaryMode_ShouldWriteOneTupleValue()
+    {
+        using var binaryClient = TestUtilities.GetTestClickHouseClient(jsonWriteMode: JsonWriteMode.Binary, jsonReadMode: JsonReadMode.Binary);
+        binaryClient.RegisterJsonSerializationType<ValueTuplePairData>();
+
+        var targetTable = CreateTableName();
+        await binaryClient.ExecuteNonQueryAsync(
+            $@"CREATE OR REPLACE TABLE {targetTable} (
+                id UInt32,
+                data JSON
+            ) ENGINE = Memory");
+
+        await InsertPocoAsync(binaryClient, targetTable, new ValueTuplePairData { Pair = (42, "a") });
+
+        var stored = await ReadPairAsync(binaryClient, targetTable);
+        Assert.That(stored[0], Does.Contain("'Pair'"), "the tuple is written under its property path");
+        Assert.That(stored[0], Does.Not.Contain("Item"), "a ValueTuple must not produce Item1/Item2 sub-paths");
+        Assert.That(stored[1], Is.EqualTo("Tuple(Int32, String)"));
+        Assert.That(stored[2], Is.EqualTo("{\"Pair\":[42,\"a\"]}"));
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Write_ValueTupleProperty_BinaryMode_WithTupleHint_ShouldUseTypedPath()
+    {
+        using var binaryClient = TestUtilities.GetTestClickHouseClient(jsonWriteMode: JsonWriteMode.Binary, jsonReadMode: JsonReadMode.Binary);
+        binaryClient.RegisterJsonSerializationType<ValueTuplePairData>();
+
+        var targetTable = CreateTableName();
+        await binaryClient.ExecuteNonQueryAsync(
+            $@"CREATE OR REPLACE TABLE {targetTable} (
+                id UInt32,
+                data JSON(Pair Tuple(Int32, String))
+            ) ENGINE = Memory");
+
+        await InsertPocoAsync(binaryClient, targetTable, new ValueTuplePairData { Pair = (42, "a") });
+
+        var stored = await ReadPairAsync(binaryClient, targetTable);
+        Assert.That(stored[0], Is.EqualTo("{'Pair':'Tuple(Int32, String)'}"));
+        Assert.That(stored[1], Is.EqualTo("Tuple(Int32, String)"));
+        Assert.That(stored[2], Is.EqualTo("{\"Pair\":[42,\"a\"]}"));
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Write_RefTupleProperty_BinaryMode_ShouldWriteOneTupleValue()
+    {
+        using var binaryClient = TestUtilities.GetTestClickHouseClient(jsonWriteMode: JsonWriteMode.Binary, jsonReadMode: JsonReadMode.Binary);
+        binaryClient.RegisterJsonSerializationType<RefTuplePairData>();
+
+        var targetTable = CreateTableName();
+        await binaryClient.ExecuteNonQueryAsync(
+            $@"CREATE OR REPLACE TABLE {targetTable} (
+                id UInt32,
+                data JSON
+            ) ENGINE = Memory");
+
+        await InsertPocoAsync(binaryClient, targetTable, new RefTuplePairData { Pair = Tuple.Create(42, "a") });
+
+        var stored = await ReadPairAsync(binaryClient, targetTable);
+        Assert.That(stored[0], Does.Contain("'Pair'"));
+        Assert.That(stored[0], Does.Not.Contain("Item1"), "a System.Tuple must not produce Item1/Item2 sub-paths");
+        Assert.That(stored[2], Is.EqualTo("{\"Pair\":[42,\"a\"]}"));
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Write_NullableValueTupleProperty_BinaryMode_ShouldWriteOneTupleValue()
+    {
+        using var binaryClient = TestUtilities.GetTestClickHouseClient(jsonWriteMode: JsonWriteMode.Binary, jsonReadMode: JsonReadMode.Binary);
+        binaryClient.RegisterJsonSerializationType<NullableValueTuplePairData>();
+
+        var targetTable = CreateTableName();
+        await binaryClient.ExecuteNonQueryAsync(
+            $@"CREATE OR REPLACE TABLE {targetTable} (
+                id UInt32,
+                data JSON
+            ) ENGINE = Memory");
+
+        await InsertPocoAsync(binaryClient, targetTable, new NullableValueTuplePairData { Pair = (42, "a") });
+        await InsertPocoAsync(binaryClient, targetTable, new NullableValueTuplePairData { Pair = null });
+
+        using var reader = await binaryClient.ExecuteReaderAsync(
+            $@"SELECT toString(JSONAllPathsWithTypes(data)), toJSONString(data)
+                FROM {targetTable}
+                ORDER BY JSONHas(toJSONString(data), 'Pair') DESC");
+        ClassicAssert.IsTrue(reader.Read());
+        Assert.That(reader.GetString(0), Is.EqualTo("{'Pair':'Tuple(Int32, String)'}"));
+        Assert.That(reader.GetString(1), Is.EqualTo("{\"Pair\":[42,\"a\"]}"));
+
+        ClassicAssert.IsTrue(reader.Read());
+        Assert.That(reader.GetString(0), Is.EqualTo("{}"), "a null nullable tuple writes no path");
+        Assert.That(reader.GetString(1), Is.EqualTo("{}"));
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Write_DecimalValueTupleProperty_BinaryMode_ShouldWriteOneTupleValue()
+    {
+        using var binaryClient = TestUtilities.GetTestClickHouseClient(jsonWriteMode: JsonWriteMode.Binary, jsonReadMode: JsonReadMode.Binary);
+        binaryClient.RegisterJsonSerializationType<DecimalValueTuplePairData>();
+
+        var targetTable = CreateTableName();
+        await binaryClient.ExecuteNonQueryAsync(
+            $@"CREATE OR REPLACE TABLE {targetTable} (
+                id UInt32,
+                data JSON
+            ) ENGINE = Memory");
+
+        await InsertPocoAsync(binaryClient, targetTable, new DecimalValueTuplePairData { Pair = (1.5m, 2.25m) });
+
+        var stored = await ReadPairAsync(binaryClient, targetTable);
+        Assert.That(stored[0], Does.Contain("'Pair'"));
+        Assert.That(stored[0], Does.Not.Contain("Item"), "element types do not change the tuple shape");
+        Assert.That(stored[1], Is.EqualTo("Tuple(Decimal(9, 8), Decimal(9, 8))"));
+        Assert.That(stored[2], Is.EqualTo("{\"Pair\":[1.5,2.25]}"));
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    public async Task Write_ObjectArrayTupleWorkaround_BinaryMode_ShouldStillWriteOneTupleValue()
+    {
+        using var binaryClient = TestUtilities.GetTestClickHouseClient(jsonWriteMode: JsonWriteMode.Binary, jsonReadMode: JsonReadMode.Binary);
+        binaryClient.RegisterJsonSerializationType<ObjectArrayPairData>();
+
+        var targetTable = CreateTableName();
+        await binaryClient.ExecuteNonQueryAsync(
+            $@"CREATE OR REPLACE TABLE {targetTable} (
+                id UInt32,
+                data JSON(Pair Tuple(Int32, String))
+            ) ENGINE = Memory");
+
+        await InsertPocoAsync(binaryClient, targetTable, new ObjectArrayPairData { Pair = [42, "a"] });
+
+        var stored = await ReadPairAsync(binaryClient, targetTable);
+        Assert.That(stored[1], Is.EqualTo("Tuple(Int32, String)"));
+        Assert.That(stored[2], Is.EqualTo("{\"Pair\":[42,\"a\"]}"));
+    }
 }

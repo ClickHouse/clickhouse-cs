@@ -179,6 +179,10 @@ internal sealed class JsonTypeRegistry
             && type != typeof(ClickHouseDecimal)
             && type != typeof(IPAddress)
             && !typeof(IEnumerable).IsAssignableFrom(type)
+            // Tuples are written as a single Tuple value, the same as on the Dynamic column
+            // path; recursing into them would emit no path for a ValueTuple (its items are
+            // fields) and Item1/Item2 sub-paths for a System.Tuple.
+            && !TypeConverter.IsTupleType(type)
             && !type.IsEnum;
     }
 }
