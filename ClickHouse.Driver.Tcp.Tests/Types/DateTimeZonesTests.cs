@@ -1,4 +1,5 @@
 using System;
+using ClickHouse.Driver.Tcp.Types;
 using ClickHouse.Driver.Tcp.Types.Codecs;
 
 namespace ClickHouse.Driver.Tcp.Tests.Types;
@@ -83,4 +84,17 @@ public class DateTimeZonesTests
     [TestCase("Fixed/UTC 05:30:00")]
     public void Resolve_MalformedFixedOffsetName_FallsThroughToTheLookupAndIsUnresolved(string id)
         => Assert.That(DateTimeZones.Resolve(id, serverTimezone: null).IsResolved, Is.False);
+
+    // The server decodes escapes in the quoted timezone with its string literal rules:
+    // DateTime('Europe\/Berlin') names Europe/Berlin and DateTime('U\NTC') names UTC.
+    [TestCase(@"'Europe\/Berlin'", "Europe/Berlin")]
+    [TestCase(@"'U\NTC'", "UTC")]
+    [TestCase(@"'Europe\eBerlin'", "Europe\u001BBerlin")]
+    [TestCase(@"'Europe\zBerlin'", @"Europe\zBerlin")]
+    public void UnquoteTimezone_QuotedArgument_DecodesEscapesLikeTheServer(string argument, string expected)
+    {
+        TypeNode node = TypeParser.Parse($"DateTime({argument})");
+
+        Assert.That(DateTimeZones.UnquoteTimezone(node.Arguments[0]), Is.EqualTo(expected));
+    }
 }

@@ -31,7 +31,7 @@ internal class DateTime64Type : AbstractDateTimeType
         DateTimeZone timeZone = null;
         if (node.ChildNodes.Count > 1)
         {
-            var timeZoneName = node.ChildNodes[1].Value.Trim('\'');
+            var timeZoneName = node.ChildNodes[1].Value.UnquoteStringLiteral();
             timeZone = ResolveTimezone(timeZoneName);
         }
 

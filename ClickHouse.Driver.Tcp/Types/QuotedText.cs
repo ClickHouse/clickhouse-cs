@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text;
 
 namespace ClickHouse.Driver.Tcp.Types;
@@ -44,11 +45,13 @@ internal static class QuotedText
     private static int Scan(string input, int openIndex, StringBuilder decoded)
     {
         char quote = input[openIndex];
+        List<byte> bytes = null;
         for (int i = openIndex + 1; i < input.Length; i++)
         {
             char c = input[i];
             if (c == quote)
             {
+                FlushBytes(decoded, ref bytes);
                 if (i + 1 < input.Length && input[i + 1] == quote)
                 {
                     decoded?.Append(quote);
@@ -61,13 +64,15 @@ internal static class QuotedText
 
             if (c == '\\' && i + 1 < input.Length)
             {
-                i = AppendEscape(input, i, decoded);
+                i = AppendEscape(input, i, decoded, ref bytes);
                 continue;
             }
 
+            FlushBytes(decoded, ref bytes);
             decoded?.Append(c);
         }
 
+        FlushBytes(decoded, ref bytes);
         return -1;
     }
 
@@ -75,8 +80,9 @@ internal static class QuotedText
     /// <param name="input">The text to scan.</param>
     /// <param name="backslash">The index of the backslash.</param>
     /// <param name="decoded">Receives decoded characters, or null to scan only.</param>
+    /// <param name="bytes">Pending consecutive \xHH bytes, decoded as UTF-8 when the run ends.</param>
     /// <returns>The index of the sequence's last character.</returns>
-    private static int AppendEscape(string input, int backslash, StringBuilder decoded)
+    private static int AppendEscape(string input, int backslash, StringBuilder decoded, ref List<byte> bytes)
     {
         char c = input[backslash + 1];
         if (c == 'x'
@@ -84,10 +90,19 @@ internal static class QuotedText
             && TryHexDigit(input[backslash + 2], out int high)
             && TryHexDigit(input[backslash + 3], out int low))
         {
-            decoded?.Append((char)((high << 4) | low));
+            if (decoded != null)
+            {
+                // The server reads consecutive \xHH escapes as a byte string. Collect the
+                // bytes and decode them as UTF-8 once the run ends, so \xC3\xA9 becomes é
+                // instead of two Latin-1 characters.
+                bytes ??= new List<byte>();
+                bytes.Add((byte)((high << 4) | low));
+            }
+
             return backslash + 3;
         }
 
+        FlushBytes(decoded, ref bytes);
         switch (c)
         {
             case 'a': decoded?.Append('\a'); break;
@@ -99,13 +114,29 @@ internal static class QuotedText
             case 't': decoded?.Append('\t'); break;
             case 'v': decoded?.Append('\v'); break;
             case '0': decoded?.Append('\0'); break;
-            case '\\' or '\'' or '"' or '`' or '/': decoded?.Append(c); break;
+            case 'N': break; // The server reads \N as nothing.
+            case '\\' or '\'' or '"' or '`' or '/' or '=': decoded?.Append(c); break;
 
-            // Preserve unknown escapes, matching the server lexer.
-            default: decoded?.Append('\\').Append(c); break;
+            default:
+                // The server keeps the backslash only for an escape it does not define;
+                // \= and a backslash before an ASCII C0 control character decode to that character.
+                if (c <= '\u001F')
+                    decoded?.Append(c);
+                else
+                    decoded?.Append('\\').Append(c);
+                break;
         }
 
         return backslash + 1;
+    }
+
+    private static void FlushBytes(StringBuilder decoded, ref List<byte> bytes)
+    {
+        if (bytes == null || bytes.Count == 0)
+            return;
+
+        decoded?.Append(Encoding.UTF8.GetString(bytes.ToArray()));
+        bytes.Clear();
     }
 
     /// <summary>Reads one hexadecimal digit.</summary>

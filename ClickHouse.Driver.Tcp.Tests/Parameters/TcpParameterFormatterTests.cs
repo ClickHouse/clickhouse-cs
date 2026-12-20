@@ -31,6 +31,12 @@ public class TcpParameterFormatterTests
         yield return new TestCaseData(new DateTimeOffset(2024, 1, 2, 3, 4, 5, TimeSpan.Zero), "DateTime('UTC')")
             .Returns("2024-01-02T03:04:05").SetName("DateTimeOffset in a UTC type");
 
+        // Only the escapes in the timezone: the server decodes them, so the formatter must resolve the same zone.
+        yield return new TestCaseData(new DateTimeOffset(2024, 1, 2, 3, 4, 5, TimeSpan.Zero), @"DateTime('Europe\/Berlin')")
+            .Returns("2024-01-02T04:04:05").SetName("DateTime with an escaped separator in the timezone");
+        yield return new TestCaseData(new DateTimeOffset(2024, 1, 2, 3, 4, 5, TimeSpan.Zero), @"DateTime('U\NTC')")
+            .Returns("2024-01-02T03:04:05").SetName("DateTime with a \\N escape in the timezone");
+
         // A composite writes null as the literal the server reads inside one, and prints it back as NULL.
         yield return new TestCaseData(new int?[] { 1, null, 3 }, "Array(Nullable(Int32))").Returns("[1,null,3]").SetName("Array with a null element");
     }

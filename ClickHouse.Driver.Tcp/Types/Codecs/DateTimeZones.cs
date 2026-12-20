@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using ClickHouse.Driver.Tcp.Types;
 
 namespace ClickHouse.Driver.Tcp.Types.Codecs;
 
@@ -132,9 +133,12 @@ internal static class DateTimeZones
         }
 
         string raw = argument.Name.Trim();
-        if (raw.Length >= 2 && raw[0] == '\'' && raw[^1] == '\'')
+        if (raw.Length >= 2
+            && raw[0] == '\''
+            && QuotedText.TryRead(raw, 0, out string decoded, out int end)
+            && end == raw.Length)
         {
-            return raw.Substring(1, raw.Length - 2);
+            return decoded;
         }
 
         return raw;

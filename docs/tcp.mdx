@@ -634,6 +634,13 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+Quoted text in a type name — a `DateTime('...')` time zone or a quoted JSON typed path — is decoded
+with the server's string-literal escape rules. `\n`, `\t`, `\r`, `\0`, `\a`, `\b`, `\f`, `\v`,
+`\e` (ESC), `\\`, `\'`, `\"`, `` \` ``, `\/` and `\=` decode to their character, `\N` is removed,
+and a run of `\xHH` escapes is decoded as UTF-8 bytes (`\xC3\xA9` is `é`). Any other escape keeps
+its backslash, so `\z` stays `\z`. Quoted JSON typed paths may use either backticks or double
+quotes, for example ``JSON(`a b` Int64)`` or `JSON("a b" Int64)`.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When

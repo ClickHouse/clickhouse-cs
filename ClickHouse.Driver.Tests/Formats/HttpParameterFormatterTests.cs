@@ -221,4 +221,22 @@ public class HttpParameterFormatterTests
             CultureInfo.CurrentUICulture = originalUICulture;
         }
     }
+
+    // Issue #846: the server reads the timezone escapes in the type name, so the formatter must too.
+    [TestCase(@"DateTime('Europe\/Berlin')", "2024-01-01T12:00:00")]
+    [TestCase(@"DateTime64(3, 'Europe\/Berlin')", "2024-01-01 12:00:00.0000000")]
+    [TestCase(@"DateTime('U\NTC')", "2024-01-01T11:00:00")]
+    [TestCase(@"DateTime64(3, 'U\NTC')", "2024-01-01 11:00:00.0000000")]
+    public void DateTime_EscapedTimezone_IsDecodedLikeTheServer(string typeName, string expected)
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "p",
+            Value = new DateTimeOffset(2024, 1, 1, 11, 0, 0, TimeSpan.Zero),
+        };
+
+        var result = HttpParameterFormatter.Format(parameter, typeName, TypeSettings.Default);
+
+        Assert.That(result, Is.EqualTo(expected));
+    }
 }

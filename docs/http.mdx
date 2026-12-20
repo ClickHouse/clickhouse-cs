@@ -774,6 +774,8 @@ var reader = await client.ExecuteReaderAsync("SELECT {col:Identifier} FROM t", p
 
 The value is sent verbatim, and the server substitutes it as a bare SQL identifier, applying its own backtick quoting and escaping. Identifiers containing special characters (including backticks) round-trip safely.
 
+Quoted text in a type name — a `DateTime('...')` time zone or a quoted JSON typed path — is decoded with the server's string-literal escape rules. `\n`, `\t`, `\r`, `\0`, `\a`, `\b`, `\f`, `\v`, `\e` (ESC), `\\`, `\'`, `\"`, `` \` ``, `\/` and `\=` decode to their character, `\N` is removed, and a run of `\xHH` escapes is decoded as UTF-8 bytes (`\xC3\xA9` is `é`). Any other escape keeps its backslash, so `\z` stays `\z`.
+
 ---
 
 ### Query ID {#query-id}
@@ -2170,6 +2172,8 @@ client.RegisterJsonSerializationType<MyPocoType>();
 ##### Typed JSON columns {#json-typed-columns}
 
 When a JSON column has type hints (e.g., `JSON(id UInt64, price Decimal128(2))`), the driver uses these hints to serialize values with full type fidelity. This preserves precision for types like `UInt64`, `Decimal`, `UUID`, and `DateTime64` that would otherwise lose precision when serialized as generic JSON.
+
+Typed paths may be quoted in backticks or double quotes when the path contains spaces, commas or other special characters, for example ``JSON(`a b` Int64)`` or `JSON("a b" Int64)`. Inside a quoted path, the server's string-literal escape rules apply: `\N` is removed, `\e` is ESC, `\xHH` bytes are decoded as UTF-8, and an unknown escape keeps its backslash. This applies to type names in `ColumnTypes`, `[ClickHouseColumn(Type = ...)]`, and `{name:Type}` query parameters.
 
 ##### POCO serialization {#json-poco-serialization}
 
