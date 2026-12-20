@@ -1,3 +1,4 @@
+using System;
 using ClickHouse.Driver.ADO.Parameters;
 
 namespace ClickHouse.Driver.ADO;
@@ -23,10 +24,69 @@ internal static class RowLimitAppender
         if (string.IsNullOrEmpty(commandText))
             return "\n" + limitClause;
 
+        // An INSERT is not a row-returning query: a LIMIT clause has no meaning for it, and for
+        // `INSERT ... FORMAT <name>` everything after the format name is inline data, so appending a
+        // LIMIT and stripping a trailing ';' would silently change the data the server stores
+        // (issue #868). Skip INSERT statements; only row-returning queries such as SELECT get the limit.
+        if (IsInsertStatement(commandText))
+            return commandText;
+
         var terminator = FindTrailingSemicolon(commandText);
         var body = terminator >= 0 ? commandText.Remove(terminator, 1) : commandText;
         return body + "\n" + limitClause;
     }
+
+    /// <summary>
+    /// Returns <c>true</c> when the first SQL keyword (after leading whitespace and comments) is
+    /// <c>INSERT</c>. Such a statement carries its rows as inline data (<c>FORMAT</c>), <c>VALUES</c>
+    /// or a nested <c>SELECT</c>, and a row-limiting clause must not be appended to it.
+    /// </summary>
+    private static bool IsInsertStatement(string sql)
+    {
+        var i = 0;
+        while (i < sql.Length)
+        {
+            var c = sql[i];
+
+            if (char.IsWhiteSpace(c))
+            {
+                i++;
+            }
+            else if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
+            {
+                i = SqlTextScanner.SkipToEndOfLine(sql, i + 2);
+            }
+            else if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '/')
+            {
+                i = SqlTextScanner.SkipToEndOfLine(sql, i + 2);
+            }
+            else if (c == '#' && i + 1 < sql.Length && (sql[i + 1] == ' ' || sql[i + 1] == '!'))
+            {
+                i = SqlTextScanner.SkipToEndOfLine(sql, i + 2);
+            }
+            else if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+            {
+                i = SqlTextScanner.SkipBlockComment(sql, i + 2);
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        const string keyword = "INSERT";
+        if (sql.Length - i < keyword.Length)
+            return false;
+
+        if (string.Compare(sql, i, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) != 0)
+            return false;
+
+        // A keyword is only the first word when it is not part of a longer identifier (e.g. INSERTX).
+        var end = i + keyword.Length;
+        return end == sql.Length || !IsWordCharacter(sql[end]);
+    }
+
+    private static bool IsWordCharacter(char c) => char.IsLetterOrDigit(c) || c == '_';
 
     /// <summary>
     /// Returns the index of a top-level <c>;</c> that is followed only by whitespace and/or comments
