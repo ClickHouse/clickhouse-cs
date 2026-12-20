@@ -1437,6 +1437,10 @@ Command methods:
 - `ExecuteScalarAsync()` - Returns first column of first row
 - `ExecuteReaderAsync()` - Returns a `ClickHouseDataReader` for iterating results
 
+`CommandBehavior.SingleRow` and `CommandBehavior.SchemaOnly` apply only to row-returning queries.
+Neither limits an `INSERT`; `ExecuteReaderAsync(CommandBehavior.SchemaOnly)` still executes and
+commits the INSERT and does not suppress writes.
+
 `CommandTimeout` is a server-side limit in seconds. A positive value is sent as the
 `max_execution_time` setting, and the server stops a query that runs longer. With the default
 `timeout_overflow_mode`, the command throws a `ClickHouseServerException` with error code 159
