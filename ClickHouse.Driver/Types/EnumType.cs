@@ -46,6 +46,7 @@ internal class EnumType : ParameterizedType
         switch (typeName)
         {
             case "Enum":
+                ValidateOrdinals(parameters, typeName, sbyte.MinValue, sbyte.MaxValue, "Int8");
                 return new Enum8Type(parameters);
             case "Enum8":
                 ValidateOrdinals(parameters, typeName, sbyte.MinValue, sbyte.MaxValue, "Int8");
