@@ -22,13 +22,18 @@ public interface IClickHouseClient : IDisposable
     ClickHouseClientSettings Settings { get; }
 
     /// <summary>
-    /// Executes a SQL statement and returns the number of rows affected.
+    /// Executes a SQL statement and consumes its response.
     /// </summary>
+    /// <remarks>
+    /// The return value is always 0. The server does not send a row count in the body: a statement with output writes
+    /// its output there, and only the <c>X-ClickHouse-Summary</c> header carries the rows written, which this method
+    /// does not report (see issue #26).
+    /// </remarks>
     /// <param name="sql">The SQL statement to execute.</param>
     /// <param name="parameters">Optional parameters for the query.</param>
     /// <param name="options">Optional query options to override client defaults.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The number of rows affected.</returns>
+    /// <returns>Always 0.</returns>
     Task<int> ExecuteNonQueryAsync(
         string sql,
         ClickHouseParameterCollection parameters = null,

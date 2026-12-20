@@ -15,7 +15,7 @@ public static class ConnectionExtensions
     /// </summary>
     /// <param name="connection">The database connection.</param>
     /// <param name="sql">The SQL statement to execute.</param>
-    /// <returns>The number of rows affected. Note that this includes rows affected in materialized views. The number is inaccurate in the case of async inserts. The number is not available for DELETE/TRUNCATE queries.</returns>
+    /// <returns>Always 0: the server does not send a row count in the response body.</returns>
     public static Task<int> ExecuteStatementAsync(this DbConnection connection, string sql)
     {
         using var command = connection.CreateCommand();

@@ -1,0 +1,1 @@
+* `ExecuteNonQuery` and `ExecuteNonQueryAsync` no longer read the response body as a row count. A statement with output no longer returns the column count or the first byte of its output, and no longer throws `FormatException` or `EndOfStreamException`; every statement returns 0. (#855)
