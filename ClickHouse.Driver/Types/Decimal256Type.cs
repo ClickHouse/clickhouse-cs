@@ -17,9 +17,13 @@ internal class Decimal256Type : DecimalType
 
     public override ParameterizedType Parse(SyntaxTreeNode node, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings)
     {
+        var scale = int.Parse(node.SingleChild.Value, CultureInfo.InvariantCulture);
+        if (scale is < 0 or > 76)
+            throw new FormatException($"Decimal type '{node}' has scale {scale} outside the supported range 0..76.");
+
         return new Decimal256Type
         {
-            Scale = int.Parse(node.SingleChild.Value, CultureInfo.InvariantCulture),
+            Scale = scale,
             UseBigDecimal = settings.useBigDecimal,
         };
     }

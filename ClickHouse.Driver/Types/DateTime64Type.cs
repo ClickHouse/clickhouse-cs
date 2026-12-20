@@ -9,6 +9,8 @@ namespace ClickHouse.Driver.Types;
 
 internal class DateTime64Type : AbstractDateTimeType
 {
+    private const int MaxScale = 9; // Nanoseconds — the finest scale ClickHouse DateTime64 supports.
+
     public int Scale { get; set; }
 
     public override string Name => "DateTime64";
@@ -27,6 +29,8 @@ internal class DateTime64Type : AbstractDateTimeType
     public override ParameterizedType Parse(SyntaxTreeNode node, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings)
     {
         var scale = int.Parse(node.ChildNodes[0].Value, CultureInfo.InvariantCulture);
+        if (scale is < 0 or > MaxScale)
+            throw new FormatException($"DateTime64 scale {scale} is out of the supported range 0..{MaxScale}.");
 
         DateTimeZone timeZone = null;
         if (node.ChildNodes.Count > 1)

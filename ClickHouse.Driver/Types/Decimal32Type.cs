@@ -17,9 +17,13 @@ internal class Decimal32Type : DecimalType
 
     public override ParameterizedType Parse(SyntaxTreeNode node, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings)
     {
+        var scale = int.Parse(node.SingleChild.Value, CultureInfo.InvariantCulture);
+        if (scale is < 0 or > 9)
+            throw new FormatException($"Decimal type '{node}' has scale {scale} outside the supported range 0..9.");
+
         return new Decimal32Type
         {
-            Scale = int.Parse(node.SingleChild.Value, CultureInfo.InvariantCulture),
+            Scale = scale,
             UseBigDecimal = settings.useBigDecimal,
         };
     }
