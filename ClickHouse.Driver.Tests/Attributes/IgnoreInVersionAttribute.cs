@@ -34,13 +34,7 @@ public class IgnoreInVersionAttribute : NUnitAttribute, IApplyToTest
         if (server == null)
             return; // 'latest' version
 
-        if (major != server.Major)
-            return;
-        if (minor != -1 && minor != server.Minor)
-            return;
-        if (build != -1 && minor != server.Minor)
-            return;
-        if (revision != -1 && revision != server.Revision)
+        if (!VersionGate.IsIgnoredInVersion(server, major, minor, build, revision))
             return;
 
         test.RunState = RunState.Ignored;
