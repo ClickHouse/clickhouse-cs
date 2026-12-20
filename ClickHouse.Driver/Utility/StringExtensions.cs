@@ -56,10 +56,22 @@ internal static class StringExtensions
             return str;
 
         var builder = new StringBuilder(str.Length - 2);
-        for (var i = 1; i < str.Length - 1; i++)
+        var last = str.Length - 1;
+        for (var i = 1; i < last; i++)
         {
             var c = str[i];
-            if (c != '\\' || i == str.Length - 2)
+
+            // A doubled backtick stands for one backtick. The server writes a backtick inside a
+            // quoted identifier as \` , but an application-supplied type name may double it
+            // instead, the way SQL does.
+            if (c == '`' && i + 1 < last && str[i + 1] == '`')
+            {
+                builder.Append('`');
+                i++;
+                continue;
+            }
+
+            if (c != '\\' || i == last - 1)
             {
                 builder.Append(c);
                 continue;
