@@ -4,7 +4,7 @@ name: Cloud Tests (TCP)
 # native port. Separate from tests-cloud.yml so the TCP workflow can call it without also running the HTTP
 # cloud job.
 #
-# tests-cloud-tcp-label.yml also calls it, for the tests:run-cloud label on a pull request.
+# tests-cloud-label.yml also calls it, for the tests:run-cloud label on a pull request.
 on:
   workflow_call:
     inputs:
@@ -31,17 +31,28 @@ jobs:
     timeout-minutes: 30 # the whole integration suite, every round trip over the public internet
     # One run at a time: every run shares one Cloud service, and concurrent runs made its Keeper lose the
     # connection during DDL. GitHub keeps one waiting run per group, so a newer run replaces an older waiting one.
+    # The HTTP Cloud job (tests-cloud.yml) has a group of its own: in one shared group, the HTTP and the TCP job
+    # of the same push would replace each other. A skipped run (for example, another label on a pull request)
+    # gets a group of its own, so that it does not replace a waiting Cloud run. Keep the condition the same as
+    # the job's `if`.
     concurrency:
-      group: cloud-tcp
+      group: >-
+        ${{ (github.triggering_actor != 'dependabot[bot]' && (github.event_name == 'push' ||
+        github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' && github.event.label.name == 'tests:run-cloud' &&
+        github.event.pull_request.head.repo.full_name == github.repository)))
+        && 'tests-cloud-tcp' || format('tests-cloud-tcp-skipped-{0}', github.run_id) }}
       cancel-in-progress: false
-    # Without the label, a fork PR must never reach the Cloud credentials. The pull_request trigger withholds
-    # secrets from forks anyway; this makes the intent explicit and skips the job instead of failing it in a
-    # confusing way. workflow_dispatch is listed on its own: on a dispatch there is no pull_request context.
+    # On a pull request, only for the tests:run-cloud label (tests-cloud-label.yml) on a branch of this repository.
     if: >-
-      (github.event_name == 'pull_request_target' && github.event.label.name == 'tests:run-cloud')
-      || (github.event_name != 'pull_request_target'
-          && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-              || github.event.pull_request.head.repo.full_name == github.repository))
+      github.triggering_actor != 'dependabot[bot]' && (
+        github.event_name == 'push' ||
+        github.event_name == 'schedule' ||
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' &&
+         github.event.label.name == 'tests:run-cloud' &&
+         github.event.pull_request.head.repo.full_name == github.repository)
+      )
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -51,11 +62,8 @@ jobs:
           # where the test process could read it.
           persist-credentials: false
 
-      # Not on a label: a pull_request_target run shares the base branch's cache, and pull request code could
-      # write to it.
       - uses: actions/cache@v6
         name: Cache NuGet
-        if: github.event_name != 'pull_request_target'
         with:
           path: ~/.nuget/packages
           key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
@@ -67,6 +75,79 @@ jobs:
         with:
           dotnet-version: |
             10.x
+
+      - name: Wake up the Cloud service
+        # An idle Cloud service wakes on the first request, and that can take longer than the 30 s DialTimeout of
+        # the first connection of the suite (the version probe at test discovery, then the first test). The other
+        # replicas can start later: until they answer, the clusterAllReplicas reads of QueryLog fail with
+        # ALL_CONNECTION_TRIES_FAILED. So wait, over HTTPS, until the service answers /ping and then until every
+        # replica answers. Both waits share one limit of 300 s. A service that does not answer fails the job here;
+        # a replica check that does not pass only gives a warning, and the tests then report what fails.
+        env:
+          CLICKHOUSE_CLOUD_URL: https://${{ secrets.CLICKHOUSE_CLOUD_HOST }}:8443
+          CLICKHOUSE_CLOUD_USER: ${{ secrets.CLICKHOUSE_CLOUD_USER }}
+          CLICKHOUSE_CLOUD_PASSWORD: ${{ secrets.CLICKHOUSE_CLOUD_PASSWORD }}
+        run: |
+          deadline=$((SECONDS + 300))
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
+            remaining=$((deadline - SECONDS))
+            if [ "$remaining" -le 0 ]; then
+              echo "::error::The Cloud service did not answer /ping in 300 s ($((attempt - 1)) attempts)."
+              exit 1
+            fi
+            # /ping needs no credentials. When curl fails, the answer is not complete, whatever its status.
+            status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              --max-time $((remaining < 10 ? remaining : 10)) "$CLICKHOUSE_CLOUD_URL/ping") || status=000
+            [ "$status" = 200 ] && break
+            echo "The Cloud service is still waking up (attempt ${attempt}, HTTP status ${status:-000})."
+            sleep 5
+          done
+          echo "The Cloud service answered /ping after ${SECONDS} s (attempt ${attempt})."
+
+          attempt=0
+          status=
+          code=
+          while :; do
+            attempt=$((attempt + 1))
+            remaining=$((deadline - SECONDS))
+            if [ "$remaining" -le 0 ]; then
+              echo "::warning::Not every Cloud replica answered in 300 s ($((attempt - 1)) attempts, last: HTTP status ${status:-none}, ${code:-no code})."
+              exit 0
+            fi
+            : > "$RUNNER_TEMP/replicas.txt"
+            # The credentials go to curl on stdin as headers, so that they are not on its command line.
+            # skip_unavailable_shards=0: a replica that does not answer fails the query, also when the profile of
+            # the user skips unavailable shards.
+            status=$(printf 'X-ClickHouse-User: %s\nX-ClickHouse-Key: %s\n' \
+                "$CLICKHOUSE_CLOUD_USER" "$CLICKHOUSE_CLOUD_PASSWORD" |
+              curl --silent --show-error --header @- --output "$RUNNER_TEMP/replicas.txt" --write-out '%{http_code}' \
+                --max-time $((remaining < 10 ? remaining : 10)) \
+                --data-binary 'SELECT count() FROM clusterAllReplicas(default, system.one)' \
+                "$CLICKHOUSE_CLOUD_URL/?skip_unavailable_shards=0") || status=000
+            # Only a complete answer that is the count, and nothing else, is a pass.
+            count=$(cat "$RUNNER_TEMP/replicas.txt")
+            if [ "$status" = 200 ] && [[ "$count" =~ ^[1-9][0-9]*$ ]]; then
+              echo "${count} Cloud replicas answered after ${SECONDS} s (attempt ${attempt})."
+              exit 0
+            fi
+            # Only the error code goes to the log, not the message.
+            code=$(grep -o -m 1 -E '^Code: [0-9]+' "$RUNNER_TEMP/replicas.txt" 2>/dev/null) || code=
+            # A starting replica gives a 5xx status (ALL_CONNECTION_TRIES_FAILED, and sometimes another error). An
+            # answer that curl could not finish (000, also when an error came after the status), a 200 that is not
+            # only the count, 408 (a query timeout) and 429 (too many requests) can also pass. Another 4xx status
+            # (for example, wrong credentials) does not change when we wait.
+            case "$status" in
+              000 | 200 | 408 | 429 | 5??) ;;
+              *)
+                echo "::warning::The Cloud replica check failed with HTTP status ${status} (${code:-no code})."
+                exit 0
+                ;;
+            esac
+            echo "A Cloud replica is still starting (attempt ${attempt}, HTTP status ${status:-000}, ${code:-no code})."
+            sleep 5
+          done
 
       - name: Test
         run: dotnet test ClickHouse.Driver.Tcp.Tests/ClickHouse.Driver.Tcp.Tests.csproj

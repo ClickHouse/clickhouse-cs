@@ -6,18 +6,53 @@ on:
       ref:
         required: false
         type: string
+    secrets:
+      CLICKHOUSE_CLOUD_HOST:
+        required: true
+      CLICKHOUSE_CLOUD_USER:
+        required: true
+      CLICKHOUSE_CLOUD_PASSWORD:
+        required: true
+      JWT_PKEY:
+        required: false
+
+permissions:
+  contents: read
 
 jobs:
   cloud:
     name: Cloud Tests - AWS
     runs-on: ubuntu-22.04
     timeout-minutes: 15
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # One HTTP Cloud run at a time. GitHub keeps one waiting run per group, so a newer run replaces an older
+    # waiting one. The TCP Cloud job (tests-cloud-tcp.yml) has a group of its own: in one shared group, the HTTP
+    # and the TCP job of the same push would replace each other. A skipped run (for example, another label on a
+    # pull request) gets a group of its own, so that it does not replace a waiting Cloud run. Keep the condition
+    # the same as the job's `if`.
+    concurrency:
+      group: >-
+        ${{ (github.triggering_actor != 'dependabot[bot]' && (github.event_name == 'push' ||
+        github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' && github.event.label.name == 'tests:run-cloud' &&
+        github.event.pull_request.head.repo.full_name == github.repository)))
+        && 'tests-cloud' || format('tests-cloud-skipped-{0}', github.run_id) }}
+      cancel-in-progress: false
+    # On a pull request, only for the tests:run-cloud label (tests-cloud-label.yml) on a branch of this repository.
+    if: >-
+      github.triggering_actor != 'dependabot[bot]' && (
+        github.event_name == 'push' ||
+        github.event_name == 'schedule' ||
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' &&
+         github.event.label.name == 'tests:run-cloud' &&
+         github.event.pull_request.head.repo.full_name == github.repository)
+      )
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
 
       - uses: actions/cache@v6
         name: Cache NuGet
@@ -33,6 +68,22 @@ jobs:
           dotnet-version: |
             10.x
 
+      # The JWT tests (BearerAuthenticationTests) need a valid token. Sign a new, short-lived one for
+      # this run with the JWT_PKEY secret; .github/scripts/README.md describes the Cloud setup. Only
+      # this step gets the private key; the Test step gets the masked token.
+      - name: Sign JWT
+        id: jwt
+        run: |
+          if [ -z "$JWT_PKEY" ]; then
+            echo "::warning title=JWT tests skipped::The JWT_PKEY secret is not set. See .github/scripts/README.md."
+            exit 0
+          fi
+          token="$(dotnet run .github/scripts/jwt.cs -- token)"
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+        env:
+          JWT_PKEY: ${{ secrets.JWT_PKEY }}
+
       - name: Test
         run: dotnet test ClickHouse.Driver.Tests/ClickHouse.Driver.Tests.csproj
               --framework net10.0 --configuration Release --verbosity normal --logger GitHubActions
@@ -41,4 +92,4 @@ jobs:
         env:
           CLICKHOUSE_CONNECTION: Host=${{ secrets.CLICKHOUSE_CLOUD_HOST }};Port=8443;User=${{ secrets.CLICKHOUSE_CLOUD_USER }};Password=${{ secrets.CLICKHOUSE_CLOUD_PASSWORD }};Protocol=https
           CLICKHOUSE_TEST_ENVIRONMENT: cloud
-          CLICKHOUSE_CLOUD_JWT: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_JWT_DESERT_VM_43 }}
+          CLICKHOUSE_CLOUD_JWT: ${{ steps.jwt.outputs.token }}

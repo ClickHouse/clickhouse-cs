@@ -7,8 +7,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO.Parameters;
 using ClickHouse.Driver.ADO.Readers;
-using ClickHouse.Driver.Formats;
-using ClickHouse.Driver.Http;
 
 namespace ClickHouse.Driver.ADO;
 
@@ -135,21 +133,7 @@ public class ClickHouseCommand : DbCommand, IClickHouseCommand, IDisposable
 
         using var lcts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, cancellationToken);
         using var response = await PostSqlQueryAsync(CommandText, lcts.Token).ConfigureAwait(false);
-        var rawStream = await response.Content.ReadAsStreamAsync(lcts.Token).ConfigureAwait(false);
-
-        // leaveOpen: the HTTP response owns the transport stream; we only own the decoder we add.
-        var plaintext = ResponseDecompression.Wrap(rawStream, response, leaveOpen: true);
-        var decompressor = ReferenceEquals(plaintext, rawStream) ? null : plaintext;
-        try
-        {
-            using var reader = new ExtendedBinaryReader(plaintext);
-
-            return reader.PeekChar() != -1 ? reader.Read7BitEncodedInt() : 0;
-        }
-        finally
-        {
-            decompressor?.Dispose();
-        }
+        return await ClickHouseClient.ReadNonQueryResultAsync(response, lcts.Token).ConfigureAwait(false);
     }
 
     /// <summary>
