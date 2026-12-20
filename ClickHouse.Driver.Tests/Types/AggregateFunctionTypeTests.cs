@@ -16,6 +16,7 @@ public class AggregateFunctionTypeTests
     [TestCase("AggregateFunction(uniq, UInt64)")]
     [TestCase("AggregateFunction(quantiles(0.5, 0.9), Float64)")]
     [TestCase("AggregateFunction(argMax, UInt64, String)")]
+    [TestCase("AggregateFunction(uniq, Tuple())")]
     // Server 26.10+ spells a non-zero state version as the first argument.
     [TestCase("AggregateFunction(1, uniq, UInt64)")]
     public void Parse_ToString_RoundTripsTheServerTypeName(string typeName)
@@ -46,6 +47,18 @@ public class AggregateFunctionTypeTests
             Assert.That(type.Function, Is.EqualTo("quantiles"));
             Assert.That(type.FunctionParameters, Is.EqualTo(new[] { "0.5", "0.9" }));
             Assert.That(type.ToString(), Does.Contain("quantiles(0.5, 0.9)"));
+        });
+    }
+
+    [Test]
+    public void ToString_KeepsEmptyTupleArgument()
+    {
+        var type = Parse("AggregateFunction(uniq, Tuple())");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(type.ArgumentTypes, Is.EqualTo(new[] { "Tuple()" }));
+            Assert.That(type.ToString(), Is.EqualTo("AggregateFunction(uniq, Tuple())"));
         });
     }
 
