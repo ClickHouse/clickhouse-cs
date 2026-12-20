@@ -279,17 +279,17 @@ public class HttpParameterFormatterTests
             TypeSettings.Default,
             formatter);
 
-        Assert.That(formatter.SeenType, Is.EqualTo("UInt64"));
+        Assert.That(formatter.SeenTypes, Is.EqualTo(new[] { "UInt64" }));
         Assert.That(formatted, Is.EqualTo("42"));
     }
 
     private sealed class CapturingParameterFormatter : global::ClickHouse.Driver.ADO.Parameters.IParameterFormatter
     {
-        public string SeenType { get; private set; }
+        public System.Collections.Generic.List<string> SeenTypes { get; } = new();
 
         public string Format(object value, string typeName, string parameterName)
         {
-            SeenType = typeName;
+            SeenTypes.Add(typeName);
             return null;
         }
     }
