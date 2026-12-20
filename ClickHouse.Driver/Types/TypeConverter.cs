@@ -553,7 +553,7 @@ internal static class TypeConverter
     private static bool IsKeyValuePairType(Type type) =>
         type.IsGenericType && type.GetGenericTypeDefinition() == typeof(KeyValuePair<,>);
 
-    private static bool IsTupleType(Type type) =>
+    internal static bool IsTupleType(Type type) =>
         type.IsGenericType && (
             type.GetGenericTypeDefinition().FullName!.StartsWith("System.Tuple", StringComparison.InvariantCulture) ||
             type.GetGenericTypeDefinition().FullName!.StartsWith("System.ValueTuple", StringComparison.InvariantCulture));
