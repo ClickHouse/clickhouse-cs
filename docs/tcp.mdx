@@ -1056,6 +1056,10 @@ least 24 hours; use `TimeSpan` for the full ClickHouse range.
 
 `IEnumColumn` also exposes the declared label-to-ordinal mapping.
 
+An `Enum8` / `Enum16` member must be one quoted label followed by `=` and an integer ordinal. A
+malformed member — for example `b = 3`, `` `b` = 3 `` or `garbage'b' = 3` — throws
+`FormatException` naming the member and its enclosing enum declaration.
+
 #### Other scalar types {#type-map-reading-other-scalar}
 
 | ClickHouse type | Default .NET type |

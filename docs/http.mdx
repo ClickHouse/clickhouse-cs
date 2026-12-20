@@ -1964,6 +1964,11 @@ Both representations are accepted on the write path in either mode — see [writ
 The Dynamic and Variant types will be converted to the corresponding type for the actual underlying type in each row.
 </Note>
 
+An `Enum8` / `Enum16` member must be one quoted label followed by `=` and an integer ordinal. A
+malformed member — for example `b = 3`, `` `b` = 3 `` or `garbage'b' = 3` — throws
+`FormatException` naming the member and its enclosing enum declaration. When the type comes from
+`InsertOptions.ColumnTypes`, the message also names the column and the supplied type string.
+
 ---
 
 #### Geometry types {#type-map-reading-geometry}

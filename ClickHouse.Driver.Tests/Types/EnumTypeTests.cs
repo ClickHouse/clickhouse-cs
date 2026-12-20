@@ -175,10 +175,11 @@ public class EnumTypeTests
         {
             foreach (var typeString in typeStrings)
             {
-                Assert.That(
+                var exception = Assert.Throws<FormatException>(
                     () => TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default),
-                    Throws.TypeOf<FormatException>(),
                     typeString);
+                Assert.That(exception.Message, Does.Contain("Invalid enum member definition in Enum"));
+                Assert.That(exception.Message, Does.Contain(member));
             }
         });
     }

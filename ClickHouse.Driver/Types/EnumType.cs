@@ -39,7 +39,7 @@ internal class EnumType : ParameterizedType
     {
         var parameters = node.ChildNodes
             .Select(cn => cn.Value)
-            .Select(ParseEnumMember)
+            .Select(value => ParseEnumMember(value, node.ToString()))
             .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
 
         string typeName = TypeConverter.ExtractTypeName(node);
@@ -87,12 +87,12 @@ internal class EnumType : ParameterizedType
     // A member must be one quoted label followed by '=' and a decimal integer. The server rejects anything else
     // (Code 62 SYNTAX_ERROR), so a label with text before or after the closing quote, or a backticked identifier,
     // is not a member.
-    private static KeyValuePair<string, int> ParseEnumMember(string value)
+    private static KeyValuePair<string, int> ParseEnumMember(string value, string declaration)
     {
         var member = value.Trim();
         if (member.Length == 0 || member[0] != '\'')
         {
-            throw new FormatException($"Invalid enum member definition: {value}");
+            throw new FormatException($"Invalid enum member definition in {declaration}: {value}");
         }
 
         var label = new StringBuilder();
@@ -101,7 +101,7 @@ internal class EnumType : ParameterizedType
         {
             if (i >= member.Length)
             {
-                throw new FormatException($"Invalid enum member definition: {value}");
+                throw new FormatException($"Invalid enum member definition in {declaration}: {value}");
             }
 
             var c = member[i];
@@ -138,14 +138,14 @@ internal class EnumType : ParameterizedType
 
         if (i >= member.Length || member[i] != '=')
         {
-            throw new FormatException($"Invalid enum member definition: {value}");
+            throw new FormatException($"Invalid enum member definition in {declaration}: {value}");
         }
 
         var rawValue = member[(i + 1)..].Trim();
         if (rawValue.Length == 0
             || !int.TryParse(rawValue, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var ordinal))
         {
-            throw new FormatException($"Invalid enum member definition: {value}");
+            throw new FormatException($"Invalid enum member definition in {declaration}: {value}");
         }
 
         return new KeyValuePair<string, int>(Regex.Unescape(label.ToString()), ordinal);

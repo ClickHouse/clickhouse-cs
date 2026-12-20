@@ -121,7 +121,15 @@ internal class SchemaResolver
                 throw new ArgumentException($"ColumnTypes does not contain an entry for column '{columnList[i]}'");
 
             names[i] = columnList[i].EncloseColumnName();
-            types[i] = TypeConverter.ParseClickHouseType(typeStr, client.TypeSettings);
+            try
+            {
+                types[i] = TypeConverter.ParseClickHouseType(typeStr, client.TypeSettings);
+            }
+            catch (FormatException ex)
+            {
+                throw new FormatException(
+                    $"Invalid ColumnTypes entry for column '{columnList[i]}' (type '{typeStr}'): {ex.Message}", ex);
+            }
         }
 
         return (names, types);
