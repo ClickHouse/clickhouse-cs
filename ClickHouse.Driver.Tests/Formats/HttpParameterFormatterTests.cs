@@ -281,9 +281,9 @@ public class HttpParameterFormatterTests
         Assert.That(formatted, Is.EqualTo(expected));
     }
 
-    [TestCase("", "Array(Decimal(18, 4))")]
-    [TestCase("  ", "Array(Decimal(18, 4))")]
-    public void Format_CompositeDecimal_EmptyOrWhitespaceElement_RetainsOuterContext(string value, string clickHouseType)
+    [TestCase("", "Array(Decimal(18, 4))", "Array(Decimal64(4))")]
+    [TestCase("  ", "Array(Decimal(18, 4))", "Array(Decimal64(4))")]
+    public void Format_CompositeDecimal_EmptyOrWhitespaceElement_RetainsOuterContext(string value, string clickHouseType, string canonicalType)
     {
         var parameter = new ClickHouseDbParameter
         {
@@ -295,12 +295,12 @@ public class HttpParameterFormatterTests
         var ex = Assert.Throws<ArgumentException>(
             () => HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
 
-        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(clickHouseType));
+        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(canonicalType));
     }
 
-    [TestCase("", "Map(String, Decimal(18, 4))")]
-    [TestCase("  ", "Map(String, Decimal(18, 4))")]
-    public void Format_MapDecimal_EmptyOrWhitespaceValue_RetainsOuterContext(string value, string clickHouseType)
+    [TestCase("", "Map(String, Decimal(18, 4))", "Map(String, Decimal64(4))")]
+    [TestCase("  ", "Map(String, Decimal(18, 4))", "Map(String, Decimal64(4))")]
+    public void Format_MapDecimal_EmptyOrWhitespaceValue_RetainsOuterContext(string value, string clickHouseType, string canonicalType)
     {
         var parameter = new ClickHouseDbParameter
         {
@@ -312,12 +312,12 @@ public class HttpParameterFormatterTests
         var ex = Assert.Throws<ArgumentException>(
             () => HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
 
-        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(clickHouseType));
+        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(canonicalType));
     }
 
-    [TestCase("", "Tuple(Decimal(18, 4))")]
-    [TestCase("  ", "Tuple(Decimal(18, 4))")]
-    public void Format_TupleDecimal_EmptyOrWhitespaceElement_RetainsOuterContext(string value, string clickHouseType)
+    [TestCase("", "Tuple(Decimal(18, 4))", "Tuple(Decimal64(4))")]
+    [TestCase("  ", "Tuple(Decimal(18, 4))", "Tuple(Decimal64(4))")]
+    public void Format_TupleDecimal_EmptyOrWhitespaceElement_RetainsOuterContext(string value, string clickHouseType, string canonicalType)
     {
         var parameter = new ClickHouseDbParameter
         {
@@ -329,6 +329,6 @@ public class HttpParameterFormatterTests
         var ex = Assert.Throws<ArgumentException>(
             () => HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
 
-        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(clickHouseType));
+        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(canonicalType));
     }
 }
