@@ -119,6 +119,13 @@ public class TcpParameterFormatterEdgeCaseTests
     }
 
     [Test]
+    public void FormatSqlText_TimeFromATimeSpanBeyondTheRange_ClampsToTheMaxAndMin()
+    {
+        Assert.That(Format(TimeSpan.FromSeconds(4_000_000), "Time"), Is.EqualTo("999:59:59"));
+        Assert.That(Format(TimeSpan.FromSeconds(-4_000_000), "Time"), Is.EqualTo("-999:59:59"));
+    }
+
+    [Test]
     public void FormatSqlText_Time64_KeepsTheDeclaredScale()
     {
         Assert.Multiple(() =>

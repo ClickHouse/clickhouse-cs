@@ -79,6 +79,26 @@ public class HttpParameterFormatterTests
             clickHouseType,
             TypeSettings.Default);
 
+    [Test]
+    public void Format_TimeSpanBeyondTheTimeRange_ClampsToTheMaxAndMin()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                HttpParameterFormatter.Format(
+                    new ClickHouseDbParameter { ParameterName = "t", Value = TimeSpan.FromSeconds(4_000_000) },
+                    "Time",
+                    TypeSettings.Default),
+                Is.EqualTo("999:59:59"));
+            Assert.That(
+                HttpParameterFormatter.Format(
+                    new ClickHouseDbParameter { ParameterName = "t", Value = TimeSpan.FromSeconds(-4_000_000) },
+                    "Time",
+                    TypeSettings.Default),
+                Is.EqualTo("-999:59:59"));
+        });
+    }
+
     [TestCase("en-US")]
     [TestCase("th-TH")]
     [TestCase("ar-SA")]

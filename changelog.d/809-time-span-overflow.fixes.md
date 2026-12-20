@@ -1,0 +1,2 @@
+* Fixed writing `TimeSpan` values with more than `int.MaxValue` seconds to a `Time` column over HTTP binary: they are now clamped to the valid range (`[-999:59:59, 999:59:59]`) instead of overflowing to `-999:59:59` on .NET 6 and 8. Applies to both `Write` and `WriteValue` paths, and to `Time` query parameters over HTTP and TCP, which clamp the value to the same range.
+  Fixes #809

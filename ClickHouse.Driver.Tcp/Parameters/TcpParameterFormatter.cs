@@ -587,7 +587,10 @@ internal static class TcpParameterFormatter
             "no alternative of the Variant accepts it");
     }
 
-    private static string FormatTime(TimeSpan value) => FormatTime((int)Math.Round(value.TotalSeconds));
+    // Clamp in double space before casting: a TimeSpan beyond int.MaxValue seconds wraps to
+    // int.MinValue on .NET 6/8 and would otherwise print -999:59:59 instead of the max.
+    private static string FormatTime(TimeSpan value) =>
+        FormatTime((int)Math.Clamp(Math.Round(value.TotalSeconds), TimeMinSeconds, TimeMaxSeconds));
 
     private static string FormatTime(int totalSeconds)
     {
@@ -595,6 +598,9 @@ internal static class TcpParameterFormatter
         string text = $"{absolute / 3600}:{(absolute % 3600) / 60:D2}:{absolute % 60:D2}";
         return totalSeconds < 0 ? "-" + text : text;
     }
+
+    private const int TimeMinSeconds = -3599999;
+    private const int TimeMaxSeconds = 3599999;
 
     private static string FormatTime64(TimeSpan value, int scale)
     {
