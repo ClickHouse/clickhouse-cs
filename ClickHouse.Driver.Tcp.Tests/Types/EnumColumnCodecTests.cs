@@ -182,4 +182,80 @@ public class EnumColumnCodecTests
             Assert.That(thrown.ParamName, Is.EqualTo("label"));
         });
     }
+
+    // The server reads any string literal as an Enum label: a hexadecimal or binary string literal decodes to
+    // the label bytes, so x'61' and b'01100001' both declare the label 'a'.
+    [TestCase("x'61'", "a")]
+    [TestCase("X'61'", "a")]
+    [TestCase("b'01100001'", "a")]
+    [TestCase("B'01100001'", "a")]
+    [TestCase("x'C3A9'", "é")]
+    [TestCase("x'612062'", "a b")]
+    public void Create_HexOrBinaryLabel_DecodesTheLiteralBytes(string literal, string expected)
+    {
+        var codec = (EnumColumnCodec<sbyte>)Enum8ColumnCodec.Create(TypeParser.Parse($"Enum8({literal} = 5)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(codec.LabelToOrdinal[expected], Is.EqualTo((sbyte)5));
+            Assert.That(codec.OrdinalToLabel[(sbyte)5], Is.EqualTo(expected));
+            Assert.That(codec.LabelToOrdinal.ContainsKey(literal), Is.False, "the literal text is not a label");
+        });
+    }
+
+    [TestCase("0x5", 5)]
+    [TestCase("0X5", 5)]
+    [TestCase("-0x5", -5)]
+    [TestCase("0b101", 5)]
+    [TestCase("0B101", 5)]
+    [TestCase("-0b101", -5)]
+    [TestCase("+5", 5)]
+    [TestCase("010", 10)]
+    [TestCase("1_0", 10)]
+    [TestCase("0x1_0", 16)]
+    [TestCase("0b1_0", 2)]
+    [TestCase("-1_0", -10)]
+    public void Create_LiteralOrdinal_ParsesLikeTheServer(string literal, int expected)
+    {
+        var codec = (EnumColumnCodec<sbyte>)Enum8ColumnCodec.Create(TypeParser.Parse($"Enum8('a' = {literal})"));
+
+        Assert.That(codec.LabelToOrdinal["a"], Is.EqualTo((sbyte)expected));
+    }
+
+    [Test]
+    public void Create_HexLabelAndLiteralOrdinal_InEnum16AndNullable_Parses()
+    {
+        var codec = (EnumColumnCodec<short>)Enum16ColumnCodec.Create(
+            TypeParser.Parse("Enum16(x'61' = 0x100, 'b' = 0x1_01, b'01100011' = 0b1_00000010)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(codec.LabelToOrdinal["a"], Is.EqualTo((short)256));
+            Assert.That(codec.LabelToOrdinal["b"], Is.EqualTo((short)257));
+            Assert.That(codec.LabelToOrdinal["c"], Is.EqualTo((short)258));
+            Assert.That(codec.OrdinalToLabel[(short)256], Is.EqualTo("a"));
+            Assert.DoesNotThrow(() => ClickHouseTcpTypes.CanWrite("Nullable(Enum8(x'61' = 0b101, 'b' = 0b110))", typeof(string)));
+            Assert.DoesNotThrow(() => ClickHouseTcpTypes.CanWrite("Enum8(x'61' = 0x5, b'01100010' = 0x6)", typeof(string)));
+            Assert.That(ClickHouseTcpTypes.CanWrite("Enum8(x'61' = 0x5, 'b' = 6)", typeof(string)), Is.True);
+            Assert.That(ClickHouseTcpTypes.CanRead("Enum8(x'61' = 0x5, 'b' = 6)", typeof(string)), Is.True);
+        });
+    }
+
+    [TestCase("x'6' = 1", TestName = "OddNumberOfHexDigits")]
+    [TestCase("x'GG' = 1", TestName = "NotHexDigits")]
+    [TestCase("b'011' = 1", TestName = "NotWholeBytes")]
+    [TestCase("b'01200000' = 1", TestName = "NotBinaryDigits")]
+    [TestCase("x'61' extra = 1", TestName = "TextAfterLabel")]
+    [TestCase("garbage'x' = 1", TestName = "TextBeforeLabel")]
+    [TestCase("'a' = 0x", TestName = "EmptyHexOrdinal")]
+    [TestCase("'a' = 0xG", TestName = "InvalidHexOrdinal")]
+    [TestCase("'a' = 0b102", TestName = "InvalidBinaryOrdinal")]
+    [TestCase("'a' = 1_", TestName = "TrailingUnderscore")]
+    [TestCase("'a' = _1", TestName = "LeadingUnderscore")]
+    [TestCase("'a' = 1__0", TestName = "DoubleUnderscore")]
+    [TestCase("'a' = 0x_5", TestName = "UnderscoreAfterPrefix")]
+    public void Create_MalformedOrInvalidLiteral_ThrowsFormatException(string member)
+    {
+        Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse($"Enum8({member})")));
+    }
 }
