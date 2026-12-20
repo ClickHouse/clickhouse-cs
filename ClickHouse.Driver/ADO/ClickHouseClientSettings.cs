@@ -377,8 +377,9 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
     public MapReadMode MapReadMode { get; init; } = ClickHouseDefaults.MapReadMode;
 
     /// <summary>
-    /// Gets or sets how to read a JSON row where one path holds a value and is also the parent of
-    /// another path which holds a value. The server sends such a row with a duplicate key, which a
+    /// Gets or sets how to read a JSON row which a JsonObject cannot hold unchanged: a row where one
+    /// path holds a value and is also the parent of another path which holds a value, or a row where
+    /// a map path repeats a key. In both cases the server sends the row with a duplicate key, which a
     /// JsonObject cannot hold.
     /// false (default): throw, because either value can only be kept by dropping the other
     /// true: keep whichever value the row carries last and drop the other

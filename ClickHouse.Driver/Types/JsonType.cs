@@ -81,7 +81,7 @@ internal class JsonType : ParameterizedType
             var name = reader.ReadString();
 
             HintedTypes.TryGetValue(name, out var hintedType);
-            var jsonNode = ReadJsonNode(reader, hintedType);
+            var jsonNode = ReadJsonNode(reader, hintedType, name);
             if (jsonNode is null && (hintedType is null || TypeSettings.jsonNullPathMode == JsonNullPathMode.Omit))
             {
                 // A dynamic path only exists in the rows that have a value for it, and the server
@@ -467,31 +467,37 @@ internal class JsonType : ParameterizedType
     private static void WriteUnhintedValue(ExtendedBinaryWriter writer, object value)
         => DynamicTypeInstance.Write(writer, value);
 
-    internal JsonNode ReadJsonNode(ExtendedBinaryReader reader, ClickHouseType hintedType)
+    internal JsonNode ReadJsonNode(ExtendedBinaryReader reader, ClickHouseType hintedType, string path)
     {
         var type = hintedType ?? BinaryTypeDecoder.FromByteCode(reader, TypeSettings);
         return type switch
         {
-            ArrayType at => ReadJsonArray(reader, at),
-            MapType mt => ReadJsonMap(reader, mt),
+            ArrayType at => ReadJsonArray(reader, at, path),
+            MapType mt => ReadJsonMap(reader, mt, path),
             FixedStringType => ReadJsonFixedString(reader, type),
             _ => ReadJsonValue(reader, type),
         };
     }
 
-    private JsonArray ReadJsonArray(ExtendedBinaryReader reader, ArrayType arrayType)
+    private JsonArray ReadJsonArray(ExtendedBinaryReader reader, ArrayType arrayType, string path)
     {
         var count = reader.Read7BitEncodedInt();
         var array = new JsonArray();
+        var elementType = arrayType.UnderlyingType;
+        var buildPath = path != null && !TypeSettings.allowDuplicateJsonKeys
+            && elementType is MapType or ArrayType;
         for (int i = 0; i < count; i++)
         {
-            array.Add(ReadJsonNode(reader, arrayType.UnderlyingType));
+            var elementPath = buildPath
+                ? $"{path}[{i.ToString(CultureInfo.InvariantCulture)}]"
+                : null;
+            array.Add(ReadJsonNode(reader, elementType, elementPath));
         }
 
         return array;
     }
 
-    private JsonObject ReadJsonMap(ExtendedBinaryReader reader, MapType mapType)
+    private JsonObject ReadJsonMap(ExtendedBinaryReader reader, MapType mapType, string path)
     {
         if (mapType.KeyType is not StringType)
         {
@@ -500,14 +506,47 @@ internal class JsonType : ParameterizedType
 
         var count = reader.Read7BitEncodedInt();
         var obj = new JsonObject();
+        var valueType = mapType.ValueType;
+        var buildPath = path != null && !TypeSettings.allowDuplicateJsonKeys
+            && valueType is MapType or ArrayType;
         for (int i = 0; i < count; i++)
         {
             var key = DecodeString(mapType.KeyType.Read(reader));
-            var value = ReadJsonNode(reader, mapType.ValueType);
+            var valuePath = buildPath ? $"{path}.{key}" : null;
+            var value = ReadJsonNode(reader, valueType, valuePath);
+
+            if (obj.TryAdd(key, value))
+            {
+                continue;
+            }
+
+            // A JsonObject cannot hold two values for one key, the same limitation that makes an
+            // overlapping JSON path throw. A map path reads into the JsonObject whatever
+            // MapReadMode is, so a repeated key is either reported or read lossily, never kept.
+            if (!TypeSettings.allowDuplicateJsonKeys)
+            {
+                throw RepeatedMapKeyException(path, key);
+            }
+
+            // Last pair wins, as for an overlap read with AllowDuplicateJsonKeys.
             obj[key] = value;
         }
+
         return obj;
     }
+
+    /// <summary>
+    /// Builds the error for a JSON map path whose row holds the same key more than once. A
+    /// ClickHouse map may repeat a key, and the server sends every pair, but a
+    /// <see cref="JsonObject"/> cannot hold two values for one key.
+    /// </summary>
+    private static SerializationException RepeatedMapKeyException(string path, string key) =>
+        new SerializationException(
+            $"JSON map path '{path}' holds the key '{key}' more than once in this row. " +
+            $"A JsonObject cannot hold two values for one key, so reading the map would keep only the last " +
+            $"value of the repeated key and drop the earlier ones. " +
+            $"Read this column with JsonReadMode.String to get the server's JSON text unchanged, or set " +
+            $"AllowDuplicateJsonKeys to keep whichever value the row carries last.");
 
     /// <summary>
     /// Decodes a String or FixedString value into text. Under <c>ReadStringsAsByteArrays</c> those
