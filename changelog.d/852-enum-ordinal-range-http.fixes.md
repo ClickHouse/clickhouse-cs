@@ -1,0 +1,1 @@
+* Fixed HTTP type parsing to reject `Enum8` and `Enum16` ordinals outside the `Int8` or `Int16` range, including inside `Nullable`. The `Enum` alias now chooses `Enum8` or `Enum16` from its ordinals, as the server does. (#852)
