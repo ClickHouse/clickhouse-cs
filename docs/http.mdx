@@ -481,6 +481,7 @@ var options = new InsertOptions
 
 <Note>
 * The client automatically fetches table structure via `SELECT * FROM <table> WHERE 1=0` before inserting. Provided values must match the target column types. To skip this query, use [`InsertOptions.ColumnTypes` or `InsertOptions.UseSchemaCache`](#skip-schema-query).
+* Each `object[]` row must supply exactly one value per inserted column. A row with a different value count is rejected with a `ClickHouseBulkCopySerializationException` that names the row and both counts, instead of being written with its values shifted into the following rows.
 * When `MaxDegreeOfParallelism > 1`, batches are uploaded in parallel. Sessions are not compatible with parallel insertion; either disable sessions or set `MaxDegreeOfParallelism = 1`.
 * Use `RowBinaryFormat.RowBinaryWithDefaults` in `InsertOptions.Format` if you want the server to apply DEFAULT values for columns not provided.
 </Note>
