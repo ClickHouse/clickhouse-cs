@@ -157,9 +157,8 @@ public class EnumTypeTests
     [TestCase("Enum8('a' = 1, 'b' = 200)", "Enum8 ordinal 200 is out of the Int8 range [-128, 127].")]
     [TestCase("Enum8('a' = 1, 'b' = -129)", "Enum8 ordinal -129 is out of the Int8 range [-128, 127].")]
     [TestCase("Enum8('a' = 1, 'b' = 128)", "Enum8 ordinal 128 is out of the Int8 range [-128, 127].")]
-    [TestCase("Enum('a' = 1, 'b' = 200)", "Enum ordinal 200 is out of the Int8 range [-128, 127].")]
-    [TestCase("Enum('a' = 1, 'b' = -129)", "Enum ordinal -129 is out of the Int8 range [-128, 127].")]
-    [TestCase("Nullable(Enum('a' = 200))", "Enum ordinal 200 is out of the Int8 range [-128, 127].")]
+    [TestCase("Enum('a' = 1, 'b' = 40000)", "Enum ordinal 40000 is out of the Int16 range [-32768, 32767].")]
+    [TestCase("Enum('a' = 1, 'b' = -32769)", "Enum ordinal -32769 is out of the Int16 range [-32768, 32767].")]
     [TestCase("Enum16('a' = 1, 'b' = 40000)", "Enum16 ordinal 40000 is out of the Int16 range [-32768, 32767].")]
     [TestCase("Enum16('a' = 1, 'b' = -32769)", "Enum16 ordinal -32769 is out of the Int16 range [-32768, 32767].")]
     [TestCase("Nullable(Enum8('a' = 1, 'b' = 200))", "Enum8 ordinal 200 is out of the Int8 range [-128, 127].")]
@@ -168,6 +167,27 @@ public class EnumTypeTests
     {
         var ex = Assert.Throws<FormatException>(() => TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default));
         Assert.That(ex.Message, Is.EqualTo(expectedMessage));
+    }
+
+    [TestCase("Enum('a' = 1, 'b' = 200)")]
+    [TestCase("Enum('a' = 1, 'b' = -129)")]
+    [TestCase("Nullable(Enum('a' = 200))")]
+    public void Parse_WithEnumAliasInt16Ordinal_ReturnsEnum16(string typeString)
+    {
+        var type = TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default);
+        var enumType = type is NullableType nullable ? nullable.UnderlyingType : type;
+
+        ClassicAssert.IsInstanceOf<Enum16Type>(enumType);
+    }
+
+    [TestCase("Enum('a' = 1, 'b' = 2)")]
+    [TestCase("Nullable(Enum('a' = 1, 'b' = 2))")]
+    public void Parse_WithEnumAliasInt8Ordinal_ReturnsEnum8(string typeString)
+    {
+        var type = TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default);
+        var enumType = type is NullableType nullable ? nullable.UnderlyingType : type;
+
+        ClassicAssert.IsInstanceOf<Enum8Type>(enumType);
     }
 
     [TestCase("Enum8('a' = -128, 'b' = 127)")]

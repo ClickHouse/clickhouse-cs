@@ -46,8 +46,13 @@ internal class EnumType : ParameterizedType
         switch (typeName)
         {
             case "Enum":
-                ValidateOrdinals(parameters, typeName, sbyte.MinValue, sbyte.MaxValue, "Int8");
-                return new Enum8Type(parameters);
+                if (FitsRange(parameters, sbyte.MinValue, sbyte.MaxValue))
+                {
+                    return new Enum8Type(parameters);
+                }
+
+                ValidateOrdinals(parameters, typeName, short.MinValue, short.MaxValue, "Int16");
+                return new Enum16Type(parameters);
             case "Enum8":
                 ValidateOrdinals(parameters, typeName, sbyte.MinValue, sbyte.MaxValue, "Int8");
                 return new Enum8Type(parameters);
@@ -56,6 +61,19 @@ internal class EnumType : ParameterizedType
                 return new Enum16Type(parameters);
             default: throw new ArgumentOutOfRangeException($"Unsupported Enum type: {node.Value}");
         }
+    }
+
+    private static bool FitsRange(Dictionary<string, int> parameters, int min, int max)
+    {
+        foreach (var kvp in parameters)
+        {
+            if (kvp.Value < min || kvp.Value > max)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // Match the server and the TCP client: each ordinal must fit the enum's underlying integer type. A wider
