@@ -85,7 +85,7 @@ public class AggregateFunctionTypeTests
 
         var ex = Assert.Throws<AggregateFunctionType.AggregateFunctionException>(
             () => type.Read(reader: null));
-        Assert.That(ex.Message, Does.Contain("uniqMerge()"));
+        Assert.That(ex.Message, Does.Contain("uniqMerge(state)"));
     }
 
     [Test]
@@ -95,6 +95,6 @@ public class AggregateFunctionTypeTests
 
         var ex = Assert.Throws<AggregateFunctionType.AggregateFunctionException>(
             () => type.Read(reader: null));
-        Assert.That(ex.Message, Does.Contain("quantilesMerge(0.5, 0.9)()"));
+        Assert.That(ex.Message, Does.Contain("quantilesMerge(0.5, 0.9)(state)"));
     }
 }

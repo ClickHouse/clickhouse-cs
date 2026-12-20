@@ -101,8 +101,9 @@ internal class AggregateFunctionType : ParameterizedType
         }
     }
 
-    // The merge form the server accepts: uniqMerge(), or quantilesMerge(0.5, 0.9)() for a parameterized function.
+    // The merge form the server accepts: uniqMerge(state), or quantilesMerge(0.5, 0.9)(state) for a
+    // parameterized function. The state column is the argument the server requires.
     private string MergeFunctionCall() => FunctionParameters.Count > 0
-        ? $"{Function}Merge({string.Join(", ", FunctionParameters)})"
-        : $"{Function}Merge()";
+        ? $"{Function}Merge({string.Join(", ", FunctionParameters)})(state)"
+        : $"{Function}Merge(state)";
 }
