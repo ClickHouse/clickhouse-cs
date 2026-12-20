@@ -1,0 +1,1 @@
+* Fixed the HTTP type-name parser accepting unbalanced parentheses: an unclosed `(`, a stray `)`, a top-level `,` or a trailing `(` now throws `FormatException` instead of storing wrong rows with no error. (#806)
