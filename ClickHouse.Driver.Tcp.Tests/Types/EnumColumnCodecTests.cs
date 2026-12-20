@@ -191,6 +191,8 @@ public class EnumColumnCodecTests
     [TestCase("B'01100001'", "a")]
     [TestCase("x'C3A9'", "é")]
     [TestCase("x'612062'", "a b")]
+    [TestCase("x'a'", "\n")]
+    [TestCase("x'6'", "\u0006")]
     public void Create_HexOrBinaryLabel_DecodesTheLiteralBytes(string literal, string expected)
     {
         var codec = (EnumColumnCodec<sbyte>)Enum8ColumnCodec.Create(TypeParser.Parse($"Enum8({literal} = 5)"));
@@ -241,7 +243,6 @@ public class EnumColumnCodecTests
         });
     }
 
-    [TestCase("x'6' = 1", TestName = "OddNumberOfHexDigits")]
     [TestCase("x'GG' = 1", TestName = "NotHexDigits")]
     [TestCase("b'011' = 1", TestName = "NotWholeBytes")]
     [TestCase("b'01200000' = 1", TestName = "NotBinaryDigits")]

@@ -198,14 +198,14 @@ internal class EnumType : ParameterizedType
         bool hex = prefix is 'x' or 'X';
         if (hex)
         {
-            if (digits.Length % 2 != 0)
-                return false;
+            // The server pads an odd number of hex digits with a leading zero, so x'a' is 0x0A.
+            var padded = digits.Length % 2 == 0 ? digits : "0" + digits;
 
-            bytes = new byte[digits.Length / 2];
+            bytes = new byte[padded.Length / 2];
             for (int i = 0; i < bytes.Length; i++)
             {
-                int high = HexValue(digits[2 * i]);
-                int low = HexValue(digits[(2 * i) + 1]);
+                int high = HexValue(padded[2 * i]);
+                int low = HexValue(padded[(2 * i) + 1]);
                 if (high < 0 || low < 0)
                     return false;
 

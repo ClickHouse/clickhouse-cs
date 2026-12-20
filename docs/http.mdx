@@ -1964,6 +1964,12 @@ Both representations are accepted on the write path in either mode — see [writ
 The Dynamic and Variant types will be converted to the corresponding type for the actual underlying type in each row.
 </Note>
 
+An enum declaration accepts a plain quoted label (`'a'`), a hexadecimal string literal (`x'61'`)
+or a binary string literal (`b'01100001'`); the latter two declare the bytes they spell. An odd
+number of hexadecimal digits is padded on the left, so `x'a'` is `0x0A`. An ordinal may be decimal,
+hexadecimal (`0x5`, `-0x5`), binary (`0b101`) or underscore-separated (`1_0`). `Enum8` ordinals
+must fit `Int8` and `Enum16` ordinals `Int16`; an out-of-range ordinal throws `FormatException`.
+
 ---
 
 #### Geometry types {#type-map-reading-geometry}

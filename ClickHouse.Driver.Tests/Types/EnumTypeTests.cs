@@ -174,6 +174,8 @@ public class EnumTypeTests
 
     [TestCase("x'C3A9'", "é")]
     [TestCase("x'612062'", "a b")]
+    [TestCase("x'a'", "\n")]
+    [TestCase("x'6'", "\u0006")]
     public void ShouldDecodeMultiByteHexLabelAsUtf8(string literal, string expected)
     {
         var type = (EnumType)TypeConverter.ParseClickHouseType($"Enum8({literal} = 1)", TypeSettings.Default);
@@ -220,7 +222,6 @@ public class EnumTypeTests
         });
     }
 
-    [TestCase("x'6' = 1", TestName = "OddNumberOfHexDigits")]
     [TestCase("x'GG' = 1", TestName = "NotHexDigits")]
     [TestCase("b'011' = 1", TestName = "NotWholeBytes")]
     [TestCase("b'01200000' = 1", TestName = "NotBinaryDigits")]

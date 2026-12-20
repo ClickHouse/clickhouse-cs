@@ -1056,6 +1056,12 @@ least 24 hours; use `TimeSpan` for the full ClickHouse range.
 
 `IEnumColumn` also exposes the declared label-to-ordinal mapping.
 
+An enum declaration accepts a plain quoted label (`'a'`), a hexadecimal string literal (`x'61'`)
+or a binary string literal (`b'01100001'`); the latter two declare the bytes they spell. An odd
+number of hexadecimal digits is padded on the left, so `x'a'` is `0x0A`. An ordinal may be decimal,
+hexadecimal (`0x5`, `-0x5`), binary (`0b101`) or underscore-separated (`1_0`). `Enum8` ordinals
+must fit `Int8` and `Enum16` ordinals `Int16`; an out-of-range ordinal throws `FormatException`.
+
 #### Other scalar types {#type-map-reading-other-scalar}
 
 | ClickHouse type | Default .NET type |
