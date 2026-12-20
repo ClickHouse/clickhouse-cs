@@ -342,6 +342,8 @@ await client.InsertBinaryAsync("my_table", columns, batch2, options);
 * The cache is scoped to the `ClickHouseClient` instance and keyed by (database, table). Different column subsets on the same table share a single cached schema.
 </Note>
 
+In a type string, a named element of a `Tuple`, `Nested` or `JSON` column may separate its name from its type with any of the six ASCII whitespace characters the server accepts: space, tab (`\t`), line feed (`\n`), carriage return (`\r`), form feed (`\f`) and vertical tab (`\v`). For example `Tuple(a\tInt8)` and `JSON(SKIP\nInt64)` are read like their space-separated forms. This applies to `ColumnTypes`, `[ClickHouseColumn(Type = ...)]` and `{name:Type}` parameters. Other whitespace characters, such as a non-breaking space, are not separators.
+
 ## ClickHouseClient {#clickhouse-client}
 
 `ClickHouseClient` is the recommended API for interacting with ClickHouse. It is thread-safe, designed for singleton use, and manages HTTP connection pooling internally.
@@ -732,6 +734,8 @@ INSERT INTO table VALUES ({val1:Int32}, {val2:Array(UInt8)})
 <Note>
 SQL 'bind' parameters are passed as HTTP URI query parameters, so using too many of them may result in a "URL too long" exception. Use `InsertBinaryAsync` for bulk data insertion to avoid this limitation.
 </Note>
+
+A named element inside a parameter's type string may separate its name from its type with any of the six ASCII whitespace characters the server accepts: space, tab, line feed, carriage return, form feed or vertical tab. For example `{p:Tuple(a\tInt8)}` and `{p:JSON(a\nInt64)}` are accepted. Other whitespace, including a non-breaking space, is not a separator.
 
 #### ADO-style `@name` placeholders {#at-style-placeholders}
 

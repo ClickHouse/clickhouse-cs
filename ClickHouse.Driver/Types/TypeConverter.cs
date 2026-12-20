@@ -254,9 +254,10 @@ internal static class TypeConverter
         if (Aliases.TryGetValue(typeName.ToUpperInvariant(), out var alias))
             return alias;
 
-        if (typeName.Contains(' '))
+        if (typeName.IndexOfWhitespace() >= 0)
         {
-            // Named element, e.g. "id Int32" in Tuple(id Int32) — strip the element name. A name
+            // Named element, e.g. "id Int32" in Tuple(id Int32) — strip the element name. The server
+            // reads a tab, a line feed, a CR, a form feed and a vertical tab as a space too. A name
             // which needs quoting is enclosed in backticks by the server and may itself contain
             // spaces, so the separator is located past the quoted identifier.
             var separator = typeName.IndexOfNameTypeSeparator();

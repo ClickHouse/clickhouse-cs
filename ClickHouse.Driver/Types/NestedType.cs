@@ -3,6 +3,7 @@ using System.Collections;
 using System.Linq;
 using ClickHouse.Driver.Formats;
 using ClickHouse.Driver.Types.Grammar;
+using ClickHouse.Driver.Utility;
 
 namespace ClickHouse.Driver.Types;
 
@@ -30,7 +31,7 @@ internal class NestedType : TupleType
 
         var name = node.Value;
 
-        var lastSpaceIndex = name.LastIndexOf(' ');
+        var lastSpaceIndex = name.LastIndexOfWhitespace();
         return lastSpaceIndex > 0 ? new SyntaxTreeNode { Value = name.Substring(lastSpaceIndex + 1) } : node;
     }
 

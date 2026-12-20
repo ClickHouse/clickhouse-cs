@@ -84,11 +84,12 @@ internal static class StringExtensions
     }
 
     /// <summary>
-    /// Finds the space separating a leading identifier from the type which follows it, as used by
-    /// named type elements (for example <c>`a b` Int64</c> in a named tuple, a Nested element or a
-    /// JSON typed path). An identifier which needs quoting is enclosed in backticks by the server
-    /// and may itself contain spaces, so the enclosed identifier is skipped before looking for the
-    /// separator.
+    /// Finds the whitespace separating a leading identifier from the type which follows it, as used
+    /// by named type elements (for example <c>`a b` Int64</c> in a named tuple, a Nested element or
+    /// a JSON typed path). A name can give a tab, a line feed, a CR, a form feed or a vertical tab
+    /// here: the server reads each of them as a space. An identifier which needs quoting is enclosed
+    /// in backticks by the server and may itself contain spaces, so the enclosed identifier is
+    /// skipped before looking for the separator.
     /// </summary>
     /// <param name="str">Element declaration, optionally prefixed with an identifier</param>
     /// <returns>Index of the separator, or -1 if there is none (including an unterminated identifier).</returns>
@@ -120,8 +121,48 @@ internal static class StringExtensions
                 return -1; // unterminated identifier
         }
 
-        return str.IndexOf(' ', i);
+        return str.IndexOfWhitespace(i);
     }
+
+    /// <summary>
+    /// Finds the first whitespace character at or after <paramref name="startIndex"/>, matching the
+    /// characters the server reads as a space.
+    /// </summary>
+    /// <param name="str">String to search.</param>
+    /// <param name="startIndex">Index to start the search from.</param>
+    /// <returns>Index of the first whitespace character, or -1 if there is none.</returns>
+    public static int IndexOfWhitespace(this string str, int startIndex = 0)
+    {
+        for (var i = startIndex; i < str.Length; i++)
+        {
+            if (IsTypeNameWhitespace(str[i]))
+                return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Finds the last whitespace character in the string, matching the characters the server reads
+    /// as a space.
+    /// </summary>
+    /// <param name="str">String to search.</param>
+    /// <returns>Index of the last whitespace character, or -1 if there is none.</returns>
+    public static int LastIndexOfWhitespace(this string str)
+    {
+        for (var i = str.Length - 1; i >= 0; i--)
+        {
+            if (IsTypeNameWhitespace(str[i]))
+                return i;
+        }
+
+        return -1;
+    }
+
+    // The server reads these six ASCII characters as whitespace in a type name. Characters
+    // such as NBSP or a full-width space are not separators and must not split a name.
+    private static bool IsTypeNameWhitespace(char c) =>
+        c is ' ' or '\t' or '\n' or '\r' or '\f' or '\v';
 
     public static string ToSnakeCase(this string str)
     {
