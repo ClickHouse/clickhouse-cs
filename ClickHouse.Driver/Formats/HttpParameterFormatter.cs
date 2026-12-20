@@ -75,6 +75,13 @@ internal static class HttpParameterFormatter
             case DecimalType dt when value is ClickHouseDecimal chd:
                 return chd.ToString(CultureInfo.InvariantCulture);
             case DecimalType dt when value is string s:
+                // ClickHouseDecimal.Parse maps an empty or whitespace-only string to Zero, which would
+                // silently send 0 for a Decimal parameter. The server rejects such a value, and .NET
+                // (Convert.ToDecimal) throws FormatException, so reject it here instead of sending 0.
+                // null/DBNull are handled before this switch and still send \N.
+                if (string.IsNullOrWhiteSpace(s))
+                    throw new ArgumentException(
+                        $"Cannot convert an empty or whitespace string to ClickHouse type {type}; an empty string is not a valid Decimal value");
                 return ClickHouseDecimal.Parse(s, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
             case DecimalType dt:
                 return Convert.ToDecimal(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
