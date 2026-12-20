@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using ClickHouse.Driver.Formats;
 using ClickHouse.Driver.Types.Grammar;
@@ -38,7 +39,7 @@ internal class EnumType : ParameterizedType
     {
         var parameters = node.ChildNodes
             .Select(cn => cn.Value)
-            .Select(ParseEnumMember)
+            .Select(value => ParseEnumMember(value, node.ToString()))
             .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
 
         string typeName = TypeConverter.ExtractTypeName(node);
@@ -83,22 +84,70 @@ internal class EnumType : ParameterizedType
 
     public override void Write(ExtendedBinaryWriter writer, object value) => throw new NotImplementedException();
 
-    private static KeyValuePair<string, int> ParseEnumMember(string value)
+    // A member must be one quoted label followed by '=' and a decimal integer. The server rejects anything else
+    // (Code 62 SYNTAX_ERROR), so a label with text before or after the closing quote, or a backticked identifier,
+    // is not a member.
+    private static KeyValuePair<string, int> ParseEnumMember(string value, string declaration)
     {
-        var separatorIndex = value.LastIndexOf('=');
-        if (separatorIndex < 0)
-            throw new FormatException($"Invalid enum member definition: {value}");
-
-        var rawLabel = value[..separatorIndex].Trim();
-        var rawValue = value[(separatorIndex + 1)..].Trim();
-
-        if (rawLabel.Length >= 2 && rawLabel[0] == '\'' && rawLabel[^1] == '\'')
+        var member = value.Trim();
+        if (member.Length == 0 || member[0] != '\'')
         {
-            rawLabel = rawLabel[1..^1];
+            throw new FormatException($"Invalid enum member definition in {declaration}: {value}");
         }
 
-        return new KeyValuePair<string, int>(
-            Regex.Unescape(rawLabel),
-            Convert.ToInt32(rawValue, CultureInfo.InvariantCulture));
+        var label = new StringBuilder();
+        var i = 1;
+        while (true)
+        {
+            if (i >= member.Length)
+            {
+                throw new FormatException($"Invalid enum member definition in {declaration}: {value}");
+            }
+
+            var c = member[i];
+            if (c == '\\' && i + 1 < member.Length)
+            {
+                // Keep the escape sequence for Regex.Unescape below.
+                label.Append(c).Append(member[i + 1]);
+                i += 2;
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                if (i + 1 < member.Length && member[i + 1] == '\'')
+                {
+                    // A doubled quote is one quote, as on the server.
+                    label.Append('\'');
+                    i += 2;
+                    continue;
+                }
+
+                i++;
+                break;
+            }
+
+            label.Append(c);
+            i++;
+        }
+
+        while (i < member.Length && char.IsWhiteSpace(member[i]))
+        {
+            i++;
+        }
+
+        if (i >= member.Length || member[i] != '=')
+        {
+            throw new FormatException($"Invalid enum member definition in {declaration}: {value}");
+        }
+
+        var rawValue = member[(i + 1)..].Trim();
+        if (rawValue.Length == 0
+            || !int.TryParse(rawValue, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var ordinal))
+        {
+            throw new FormatException($"Invalid enum member definition in {declaration}: {value}");
+        }
+
+        return new KeyValuePair<string, int>(Regex.Unescape(label.ToString()), ordinal);
     }
 }
