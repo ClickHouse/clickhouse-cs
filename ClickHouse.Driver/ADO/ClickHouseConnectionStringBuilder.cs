@@ -319,11 +319,17 @@ public class ClickHouseConnectionStringBuilder : DbConnectionStringBuilder
             AcceptEncoding = settings.AcceptEncoding,
         };
 
-        // Add custom settings with the set_ prefix
+        // Add custom settings with the set_ prefix.
+        // DbConnectionStringBuilder accepts only strings: its object indexer casts the value to
+        // IConvertible and throws ArgumentException for Guid, TimeSpan, DateTimeOffset, arrays and
+        // application classes. Format the value exactly as ClickHouseUriBuilder sends it instead.
         const string customSettingPrefix = "set_";
         foreach (var kvp in settings.CustomSettings)
         {
-            builder[customSettingPrefix + kvp.Key] = kvp.Value;
+            var value = kvp.Value;
+            builder[customSettingPrefix + kvp.Key] = value is null
+                ? null
+                : Convert.ToString(value, CultureInfo.InvariantCulture);
         }
 
         return builder;

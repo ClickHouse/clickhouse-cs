@@ -1,5 +1,9 @@
 ﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using ClickHouse.Driver.ADO;
+using ClickHouse.Driver.Diagnostic;
 using NUnit.Framework;
 
 namespace ClickHouse.Driver.Tests.ADO;
@@ -252,5 +256,116 @@ public class ConnectionStringBuilderTests
         var restoredSettings = builder.ToSettings();
 
         Assert.That(restoredSettings.Roles, Is.EqualTo(originalSettings.Roles));
+    }
+
+    public sealed class CustomSettingValue
+    {
+        public override string ToString() => "custom-value";
+    }
+
+    [Test]
+    public void FromSettings_WithNonConvertibleCustomSettings_ShouldFormatValuesAsTheUriBuilderDoes()
+    {
+        var guid = Guid.Parse("12345678-1234-1234-1234-123456789abc");
+        var timeSpan = new TimeSpan(1, 2, 3, 4);
+        var dateTimeOffset = new DateTimeOffset(2026, 12, 20, 10, 11, 12, TimeSpan.FromHours(2));
+        var array = new[] { 1, 2, 3 };
+        var custom = new CustomSettingValue();
+        var settings = new ClickHouseClientSettings("Host=localhost;Port=8123")
+        {
+            CustomSettings = new Dictionary<string, object>
+            {
+                ["guid_setting"] = guid,
+                ["timespan_setting"] = timeSpan,
+                ["dto_setting"] = dateTimeOffset,
+                ["array_setting"] = array,
+                ["custom_setting"] = custom,
+            },
+        };
+
+        var builder = ClickHouseConnectionStringBuilder.FromSettings(settings);
+        var connectionString = new ClickHouseConnection(settings).ConnectionString;
+        var dataSourceConnectionString = new ClickHouseDataSource(settings).ConnectionString;
+        var roundTripped = builder.ToSettings();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(builder["set_guid_setting"], Is.EqualTo(Convert.ToString(guid, CultureInfo.InvariantCulture)));
+            Assert.That(builder["set_timespan_setting"], Is.EqualTo(Convert.ToString(timeSpan, CultureInfo.InvariantCulture)));
+            Assert.That(builder["set_dto_setting"], Is.EqualTo(Convert.ToString(dateTimeOffset, CultureInfo.InvariantCulture)));
+            Assert.That(builder["set_array_setting"], Is.EqualTo(Convert.ToString(array, CultureInfo.InvariantCulture)));
+            Assert.That(builder["set_custom_setting"], Is.EqualTo("custom-value"));
+            Assert.That(connectionString, Does.Contain("set_guid_setting=" + guid.ToString()));
+            Assert.That(dataSourceConnectionString, Does.Contain("set_guid_setting=" + guid.ToString()));
+            Assert.That(roundTripped.CustomSettings["guid_setting"], Is.EqualTo(guid.ToString()));
+            Assert.That(roundTripped.CustomSettings["timespan_setting"], Is.EqualTo(timeSpan.ToString()));
+            Assert.That(roundTripped.CustomSettings["dto_setting"], Is.EqualTo(Convert.ToString(dateTimeOffset, CultureInfo.InvariantCulture)));
+            Assert.That(roundTripped.CustomSettings["array_setting"], Is.EqualTo(array.ToString()));
+            Assert.That(roundTripped.CustomSettings["custom_setting"], Is.EqualTo("custom-value"));
+        });
+    }
+
+    [Test]
+    public void FromSettings_WithConvertibleCustomSettings_ShouldKeepExistingText()
+    {
+        var dateTime = new DateTime(2026, 12, 20, 10, 11, 12, DateTimeKind.Utc);
+        var settings = new ClickHouseClientSettings("Host=localhost")
+        {
+            CustomSettings = new Dictionary<string, object>
+            {
+                ["string_setting"] = "text",
+                ["int_setting"] = 42,
+                ["bool_setting"] = true,
+                ["datetime_setting"] = dateTime,
+            },
+        };
+
+        var builder = ClickHouseConnectionStringBuilder.FromSettings(settings);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(builder["set_string_setting"], Is.EqualTo("text"));
+            Assert.That(builder["set_int_setting"], Is.EqualTo("42"));
+            Assert.That(builder["set_bool_setting"], Is.EqualTo("True"));
+            Assert.That(builder["set_datetime_setting"], Is.EqualTo(Convert.ToString(dateTime, CultureInfo.InvariantCulture)));
+        });
+    }
+
+    [Test]
+    public void FromSettings_WithNullCustomSetting_ShouldNotAddTheKey()
+    {
+        var settings = new ClickHouseClientSettings("Host=localhost")
+        {
+            CustomSettings = new Dictionary<string, object> { ["null_setting"] = null },
+        };
+
+        var builder = ClickHouseConnectionStringBuilder.FromSettings(settings);
+
+        Assert.That(builder.ContainsKey("set_null_setting"), Is.False);
+    }
+
+    [Test]
+    public void StartActivity_WithNonConvertibleCustomSetting_ShouldSetConnectionStringTag()
+    {
+        var guid = Guid.Parse("12345678-1234-1234-1234-123456789abc");
+        var settings = new ClickHouseClientSettings("Host=localhost;Port=8123")
+        {
+            CustomSettings = new Dictionary<string, object> { ["log_comment"] = guid },
+        };
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = s => s.Name == "ClickHouse.Driver",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+        using var client = new ClickHouseClient(settings);
+
+        using var activity = client.StartActivity("test");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(activity, Is.Not.Null);
+            Assert.That(activity.GetTagItem("db.connection_string") as string, Does.Contain("set_log_comment=" + guid.ToString()));
+        });
     }
 }
