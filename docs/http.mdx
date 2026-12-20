@@ -2171,6 +2171,8 @@ client.RegisterJsonSerializationType<MyPocoType>();
 
 When a JSON column has type hints (e.g., `JSON(id UInt64, price Decimal128(2))`), the driver uses these hints to serialize values with full type fidelity. This preserves precision for types like `UInt64`, `Decimal`, `UUID`, and `DateTime64` that would otherwise lose precision when serialized as generic JSON.
 
+A quoted typed path in `ColumnTypes` or a `JSON(...)` declaration follows SQL identifier quoting rules. Write a backtick inside the path as two backticks: `JSON(`a``b` Int64)` declares the path ``a`b``. This matches a property mapped with `[ClickHouseJsonPath("a`b")]` in `JsonWriteMode.Binary`; the server's backslash escape (`JSON(`a\`b` Int64)`) also resolves to the same path.
+
 ##### POCO serialization {#json-poco-serialization}
 
 POCOs can be written to JSON columns in two ways depending on the `JsonWriteMode`:
