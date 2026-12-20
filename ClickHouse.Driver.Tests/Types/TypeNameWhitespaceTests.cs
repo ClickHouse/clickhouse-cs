@@ -99,4 +99,39 @@ public class TypeNameWhitespaceTests
         var enum8 = TypeConverter.ParseClickHouseType("Enum8('a'\t=\t1, 'b'\r=\f2)", TypeSettings.Default);
         Assert.That(enum8, Is.InstanceOf<Enum8Type>());
     }
+
+    [Test]
+    [TestCase("\t")]
+    [TestCase("\n")]
+    [TestCase("\r")]
+    [TestCase("\f")]
+    [TestCase("\v")]
+    public void ShouldTreatSkipDirective_AsSetting_WhenFollowedByAnySupportedWhitespace(string separator)
+    {
+        var type = (JsonType)TypeConverter.ParseClickHouseType(
+            $"JSON(max_dynamic_paths=8, SKIP{separator}Int64)", TypeSettings.Default);
+
+        Assert.That(type.HintedTypes, Is.Empty);
+    }
+
+    [Test]
+    public void ShouldTreatSkipDirectiveWithASpace_AsSetting()
+    {
+        var type = (JsonType)TypeConverter.ParseClickHouseType(
+            "JSON(SKIP Int64)", TypeSettings.Default);
+
+        Assert.That(type.HintedTypes, Is.Empty);
+    }
+
+    [Test]
+    public void ShouldNotSplitAName_AtNonAsciiWhitespace()
+    {
+        // NBSP and the full-width space are not separators the server accepts.
+        Assert.That(
+            () => TypeConverter.ParseClickHouseType("Tuple(a\u00A0Int8)", TypeSettings.Default),
+            Throws.InstanceOf<System.ArgumentException>());
+        Assert.That(
+            () => TypeConverter.ParseClickHouseType("Tuple(a\u3000Int8)", TypeSettings.Default),
+            Throws.InstanceOf<System.ArgumentException>());
+    }
 }

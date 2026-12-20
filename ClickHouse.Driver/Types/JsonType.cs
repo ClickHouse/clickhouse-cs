@@ -279,7 +279,18 @@ internal class JsonType : ParameterizedType
     private static bool IsJsonSetting(string value) =>
         IsAssignment(value, "max_dynamic_paths")
         || IsAssignment(value, "max_dynamic_types")
-        || value.StartsWith("skip ", StringComparison.OrdinalIgnoreCase);
+        || IsSkip(value);
+
+    private static bool IsSkip(string value)
+    {
+        const string skip = "skip";
+        if (value.Length <= skip.Length || !value.StartsWith(skip, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        // The server reads a space, tab, LF, CR, FF or VT as whitespace after the SKIP keyword.
+        var separator = value[skip.Length];
+        return separator is ' ' or '\t' or '\n' or '\r' or '\f' or '\v';
+    }
 
     private static bool IsAssignment(string value, string settingName)
     {

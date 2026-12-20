@@ -135,7 +135,7 @@ internal static class StringExtensions
     {
         for (var i = startIndex; i < str.Length; i++)
         {
-            if (char.IsWhiteSpace(str[i]))
+            if (IsTypeNameWhitespace(str[i]))
                 return i;
         }
 
@@ -152,12 +152,17 @@ internal static class StringExtensions
     {
         for (var i = str.Length - 1; i >= 0; i--)
         {
-            if (char.IsWhiteSpace(str[i]))
+            if (IsTypeNameWhitespace(str[i]))
                 return i;
         }
 
         return -1;
     }
+
+    // The server reads these six ASCII characters as whitespace in a type name. Characters
+    // such as NBSP or a full-width space are not separators and must not split a name.
+    private static bool IsTypeNameWhitespace(char c) =>
+        c is ' ' or '\t' or '\n' or '\r' or '\f' or '\v';
 
     public static string ToSnakeCase(this string str)
     {
