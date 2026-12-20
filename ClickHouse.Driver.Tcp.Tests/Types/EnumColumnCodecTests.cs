@@ -27,6 +27,54 @@ public class EnumColumnCodecTests
     public void Create_Enum8_OrdinalOutOfRange_Throws()
         => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse("Enum8('a' = 128)")));
 
+    // The server reads a doubled separator '==' as a single '=': Enum8('a' = 1, 'b' == 3) is stored as
+    // Enum8('a' = 1, 'b' = 3). The parser must do the same and record the bare label 'b' with ordinal 3.
+    [Test]
+    public void Create_Enum8_DoubledSeparator_ParsesBareLabelAndOrdinal()
+    {
+        var codec = (EnumColumnCodec<sbyte>)Enum8ColumnCodec.Create(TypeParser.Parse("Enum8('a' = 1, 'b' == 3)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(codec.LabelToOrdinal["b"], Is.EqualTo((sbyte)3));
+            Assert.That(codec.OrdinalToLabel[(sbyte)3], Is.EqualTo("b"));
+            Assert.That(codec.LabelToOrdinal["a"], Is.EqualTo((sbyte)1));
+        });
+    }
+
+    [Test]
+    public void Create_Enum8_DoubledSeparatorNullableInner_Parses()
+    {
+        var codec = (EnumColumnCodec<sbyte>)Enum8ColumnCodec.Create(TypeParser.Parse("Nullable(Enum8('a' = 1, 'b' == 3))").Arguments[0]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(codec.LabelToOrdinal["b"], Is.EqualTo((sbyte)3));
+            Assert.That(codec.OrdinalToLabel[(sbyte)3], Is.EqualTo("b"));
+        });
+    }
+
+    // The server rejects a run of three or more '=' characters and a '= =' pair with whitespace between
+    // them (SYNTAX_ERROR), so the parser must reject them too.
+    [Test]
+    [TestCase("Enum8('b' === 3)")]
+    [TestCase("Enum8('b' = = 3)")]
+    public void Create_SeparatorTheServerRejects_Throws(string typeString)
+        => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse(typeString)));
+
+    // A single '=' separator and a label that itself contains '=' must keep working.
+    [Test]
+    public void Create_SingleSeparatorAndLabelWithEquals_Parses()
+    {
+        var codec = (EnumColumnCodec<sbyte>)Enum8ColumnCodec.Create(TypeParser.Parse("Enum8('a=b' = 1, 'plain' == 2)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(codec.LabelToOrdinal["a=b"], Is.EqualTo((sbyte)1));
+            Assert.That(codec.LabelToOrdinal["plain"], Is.EqualTo((sbyte)2));
+        });
+    }
+
     [Test]
     public void Create_Enum8_NoMembers_Throws()
         => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse("Enum8()")));

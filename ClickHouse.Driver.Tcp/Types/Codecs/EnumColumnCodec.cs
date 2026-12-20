@@ -242,7 +242,26 @@ internal static class EnumColumnCodec
             throw new FormatException($"Malformed enum member '{token}' in type '{node}': expected '= ordinal' after the label.");
         }
 
-        string ordinalText = rest.Substring(1).Trim();
+        // The server normalizes a doubled separator to a single one: it reads 'b' == 3 as 'b' = 3.
+        // Accept the same form, but reject a run of three or more '=' characters and a '= =' pair with
+        // whitespace between them, which the server rejects with SYNTAX_ERROR.
+        int separatorLength = 1;
+        while (separatorLength < rest.Length && rest[separatorLength] == '=')
+        {
+            separatorLength++;
+        }
+
+        if (separatorLength > 2)
+        {
+            throw new FormatException($"Malformed enum member '{token}' in type '{node}': the server rejects a '===' separator.");
+        }
+
+        string ordinalText = rest.Substring(separatorLength).Trim();
+        if (ordinalText.Length > 0 && ordinalText[0] == '=')
+        {
+            throw new FormatException($"Malformed enum member '{token}' in type '{node}': the server rejects a '= =' separator.");
+        }
+
         if (!long.TryParse(ordinalText, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long ordinal))
         {
             throw new FormatException($"Malformed enum member '{token}' in type '{node}': '{ordinalText}' is not a valid ordinal.");

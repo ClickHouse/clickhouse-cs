@@ -107,6 +107,48 @@ public class EnumTypeTests
         Assert.That(type.Lookup(1), Is.EqualTo("a=b"));
     }
 
+    // The server reads a doubled separator '==' as a single '=': Enum8('a' = 1, 'b' == 3) is stored as
+    // Enum8('a' = 1, 'b' = 3). The parser must do the same and hand back the bare label 'b', not "'b' =".
+    [Test]
+    [TestCase("Enum8('a' = 1, 'b' == 3)", "b", 3)]
+    [TestCase("Enum16('x' = -1, 'y' == -2)", "y", -2)]
+    [TestCase("Enum('a' == 1)", "a", 1)]
+    [TestCase("Nullable(Enum8('a' = 1, 'b' == 3))", "b", 3)]
+    public void ShouldTreatDoubledSeparatorAsSingleEquals(string typeString, string label, int ordinal)
+    {
+        var parsed = TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default);
+        var type = (EnumType)(parsed is NullableType nullable ? nullable.UnderlyingType : parsed);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(type.Lookup(label), Is.EqualTo(ordinal));
+            Assert.That(type.Lookup(ordinal), Is.EqualTo(label));
+        });
+    }
+
+    // The server rejects a run of three or more '=' characters and a '= =' pair with whitespace between
+    // them (SYNTAX_ERROR), so the parser must reject them too rather than accept a malformed label.
+    [Test]
+    [TestCase("Enum8('b' === 3)")]
+    [TestCase("Enum8('b' = = 3)")]
+    public void ShouldRejectThreeEqualsOrSpacedSeparator(string typeString)
+    {
+        Assert.Throws<FormatException>(() => TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default));
+    }
+
+    // A single '=' separator and a label that itself contains '=' must keep working.
+    [Test]
+    public void ShouldKeepSingleSeparatorAndLabelWithEquals()
+    {
+        var type = (EnumType)TypeConverter.ParseClickHouseType("Enum8('a=b' = 1, 'plain' == 2)", TypeSettings.Default);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(type.Lookup("a=b"), Is.EqualTo(1));
+            Assert.That(type.Lookup("plain"), Is.EqualTo(2));
+        });
+    }
+
     [Test]
     public void ToString_WithEscapedEnumLabels_ReturnsParseableTypeDeclaration()
     {

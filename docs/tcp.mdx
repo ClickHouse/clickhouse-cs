@@ -1219,6 +1219,9 @@ column timezone, or in the session timezone when the column does not declare one
 
 An unknown label is rejected before data is sent.
 
+Enum type strings follow the server's separator rules: `==` acts as `=` and gives the label
+after it. A run of three or more `=` characters, and `= =` with whitespace between, are rejected.
+
 #### Other scalar types {#type-map-writing-other-scalar}
 
 | ClickHouse type | Accepted .NET type |

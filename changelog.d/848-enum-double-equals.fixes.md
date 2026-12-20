@@ -1,0 +1,1 @@
+* Fixed parsing of an `Enum` type whose member uses a doubled `==` separator (which the server reads as `=`). The HTTP and TCP clients now read `'b' == 3` as the label `b` with ordinal `3`, matching the server, instead of returning a quoted label over HTTP or throwing a `FormatException` over TCP. The `===` and `= =` forms remain rejected, as on the server. (#848)

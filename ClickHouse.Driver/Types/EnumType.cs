@@ -85,12 +85,26 @@ internal class EnumType : ParameterizedType
 
     private static KeyValuePair<string, int> ParseEnumMember(string value)
     {
-        var separatorIndex = value.LastIndexOf('=');
+        var trimmed = value.Trim();
+        var separatorIndex = trimmed.LastIndexOf('=');
         if (separatorIndex < 0)
             throw new FormatException($"Invalid enum member definition: {value}");
 
-        var rawLabel = value[..separatorIndex].Trim();
-        var rawValue = value[(separatorIndex + 1)..].Trim();
+        // The server normalizes a doubled separator to a single one: it reads 'b' == 3 as 'b' = 3.
+        // Accept the same form, but reject a run of three or more '=' characters and a '= =' pair with
+        // whitespace between them, which the server rejects with SYNTAX_ERROR.
+        var runStart = separatorIndex;
+        while (runStart > 0 && trimmed[runStart - 1] == '=')
+            runStart--;
+
+        if (separatorIndex - runStart + 1 > 2)
+            throw new FormatException($"Invalid enum member definition: {value}");
+
+        var rawLabel = trimmed[..runStart].Trim();
+        if (rawLabel.EndsWith("=", StringComparison.Ordinal))
+            throw new FormatException($"Invalid enum member definition: {value}");
+
+        var rawValue = trimmed[(separatorIndex + 1)..].Trim();
 
         if (rawLabel.Length >= 2 && rawLabel[0] == '\'' && rawLabel[^1] == '\'')
         {
