@@ -33,6 +33,11 @@ public class TcpParameterFormatterTests
 
         // A composite writes null as the literal the server reads inside one, and prints it back as NULL.
         yield return new TestCaseData(new int?[] { 1, null, 3 }, "Array(Nullable(Int32))").Returns("[1,null,3]").SetName("Array with a null element");
+
+        // Issue #851: the server accepts a trailing comma in a type's arguments, so a parameter declared with
+        // the type of the column's own DDL must format the same way.
+        yield return new TestCaseData(new sbyte[] { 1, 2 }, "Array(Int8,)").Returns("[1,2]").SetName("Array type with a trailing comma");
+        yield return new TestCaseData(new sbyte[] { 1, 2 }, "Array(Int8, )").Returns("[1,2]").SetName("Array type with a spaced trailing comma");
     }
 
     [TestCaseSource(nameof(SqlTextCases))]

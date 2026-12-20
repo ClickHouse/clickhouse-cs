@@ -88,6 +88,15 @@ internal static class TypeParser
             {
                 throw new FormatException($"Malformed type string '{original}': expected ',' or ')', found '{separator}'.");
             }
+
+            // A ')' right after a ',' is a trailing comma: the server accepts and drops it
+            // (ClickHouse/ClickHouse#59119). A missing element (",," or "(,") still parses as a
+            // name and fails in ParseNode, so real malformed input keeps throwing.
+            if (position < tokens.Count && tokens[position] == ")")
+            {
+                position++;
+                break;
+            }
         }
 
         return new TypeNode(name, arguments);
