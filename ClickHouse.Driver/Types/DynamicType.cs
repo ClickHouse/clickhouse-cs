@@ -43,6 +43,8 @@ internal class DynamicType : ClickHouseType
             inferredType = TypeConverter.InferDecimalType(chd);
         else if (value is decimal dec)
             inferredType = TypeConverter.InferDecimalType(dec); // implicit decimal -> ClickHouseDecimal
+        else if (TypeConverter.IsTupleType(value.GetType()))
+            inferredType = TypeConverter.ToClickHouseType(value);
         else
             inferredType = GetCachedInferredType(value.GetType());
 

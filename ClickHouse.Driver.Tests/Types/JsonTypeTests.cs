@@ -2315,7 +2315,7 @@ public class JsonTypeTests : AbstractConnectionTestFixture
     private static async Task<string[]> ReadPairAsync(ClickHouseClient binaryClient, string table)
     {
         using var reader = await binaryClient.ExecuteReaderAsync(
-            $@"SELECT toString(JSONAllPathsWithTypes(data)), dynamicType(data.Pair), toJSONString(data)
+            $@"SELECT toString(JSONAllPathsWithTypes(data)), toString(JSONAllPathsWithTypes(data)['Pair']), toJSONString(data)
                 FROM {table}");
         ClassicAssert.IsTrue(reader.Read());
         return [reader.GetString(0), reader.GetString(1), reader.GetString(2)];
@@ -2408,7 +2408,7 @@ public class JsonTypeTests : AbstractConnectionTestFixture
         using var reader = await binaryClient.ExecuteReaderAsync(
             $@"SELECT toString(JSONAllPathsWithTypes(data)), toJSONString(data)
                 FROM {targetTable}
-                ORDER BY JSONHas(data, 'Pair') DESC");
+                ORDER BY JSONHas(toJSONString(data), 'Pair') DESC");
         ClassicAssert.IsTrue(reader.Read());
         Assert.That(reader.GetString(0), Is.EqualTo("{'Pair':'Tuple(Int32, String)'}"));
         Assert.That(reader.GetString(1), Is.EqualTo("{\"Pair\":[42,\"a\"]}"));
@@ -2437,7 +2437,8 @@ public class JsonTypeTests : AbstractConnectionTestFixture
         var stored = await ReadPairAsync(binaryClient, targetTable);
         Assert.That(stored[0], Does.Contain("'Pair'"));
         Assert.That(stored[0], Does.Not.Contain("Item"), "element types do not change the tuple shape");
-        Assert.That(stored[1], Does.StartWith("Tuple(Decimal"));
+        Assert.That(stored[1], Is.EqualTo("Tuple(Decimal32(8), Decimal32(8))"));
+        Assert.That(stored[2], Is.EqualTo("{\"Pair\":[1.5,2.25]}"));
     }
 
     [Test]

@@ -408,6 +408,12 @@ internal static class TypeConverter
             || value is DateTimeOffset)
             return new DateTimeType { TimeZone = NodaTime.DateTimeZone.Utc };
 
+        if (value is ClickHouseDecimal clickHouseDecimal)
+            return InferDecimalType(clickHouseDecimal);
+
+        if (value is decimal dec)
+            return InferDecimalType(dec);
+
         var type = value.GetType();
 
         // 2. Collection handling: peek at the first element so value-based inference propagates
