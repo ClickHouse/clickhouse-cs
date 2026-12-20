@@ -1381,6 +1381,12 @@ public class ResolveTimezoneParseTests
     [TestCase(@"'Europe\eBerlin'", "Europe\u001BBerlin")]
     [TestCase(@"'Europe\zBerlin'", @"Europe\zBerlin")]
     [TestCase(@"'Europe\\Berlin'", @"Europe\Berlin")]
+    [TestCase(@"'a\=b'", "a=b")]
+    [TestCase("'a\\\tb'", "a\tb")]
+    [TestCase(@"'a\x01b'", "a\u0001b")]
+    [TestCase(@"'caf\xC3\xA9'", "café")]
+    [TestCase(@"'\xE4\xB8\xAD'", "中")]
+    [TestCase(@"'\xC3'", "\uFFFD")]
     public void UnquoteStringLiteral_DecodesEscapesLikeTheServer(string raw, string expected)
     {
         Assert.That(raw.UnquoteStringLiteral(), Is.EqualTo(expected));

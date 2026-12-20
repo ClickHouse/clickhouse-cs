@@ -79,7 +79,8 @@ internal static class StringExtensions
     /// <summary>
     /// Decodes the escape sequences in the body of a ClickHouse quoted string literal or quoted
     /// identifier, using the server's rules: standard escapes decode, <c>\N</c> adds nothing,
-    /// and an escape the server does not define keeps its backslash.
+    /// <c>\=</c> and a backslash before a control character decode to that character, and any
+    /// other escape the server does not define keeps its backslash.
     /// </summary>
     /// <param name="str">Quoted text without its enclosing quotes</param>
     /// <returns>Decoded text</returns>
@@ -89,16 +90,30 @@ internal static class StringExtensions
             return str;
 
         var builder = new StringBuilder(str.Length);
+        var bytes = new System.Collections.Generic.List<byte>();
         for (var i = 0; i < str.Length; i++)
         {
             var c = str[i];
             if (c != '\\' || i == str.Length - 1)
             {
+                AppendPendingBytes(builder, bytes);
                 builder.Append(c);
                 continue;
             }
 
             c = str[++i];
+            if (c == 'x' && i + 2 < str.Length && TryHexDigit(str[i + 1], out int high) && TryHexDigit(str[i + 2], out int low))
+            {
+                // The server reads consecutive \xHH escapes as a byte string. Collect the
+                // bytes and decode them as UTF-8 once the run ends, so \xC3\xA9 becomes é
+                // instead of two Latin-1 characters.
+                bytes.Add((byte)((high << 4) | low));
+                i += 2;
+                continue;
+            }
+
+            AppendPendingBytes(builder, bytes);
+
             switch (c)
             {
                 case 'a': builder.Append('\a'); break;
@@ -111,25 +126,36 @@ internal static class StringExtensions
                 case 'v': builder.Append('\v'); break;
                 case '0': builder.Append('\0'); break;
                 case 'N': break; // The server reads \N as nothing.
-                case 'x' when i + 2 < str.Length && TryHexDigit(str[i + 1], out int high) && TryHexDigit(str[i + 2], out int low):
-                    builder.Append((char)((high << 4) | low));
-                    i += 2;
-                    break;
                 case '\\':
                 case '\'':
                 case '"':
                 case '`':
                 case '/':
+                case '=':
                     builder.Append(c);
                     break;
                 default:
-                    // An escape the server does not define keeps its backslash.
-                    builder.Append('\\').Append(c);
+                    // The server keeps the backslash only for an escape it does not define;
+                    // \= and a backslash before a control character decode to that character.
+                    if (char.IsControl(c))
+                        builder.Append(c);
+                    else
+                        builder.Append('\\').Append(c);
                     break;
             }
         }
 
+        AppendPendingBytes(builder, bytes);
         return builder.ToString();
+    }
+
+    private static void AppendPendingBytes(StringBuilder builder, System.Collections.Generic.List<byte> bytes)
+    {
+        if (bytes.Count == 0)
+            return;
+
+        builder.Append(Encoding.UTF8.GetString(bytes.ToArray()));
+        bytes.Clear();
     }
 
     private static bool TryHexDigit(char c, out int value)
