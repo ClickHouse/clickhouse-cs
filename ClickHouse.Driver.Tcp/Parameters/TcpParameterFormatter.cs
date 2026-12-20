@@ -96,6 +96,10 @@ internal static class TcpParameterFormatter
         // Canonicalize aliases and casing at every nesting level.
         string name = ColumnCodecRegistry.Default.TryCanonicalName(type.Name, out string registered) ? registered : type.Name;
 
+        // DateTime(P[, tz]) stands for DateTime64(P[, tz]) and Time(P) for Time64(P); P = 0 stays the
+        // whole-second type the server reads it as. Dispatch on the 64-bit name so the fraction survives.
+        name = ResolvePrecisionAlias(type, name);
+
         if (Array.IndexOf(IntegerTypeNames, name) >= 0
             || Array.IndexOf(FloatTypeNames, name) >= 0
             || Array.IndexOf(IntervalTypeNames, name) >= 0)
@@ -362,13 +366,33 @@ internal static class TcpParameterFormatter
 
     private static string FormatDateTime64(TypeNode type, object value)
     {
+        int scale = ScaleOf(type, defaultScale: 3);
+        const string format = "yyyy-MM-dd HH:mm:ss.fffffff";
+
         if (value is DateTime { Kind: DateTimeKind.Unspecified } unspecified)
         {
-            return unspecified.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture);
+            return TrimFraction(unspecified.ToString(format, CultureInfo.InvariantCulture), scale);
         }
 
         DateTime local = InTargetTimezone(ToOffset(value), RequireDeclaredTimezone(type, value));
-        return local.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture);
+        return TrimFraction(local.ToString(format, CultureInfo.InvariantCulture), scale);
+    }
+
+    private static string TrimFraction(string text, int scale)
+    {
+        int point = text.IndexOf('.');
+        if (scale == 0)
+        {
+            return text.Substring(0, point);
+        }
+
+        const int availableDigits = 7;
+        if (scale <= availableDigits)
+        {
+            return text.Substring(0, point + 1 + scale);
+        }
+
+        return text + new string('0', scale - availableDigits);
     }
 
     /// <summary>
@@ -418,9 +442,9 @@ internal static class TcpParameterFormatter
             ? DateTimeZones.UnquoteTimezone(type.Arguments[^1])
             : null;
 
-        // A DateTime64 precision digit is not a timezone.
+        // A DateTime64 precision (which may carry a leading sign) is not a timezone.
         return declared is not null
-            && int.TryParse(declared, NumberStyles.None, CultureInfo.InvariantCulture, out _)
+            && int.TryParse(declared, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)
                 ? null
                 : declared;
     }
@@ -614,11 +638,52 @@ internal static class TcpParameterFormatter
         return negative ? "-" + text : text;
     }
 
+    /// <summary>
+    /// Maps a <c>DateTime</c>/<c>Time</c> name carrying an integer precision argument to the 64-bit type the
+    /// server reads it as, so <c>DateTime(P)</c> and <c>Time(P)</c> keep their fractional seconds.
+    /// </summary>
+    /// <param name="type">The parsed type.</param>
+    /// <param name="name">The canonical base name.</param>
+    /// <returns><c>DateTime64</c>/<c>Time64</c> for P &gt; 0, otherwise <paramref name="name"/> unchanged.</returns>
+    /// <exception cref="FormatException">The precision is outside 0..9.</exception>
+    private static string ResolvePrecisionAlias(TypeNode type, string name)
+    {
+        if (name is not ("DateTime" or "Time")
+            || type.Arguments.Count == 0
+            || !int.TryParse(type.Arguments[0].Name, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int precision))
+        {
+            return name;
+        }
+
+        if (precision < 0 || precision > 9)
+        {
+            throw new FormatException($"{name} precision {precision} is out of the supported range 0..9.");
+        }
+
+        // P = 0 is the whole-second type: DateTime(0) is DateTime and Time(0) is Time.
+        if (precision == 0)
+        {
+            return name;
+        }
+
+        return name == "DateTime" ? "DateTime64" : "Time64";
+    }
+
     private static int ScaleOf(TypeNode type, int defaultScale)
-        => type.Arguments.Count > 0
-            && int.TryParse(type.Arguments[0].Name, NumberStyles.None, CultureInfo.InvariantCulture, out int scale)
-            ? scale
-            : defaultScale;
+    {
+        if (type.Arguments.Count == 0
+            || !int.TryParse(type.Arguments[0].Name, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int scale))
+        {
+            return defaultScale;
+        }
+
+        if (scale < 0 || scale > 9)
+        {
+            throw new FormatException($"{type.Name} precision {scale} is out of the supported range 0..9.");
+        }
+
+        return scale;
+    }
 
     private static string QuoteIfNeeded(string value, bool quote) => quote ? value.QuoteSingle() : value;
 }

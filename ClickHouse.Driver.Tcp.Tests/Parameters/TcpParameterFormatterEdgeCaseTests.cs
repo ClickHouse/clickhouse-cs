@@ -308,6 +308,8 @@ public class TcpParameterFormatterEdgeCaseTests
             .SetName("DateTimeOffset");
         yield return new TestCaseData(new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc), "DateTime64(3)")
             .SetName("DateTime64, whose digit is a precision and not a timezone");
+        yield return new TestCaseData(new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc), "DateTime64(+3)")
+            .SetName("DateTime64, whose signed digit is a precision and not a timezone");
         yield return new TestCaseData(new[] { new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc) }, "Array(DateTime)")
             .SetName("Inside a composite");
         yield return new TestCaseData(new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc), "Nullable(DateTime)")
@@ -334,6 +336,7 @@ public class TcpParameterFormatterEdgeCaseTests
     [TestCase("DateTime64(3)", "DateTime64(3, 'UTC')", TestName = "Scale three")]
     [TestCase("DateTime64(9)", "DateTime64(9, 'UTC')", TestName = "Scale nine")]
     [TestCase("DateTime64(0)", "DateTime64(0, 'UTC')", TestName = "Scale zero")]
+    [TestCase("DateTime64(+3)", "DateTime64(3, 'UTC')", TestName = "Signed scale")]
     [TestCase("DateTime64", "DateTime64(3, 'UTC')", TestName = "No scale takes the server default")]
     public void FormatSqlText_InstantForADateTime64WithNoTimezone_SuggestsTheDeclaredScaleAndATimezone(
         string typeName, string suggestion)
@@ -445,6 +448,22 @@ public class TcpParameterFormatterEdgeCaseTests
             Assert.That(Format(TimeSpan.FromSeconds(0.5), "Time64(0)"), Is.EqualTo("0:00:00"));
             Assert.That(Format(TimeSpan.FromSeconds(1.5), "Time64(0)"), Is.EqualTo("0:00:02"));
         });
+    }
+
+    [Test]
+    public void FormatSqlText_SignedTime64Scale_KeepsSixFractionalDigits()
+    {
+        Assert.That(
+            Format(new TimeSpan(0, 0, 0, 1, 123, 456), "Time64(+6)"),
+            Is.EqualTo("0:00:01.123456"));
+    }
+
+    [Test]
+    [TestCase("Time64(-1)")]
+    [TestCase("DateTime64(12)")]
+    public void FormatSqlText_TimeScaleOutOfRange_ThrowsFormatException(string typeName)
+    {
+        Assert.Throws<FormatException>(() => Format(TimeSpan.Zero, typeName));
     }
 
     // Match Array alternatives by element type, not only by the outer name.
@@ -632,7 +651,7 @@ public class TcpParameterFormatterEdgeCaseTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(Format(instant, "DateTime64(3, 'Europe/Amsterdam')"), Is.EqualTo("2024-01-02 04:04:05.0000000"));
+            Assert.That(Format(instant, "DateTime64(3, 'Europe/Amsterdam')"), Is.EqualTo("2024-01-02 04:04:05.000"));
             Assert.Throws<ArgumentException>(() => Format(instant, "DateTime64(3)"));
         });
     }

@@ -1,5 +1,7 @@
 using System;
+using System.Globalization;
 using ClickHouse.Driver.Formats;
+using ClickHouse.Driver.Types.Grammar;
 
 namespace ClickHouse.Driver.Types;
 
@@ -15,11 +17,25 @@ namespace ClickHouse.Driver.Types;
 /// At the moment, the option enable_time_time64_type must be set to 1 to use Time or Time64.
 /// </para>
 /// </summary>
-internal class TimeType : ClickHouseType, ITypedWriter<TimeSpan>, ITypedReader<TimeSpan>
+internal class TimeType : ParameterizedType, ITypedWriter<TimeSpan>, ITypedReader<TimeSpan>
 {
     // Range: [-999:59:59, 999:59:59] in seconds
     internal const int MinSeconds = -3599999; // -999:59:59
     internal const int MaxSeconds = 3599999;  // 999:59:59
+
+    public override string Name => "Time";
+
+    // The server reads Time(P) as Time64(P) for P > 0 and as Time for P = 0.
+    public override ParameterizedType Parse(SyntaxTreeNode node, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings)
+    {
+        var precision = int.Parse(node.ChildNodes[0].Value, CultureInfo.InvariantCulture);
+        if (precision < 0 || precision > 9)
+        {
+            throw new FormatException($"Time precision {precision} is out of the supported range 0..9.");
+        }
+
+        return precision == 0 ? new TimeType() : new Time64Type { Scale = precision };
+    }
 
     public override Type FrameworkType => typeof(TimeSpan);
 
