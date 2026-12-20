@@ -367,17 +367,32 @@ internal static class TcpParameterFormatter
     private static string FormatDateTime64(TypeNode type, object value)
     {
         int scale = ScaleOf(type, defaultScale: 3);
-        string format = scale == 0
-            ? "yyyy-MM-dd HH:mm:ss"
-            : "yyyy-MM-dd HH:mm:ss." + new string('f', scale);
+        const string format = "yyyy-MM-dd HH:mm:ss.fffffff";
 
         if (value is DateTime { Kind: DateTimeKind.Unspecified } unspecified)
         {
-            return unspecified.ToString(format, CultureInfo.InvariantCulture);
+            return TrimFraction(unspecified.ToString(format, CultureInfo.InvariantCulture), scale);
         }
 
         DateTime local = InTargetTimezone(ToOffset(value), RequireDeclaredTimezone(type, value));
-        return local.ToString(format, CultureInfo.InvariantCulture);
+        return TrimFraction(local.ToString(format, CultureInfo.InvariantCulture), scale);
+    }
+
+    private static string TrimFraction(string text, int scale)
+    {
+        int point = text.IndexOf('.');
+        if (scale == 0)
+        {
+            return text.Substring(0, point);
+        }
+
+        const int availableDigits = 7;
+        if (scale <= availableDigits)
+        {
+            return text.Substring(0, point + 1 + scale);
+        }
+
+        return text + new string('0', scale - availableDigits);
     }
 
     /// <summary>

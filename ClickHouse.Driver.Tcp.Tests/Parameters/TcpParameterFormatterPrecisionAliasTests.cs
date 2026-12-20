@@ -39,6 +39,18 @@ public class TcpParameterFormatterPrecisionAliasTests
 
         yield return new TestCaseData(WallClockWithFraction, "DateTime64(6)")
             .Returns("2024-01-02 03:04:05.678000").SetName("DateTime64(6) keeps six fractional digits");
+
+        yield return new TestCaseData(WallClockWithFraction, "DateTime64(+6)")
+            .Returns("2024-01-02 03:04:05.678000").SetName("DateTime64(+6) keeps six fractional digits");
+
+        yield return new TestCaseData(WallClockWithFraction, "DateTime64(7)")
+            .Returns("2024-01-02 03:04:05.6780000").SetName("DateTime64(7) keeps seven fractional digits");
+
+        yield return new TestCaseData(WallClockWithFraction, "DateTime64(8)")
+            .Returns("2024-01-02 03:04:05.67800000").SetName("DateTime64(8) pads to eight fractional digits");
+
+        yield return new TestCaseData(WallClockWithFraction, "DateTime64(9)")
+            .Returns("2024-01-02 03:04:05.678000000").SetName("DateTime64(9) pads to nine fractional digits");
     }
 
     [TestCaseSource(nameof(AliasCases))]
