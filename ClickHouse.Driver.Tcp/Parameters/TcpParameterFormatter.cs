@@ -129,7 +129,13 @@ internal static class TcpParameterFormatter
             case "String" or "FixedString" when value is ReadOnlyMemory<byte> bytesMemory:
                 return QuoteIfNeeded(BytesToSqlText(bytesMemory.Span), quote);
 
-            case "String" or "FixedString" or "Enum" or "Enum8" or "Enum16" or "IPv4" or "IPv6" or "UUID":
+            case "String" or "FixedString" when value is string or char:
+                return QuoteIfNeeded(value.ToString().Escape(), quote);
+
+            case "String" or "FixedString":
+                throw NotATextValue(value);
+
+            case "Enum" or "Enum8" or "Enum16" or "IPv4" or "IPv6" or "UUID":
                 return QuoteIfNeeded(value.ToString().Escape(), quote);
 
             case "Identifier":
@@ -218,6 +224,18 @@ internal static class TcpParameterFormatter
                 throw NotFormattable(type, name, value);
         }
     }
+
+    // Issue #860: an array, List, dictionary, Stream, or Memory<byte> bound to a String-like type used
+    // to fall through to value.ToString(), which stores the CLR type name ("System.Int32[]") as data
+    // with no error. byte[] and ReadOnlyMemory<byte> are handled by their own cases above, so they never
+    // reach this check.
+    private static bool HasTextForm(object value)
+        => !(value is System.IO.Stream or Memory<byte> || (value is IEnumerable && value is not string));
+
+    private static ArgumentException NotATextValue(object value)
+        => new(
+            $"String requires string, char, byte[], or ReadOnlyMemory<byte>, got {value.GetType().Name}. " +
+            "An array, List, dictionary, Stream, or Memory<byte> has no text form; convert it first.");
 
     /// <summary>Explains why a value reached no formatting arm.</summary>
     /// <param name="type">The parsed type.</param>

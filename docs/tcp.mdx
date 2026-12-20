@@ -634,6 +634,13 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+For a `String`, `FixedString`, `Nullable(String)` or `LowCardinality(String)` parameter, the value
+must be a `string`, `char`, `byte[]` or `ReadOnlyMemory<byte>`. `byte[]` and
+`ReadOnlyMemory<byte>` are escaped byte-for-byte and can carry data that is not valid UTF-8. Any
+other value — including `object`, `Guid`, numbers, dates, `Memory<int>`, arrays, dictionaries and
+`Stream` — throws `ArgumentException`; convert it to a string explicitly first. The `Stream`
+support of binary insertion does not apply to query parameters.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When

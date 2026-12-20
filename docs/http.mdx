@@ -733,6 +733,13 @@ INSERT INTO table VALUES ({val1:Int32}, {val2:Array(UInt8)})
 SQL 'bind' parameters are passed as HTTP URI query parameters, so using too many of them may result in a "URL too long" exception. Use `InsertBinaryAsync` for bulk data insertion to avoid this limitation.
 </Note>
 
+For `String`, `FixedString`, `Nullable(String)` and `LowCardinality(String)` query parameters, a
+value must be a `string`, `char`, `byte[]` or `ReadOnlyMemory<byte>`. `byte[]` and
+`ReadOnlyMemory<byte>` are escaped byte-for-byte, so they can carry data that is not valid UTF-8.
+Any other value — including `object`, `Guid`, numbers, dates, `Memory<int>`, arrays, dictionaries
+and `Stream` — throws `ArgumentException`; convert it to a string explicitly before binding it.
+The `Stream` support of binary insertion does not apply to query parameters.
+
 #### ADO-style `@name` placeholders {#at-style-placeholders}
 
 The driver also accepts `@name` placeholders, which ORMs such as Dapper emit. These are a
