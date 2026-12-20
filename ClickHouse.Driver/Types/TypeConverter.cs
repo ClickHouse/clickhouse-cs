@@ -100,6 +100,8 @@ internal static class TypeConverter
 
     public static IEnumerable<string> RegisteredTypes => SimpleTypes.Keys
         .Concat(ParameterizedTypes.Values.Select(t => t.Name))
+        // Time is registered both plain (bare Time) and parameterized (Time(P) alias).
+        .Distinct()
         .OrderBy(x => x)
         .ToArray();
 
@@ -150,6 +152,8 @@ internal static class TypeConverter
         RegisterParameterizedType<DateTime32Type>();
         RegisterParameterizedType<DateTime64Type>();
         RegisterPlainType<TimeType>();
+        // Time(P) is an alias: the server reads Time(P) as Time64(P) for P > 0 and as Time for P = 0.
+        RegisterParameterizedType<TimeType>();
         RegisterParameterizedType<Time64Type>();
 
         // Special 'nothing' type

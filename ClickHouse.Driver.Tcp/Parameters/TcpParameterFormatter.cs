@@ -96,6 +96,10 @@ internal static class TcpParameterFormatter
         // Canonicalize aliases and casing at every nesting level.
         string name = ColumnCodecRegistry.Default.TryCanonicalName(type.Name, out string registered) ? registered : type.Name;
 
+        // DateTime(P[, tz]) stands for DateTime64(P[, tz]) and Time(P) for Time64(P); P = 0 stays the
+        // whole-second type the server reads it as. Dispatch on the 64-bit name so the fraction survives.
+        name = ResolvePrecisionAlias(type, name);
+
         if (Array.IndexOf(IntegerTypeNames, name) >= 0
             || Array.IndexOf(FloatTypeNames, name) >= 0
             || Array.IndexOf(IntervalTypeNames, name) >= 0)
@@ -612,6 +616,37 @@ internal static class TcpParameterFormatter
             .ToString("00." + new string('0', scale), CultureInfo.InvariantCulture);
         string text = $"{hours}:{minutes:D2}:{secondsText}";
         return negative ? "-" + text : text;
+    }
+
+    /// <summary>
+    /// Maps a <c>DateTime</c>/<c>Time</c> name carrying an integer precision argument to the 64-bit type the
+    /// server reads it as, so <c>DateTime(P)</c> and <c>Time(P)</c> keep their fractional seconds.
+    /// </summary>
+    /// <param name="type">The parsed type.</param>
+    /// <param name="name">The canonical base name.</param>
+    /// <returns><c>DateTime64</c>/<c>Time64</c> for P &gt; 0, otherwise <paramref name="name"/> unchanged.</returns>
+    /// <exception cref="FormatException">The precision is outside 0..9.</exception>
+    private static string ResolvePrecisionAlias(TypeNode type, string name)
+    {
+        if (name is not ("DateTime" or "Time")
+            || type.Arguments.Count == 0
+            || !int.TryParse(type.Arguments[0].Name, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int precision))
+        {
+            return name;
+        }
+
+        if (precision < 0 || precision > 9)
+        {
+            throw new FormatException($"{name} precision {precision} is out of the supported range 0..9.");
+        }
+
+        // P = 0 is the whole-second type: DateTime(0) is DateTime and Time(0) is Time.
+        if (precision == 0)
+        {
+            return name;
+        }
+
+        return name == "DateTime" ? "DateTime64" : "Time64";
     }
 
     private static int ScaleOf(TypeNode type, int defaultScale)
