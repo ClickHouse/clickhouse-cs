@@ -55,6 +55,8 @@ public class EnumColumnCodecTests
     [TestCase(@"'a\x01b' = 1", "a\u0001b")]
     [TestCase(@"'caf\xC3\xA9' = 1", "café")]
     [TestCase(@"'\xE4\xB8\xAD' = 1", "中")]
+    [TestCase("'a\\\u007Fb' = 1", "a\\\u007Fb")]
+    [TestCase("'a\\\u0085b' = 1", "a\\\u0085b")]
     [TestCase("'a''b' = 1", "a'b")]
     [TestCase("'' = 1", "")]
     public void Create_LabelWithAnEscape_DecodesItLikeTheServer(string member, string expected)

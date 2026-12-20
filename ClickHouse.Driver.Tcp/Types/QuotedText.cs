@@ -119,8 +119,8 @@ internal static class QuotedText
 
             default:
                 // The server keeps the backslash only for an escape it does not define;
-                // \= and a backslash before a control character decode to that character.
-                if (char.IsControl(c))
+                // \= and a backslash before an ASCII C0 control character decode to that character.
+                if (c <= '\u001F')
                     decoded?.Append(c);
                 else
                     decoded?.Append('\\').Append(c);

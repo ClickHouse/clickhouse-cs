@@ -1387,6 +1387,8 @@ public class ResolveTimezoneParseTests
     [TestCase(@"'caf\xC3\xA9'", "café")]
     [TestCase(@"'\xE4\xB8\xAD'", "中")]
     [TestCase(@"'\xC3'", "\uFFFD")]
+    [TestCase("'a\\\u007Fb'", "a\\\u007Fb")]
+    [TestCase("'a\\\u0085b'", "a\\\u0085b")]
     public void UnquoteStringLiteral_DecodesEscapesLikeTheServer(string raw, string expected)
     {
         Assert.That(raw.UnquoteStringLiteral(), Is.EqualTo(expected));
