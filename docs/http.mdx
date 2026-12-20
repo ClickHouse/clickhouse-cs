@@ -1482,6 +1482,12 @@ while (reader.Read())
 }
 ```
 
+#### Column metadata and nullable wrapped types {#ado-net-reader-column-metadata}
+
+`GetFieldType()` and the `DataType` column of each `GetSchemaTable()` row report `T`, not `Nullable<T>`. Null cells are `DBNull`. `AllowDBNull` is true when the column is nullable, including `Nullable(T)` nested in `LowCardinality` or `SimpleAggregateFunction`. `GetColumnSchema()` reports the same type and nullability. `GetDataTypeName()` still returns the full server type.
+
+`LowCardinality(Nullable(String))` reports `System.String`. `LowCardinality(Nullable(UUID))` reports `System.Guid`, and `SimpleAggregateFunction(anyLast, Nullable(UInt64))` reports `System.UInt64`. `DataTable.Load()` and `ClickHouseDataAdapter.Fill()` can materialize these columns, including rows that contain NULL. A non-nullable wrapper such as `LowCardinality(String)` still reports `AllowDBNull` as false.
+
 #### Reading an enum's ordinal {#ado-net-reader-enum-ordinal}
 
 An `Enum8` or `Enum16` column materializes as its label: `GetFieldType` reports `string`, and

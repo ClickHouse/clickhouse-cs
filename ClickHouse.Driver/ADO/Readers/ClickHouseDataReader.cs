@@ -286,10 +286,7 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
     public override double GetDouble(int ordinal) => GetTypedValue<double>(ordinal);
 
     public override Type GetFieldType(int ordinal)
-    {
-        var rawType = RawTypes[ordinal];
-        return rawType is NullableType nt ? nt.UnderlyingType.FrameworkType : rawType.FrameworkType;
-    }
+        => GetEffectiveClickHouseType(ordinal).FrameworkType;
 
     public override float GetFloat(int ordinal) => GetTypedValue<float>(ordinal);
 

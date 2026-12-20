@@ -44,10 +44,10 @@ internal static class SchemaDescriber
             row["ColumnName"] = reader.GetName(ordinal);
             row["ColumnOrdinal"] = ordinal;
             row["ColumnSize"] = -1;
-            row["DataType"] = chType is NullableType nt ? nt.UnderlyingType.FrameworkType : chType.FrameworkType;
+            row["DataType"] = reader.GetFieldType(ordinal);
             row["ProviderType"] = chType;
             row["IsLong"] = chType is StringType;
-            row["AllowDBNull"] = chType is NullableType;
+            row["AllowDBNull"] = TransparentWrapper.Unwrap(chType) is NullableType;
             row["IsReadOnly"] = true;
             row["IsRowVersion"] = false;
             row["IsUnique"] = false;
