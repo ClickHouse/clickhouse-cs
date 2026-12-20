@@ -128,29 +128,15 @@ internal class DecimalType : ParameterizedType, ITypedWriter<decimal>, ITypedWri
 
     public override void Write(ExtendedBinaryWriter writer, object value)
     {
-        try
-        {
-            ClickHouseDecimal @decimal = value is ClickHouseDecimal chd ? chd : Convert.ToDecimal(value, CultureInfo.InvariantCulture);
-            WriteScaled(writer, @decimal);
-        }
-        catch (OverflowException)
-        {
-            throw new ArgumentOutOfRangeException(nameof(value), value, $"Value cannot be represented");
-        }
+        ClickHouseDecimal @decimal = value is ClickHouseDecimal chd ? chd : Convert.ToDecimal(value, CultureInfo.InvariantCulture);
+        WriteScaled(writer, @decimal);
     }
 
     public void WriteValue(ExtendedBinaryWriter writer, decimal value) => WriteValue(writer, (ClickHouseDecimal)value);
 
     public void WriteValue(ExtendedBinaryWriter writer, ClickHouseDecimal value)
     {
-        try
-        {
-            WriteScaled(writer, value);
-        }
-        catch (OverflowException)
-        {
-            throw new ArgumentOutOfRangeException(nameof(value), value, $"Value cannot be represented");
-        }
+        WriteScaled(writer, value);
     }
 
     private void WriteScaled(ExtendedBinaryWriter writer, ClickHouseDecimal value)
