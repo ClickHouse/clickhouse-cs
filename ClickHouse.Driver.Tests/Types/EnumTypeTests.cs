@@ -159,6 +159,21 @@ public class EnumTypeTests
     }
 
     [Test]
+    public void ShouldKeepInvalidUtf8BytesDistinct()
+    {
+        var type = (EnumType)TypeConverter.ParseClickHouseType(
+            "Enum8('\\x80' = 1, '\\x81' = 2)",
+            TypeSettings.Default);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(type.Lookup(1), Is.Not.EqualTo(type.Lookup(2)));
+            Assert.That(type.Lookup(type.Lookup(1)), Is.EqualTo(1));
+            Assert.That(type.Lookup(type.Lookup(2)), Is.EqualTo(2));
+        });
+    }
+
+    [Test]
     public void ShouldParseEnumLabelWithEqualsSign()
     {
         var typeString = "Enum8('a=b' = 1, 'plain' = 2)";

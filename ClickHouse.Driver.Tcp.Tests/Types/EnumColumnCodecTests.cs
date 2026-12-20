@@ -62,6 +62,20 @@ public class EnumColumnCodecTests
         => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(
             TypeParser.Parse("Enum8('\\xC3\\xA9' = 1, 'é' = 2)")));
 
+    [Test]
+    public void Create_InvalidUtf8Bytes_RemainDistinctLabels()
+    {
+        var codec = (EnumColumnCodec<sbyte>)Enum8ColumnCodec.Create(
+            TypeParser.Parse("Enum8('\\x80' = 1, '\\x81' = 2)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(codec.OrdinalToLabel[(sbyte)1], Is.Not.EqualTo(codec.OrdinalToLabel[(sbyte)2]));
+            Assert.That(codec.LabelToOrdinal[codec.OrdinalToLabel[(sbyte)1]], Is.EqualTo((sbyte)1));
+            Assert.That(codec.LabelToOrdinal[codec.OrdinalToLabel[(sbyte)2]], Is.EqualTo((sbyte)2));
+        });
+    }
+
     [TestCase(@"'a\'b' = 1", "a'b")]
     [TestCase(@"'a\\b' = 1", @"a\b")]
     [TestCase(@"'a\nb' = 1", "a\nb")]

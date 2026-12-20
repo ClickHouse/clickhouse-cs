@@ -33,8 +33,101 @@ internal static class QuotedText
             return false;
         }
 
-        text = Encoding.UTF8.GetString(decoded.ToArray());
+        text = DecodeUtf8PreservingInvalidBytes(decoded);
         end = close + 1;
+        return true;
+    }
+
+    // Invalid UTF-8 bytes must not collapse to the replacement character: \x80 and \x81 are distinct
+    // labels to the server, so ordinal-only operations and duplicate checks need to tell them apart.
+    internal static string DecodeUtf8PreservingInvalidBytes(List<byte> bytes)
+    {
+        var builder = new StringBuilder(bytes.Count);
+        var index = 0;
+        while (index < bytes.Count)
+        {
+            if (TryDecodeRune(bytes, index, out string rune, out int consumed))
+            {
+                builder.Append(rune);
+                index += consumed;
+                continue;
+            }
+
+            builder.Append((char)(0xE000 + bytes[index]));
+            index++;
+        }
+
+        return builder.ToString();
+    }
+
+    private static bool TryDecodeRune(List<byte> bytes, int index, out string rune, out int consumed)
+    {
+        byte first = bytes[index];
+        if (first < 0x80)
+        {
+            rune = ((char)first).ToString();
+            consumed = 1;
+            return true;
+        }
+
+        int length;
+        int codePoint;
+        if (first is >= 0xC2 and <= 0xDF)
+        {
+            length = 2;
+            codePoint = first & 0x1F;
+        }
+        else if (first is >= 0xE0 and <= 0xEF)
+        {
+            length = 3;
+            codePoint = first & 0x0F;
+        }
+        else if (first is >= 0xF0 and <= 0xF4)
+        {
+            length = 4;
+            codePoint = first & 0x07;
+        }
+        else
+        {
+            rune = null;
+            consumed = 0;
+            return false;
+        }
+
+        if (index + length > bytes.Count)
+        {
+            rune = null;
+            consumed = 0;
+            return false;
+        }
+
+        for (int offset = 1; offset < length; offset++)
+        {
+            byte next = bytes[index + offset];
+            if ((next & 0xC0) != 0x80)
+            {
+                rune = null;
+                consumed = 0;
+                return false;
+            }
+
+            codePoint = (codePoint << 6) | (next & 0x3F);
+        }
+
+        // Reject overlong forms, surrogates, and code points above U+10FFFF.
+        if ((length == 2 && codePoint < 0x80)
+            || (length == 3 && codePoint < 0x800)
+            || (length == 4 && codePoint < 0x10000)
+            || codePoint > 0x10FFFF
+            || (codePoint >= 0xD800 && codePoint <= 0xDFFF))
+        {
+            rune = null;
+            consumed = 0;
+            return false;
+        }
+
+        rune = char.ConvertFromUtf32(codePoint);
+        consumed = length;
         return true;
     }
 
