@@ -100,6 +100,13 @@ internal static class HttpParameterFormatter
 
             case StringType st:
             case FixedStringType tt:
+                if (!HasTextForm(value))
+                {
+                    throw NotATextValue(value);
+                }
+
+                return quote ? value.ToString().Escape().QuoteSingle() : value.ToString().Escape();
+
             case Enum8Type e8t:
             case Enum16Type e16t:
             case IPv4Type ip4:
@@ -211,6 +218,18 @@ internal static class HttpParameterFormatter
                     $"Cannot convert value of type '{valueTypeName}' ({value}) to ClickHouse type {type}");
         }
     }
+
+    // Issue #860: an array, List, dictionary, Stream, or Memory<byte> bound to a String-like type used
+    // to fall through to value.ToString(), which stores the CLR type name ("System.Int32[]") as data
+    // with no error. byte[] and ReadOnlyMemory<byte> are handled by their own arms above, so they never
+    // reach this check.
+    private static bool HasTextForm(object value)
+        => !(value is System.IO.Stream or Memory<byte> || (value is IEnumerable && value is not string));
+
+    private static ArgumentException NotATextValue(object value)
+        => new(
+            $"String requires string, char, byte[], or ReadOnlyMemory<byte>, got {value.GetType().Name}. " +
+            "An array, List, dictionary, Stream, or Memory<byte> has no text form; convert it first.");
 
     private static bool TypeRequiresQuoting(ClickHouseType type) => type switch
     {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using ClickHouse.Driver.Tcp.Parameters;
 
 namespace ClickHouse.Driver.Tcp.Tests.Parameters;
@@ -85,6 +86,56 @@ public class TcpParameterFormatterTests
     [Test]
     public void FormatSqlText_MalformedTypeName_ThrowsFormatException()
         => Assert.Throws<FormatException>(() => TcpParameterFormatter.FormatSqlText(1, "Array(", "p"));
+
+    // Issue #860: an array, List, dictionary, Stream, or Memory<byte> bound to a String-like type used
+    // to be sent as its CLR type name ("System.Int32[]") with no error.
+    private static IEnumerable<TestCaseData> NonTextStringParameterCases()
+    {
+        yield return new TestCaseData(new[] { 1, 2 }, "String").SetName("TCP String from an int array is rejected");
+        yield return new TestCaseData(new List<int> { 1, 2 }, "String").SetName("TCP String from a List is rejected");
+        yield return new TestCaseData(new MemoryStream(new byte[] { 0x61, 0x62 }, writable: false), "String")
+            .SetName("TCP String from a Stream is rejected");
+        yield return new TestCaseData(new Dictionary<string, int> { ["a"] = 1 }, "String")
+            .SetName("TCP String from a dictionary is rejected");
+        yield return new TestCaseData(new[] { 1, 2 }, "Nullable(String)").SetName("TCP Nullable(String) from an array is rejected");
+        yield return new TestCaseData(new[] { 1, 2 }, "LowCardinality(String)")
+            .SetName("TCP LowCardinality(String) from an array is rejected");
+        yield return new TestCaseData(new[] { 1, 2 }, "FixedString(8)").SetName("TCP FixedString from an array is rejected");
+    }
+
+    [TestCaseSource(nameof(NonTextStringParameterCases))]
+    public void FormatSqlText_NonTextValueBoundToStringLikeType_ThrowsNamingTheParameterAndType(object value, string typeName)
+    {
+        var exception = Assert.Throws<ArgumentException>(
+            () => TcpParameterFormatter.FormatSqlText(value, typeName, "v"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exception.Message, Does.Contain("'v'"));
+            Assert.That(exception.Message, Does.Contain(typeName));
+            Assert.That(exception.Message, Does.Contain(value.GetType().Name));
+            Assert.That(exception.Message, Does.Not.Contain("System."), "the CLR type name must not be sent as the value");
+        });
+    }
+
+    [Test]
+    public void FormatSqlText_NonTextElementInsideArrayOfString_Throws()
+    {
+        // An element of {v:Array(String)} goes through the same String case.
+        var exception = Assert.Throws<ArgumentException>(
+            () => TcpParameterFormatter.FormatSqlText(new object[] { "a", new[] { 1, 2 } }, "Array(String)", "v"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exception.Message, Does.Contain("'v'"));
+            Assert.That(exception.Message, Does.Contain("Array(String)"));
+            Assert.That(exception.Message, Does.Contain("Int32[]"));
+        });
+    }
+
+    [Test]
+    public void FormatSqlText_CharBoundToString_StillFormatsTheCharacter()
+        => Assert.That(TcpParameterFormatter.FormatSqlText('x', "String", "c"), Is.EqualTo("x"));
 
     // Native parameter values add a second escape pass and an outer quote.
     private static IEnumerable<TestCaseData> WireValueCases()

@@ -1,0 +1,1 @@
+* Query parameters of type `String`, `Nullable(String)`, `LowCardinality(String)` and `FixedString` now reject an array, `List`, dictionary, `Stream` or `Memory<byte>` value instead of sending its CLR type name (for example `System.Int32[]`) to the server, on both the HTTP and TCP clients (#860).

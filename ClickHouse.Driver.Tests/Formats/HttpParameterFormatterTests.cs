@@ -5,6 +5,7 @@ using NUnit.Framework;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 
 namespace ClickHouse.Driver.Tests.Formats;
 
@@ -67,6 +68,71 @@ public class HttpParameterFormatterTests
         // Composite contexts (e.g. Array(String)) format elements with quote=true.
         var formatted = HttpParameterFormatter.Format(new StringType(), new byte[] { 0x41, 0x42, 0x43 }, true);
         Assert.That(formatted, Is.EqualTo("'ABC'"));
+    }
+
+    // Issue #860: an array, List, dictionary, Stream, or Memory<byte> bound to a String-like type used
+    // to be sent as its CLR type name ("System.Int32[]") with no error.
+    private static IEnumerable<TestCaseData> NonTextStringParameterCases()
+    {
+        yield return new TestCaseData(new[] { 1, 2 }, "String").SetName("Format_NonTextValue_IntArray_Throws");
+        yield return new TestCaseData(new List<int> { 1, 2 }, "String").SetName("Format_NonTextValue_List_Throws");
+        yield return new TestCaseData(
+            new MemoryStream(new byte[] { 0x61, 0x62 }, writable: false), "String").SetName("Format_NonTextValue_Stream_Throws");
+        yield return new TestCaseData(new Dictionary<string, int> { ["a"] = 1 }, "String")
+            .SetName("Format_NonTextValue_Dictionary_Throws");
+        yield return new TestCaseData(new[] { 1, 2 }, "Nullable(String)").SetName("Format_NonTextValue_NullableString_Throws");
+        yield return new TestCaseData(new[] { 1, 2 }, "LowCardinality(String)")
+            .SetName("Format_NonTextValue_LowCardinalityString_Throws");
+        yield return new TestCaseData(new[] { 1, 2 }, "FixedString(8)").SetName("Format_NonTextValue_FixedString_Throws");
+    }
+
+    [TestCaseSource(nameof(NonTextStringParameterCases))]
+    public void Format_NonTextValueBoundToStringLikeType_ThrowsNamingParameterAndType(object value, string clickHouseType)
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "v", Value = value, ClickHouseType = clickHouseType };
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exception.Message, Does.Contain("'v'"));
+            Assert.That(exception.Message, Does.Contain(clickHouseType));
+            Assert.That(exception.Message, Does.Contain(value.GetType().Name));
+            Assert.That(exception.Message, Does.Not.Contain("System."), "the CLR type name must not be sent as the value");
+        });
+    }
+
+    [Test]
+    public void Format_NonTextElementInsideArrayOfString_Throws()
+    {
+        // An element of {v:Array(String)} is formatted by the same String arm.
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "v",
+            Value = new object[] { "a", new[] { 1, 2 } },
+            ClickHouseType = "Array(String)",
+        };
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => HttpParameterFormatter.Format(parameter, "Array(String)", TypeSettings.Default));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exception.Message, Does.Contain("'v'"));
+            Assert.That(exception.Message, Does.Contain("Array(String)"));
+            Assert.That(exception.Message, Does.Contain("Int32[]"));
+        });
+    }
+
+    [Test]
+    public void Format_CharBoundToString_StillFormatsTheCharacter()
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "c", Value = 'x', ClickHouseType = "String" };
+
+        Assert.That(
+            HttpParameterFormatter.Format(parameter, "String", TypeSettings.Default),
+            Is.EqualTo("x"));
     }
 
     // Issue #483: TimeOnly does not implement IConvertible, so it used to throw InvalidCastException
