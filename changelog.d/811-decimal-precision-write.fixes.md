@@ -1,0 +1,1 @@
+* Fixed writing out-of-precision decimal values to throw OverflowException instead of silently storing them. Values that exceed the declared precision (e.g., Decimal(9,0) with 1000000000, Decimal(5,2) with 1000.00) now correctly throw OverflowException.

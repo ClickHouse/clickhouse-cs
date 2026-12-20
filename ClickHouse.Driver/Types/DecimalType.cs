@@ -156,6 +156,15 @@ internal class DecimalType : ParameterizedType, ITypedWriter<decimal>, ITypedWri
     private void WriteScaled(ExtendedBinaryWriter writer, ClickHouseDecimal value)
     {
         var mantissa = ClickHouseDecimal.ScaleMantissa(value, Scale);
+
+        // ClickHouse rejects out-of-range decimal mantissas (TCP client throws OverflowException).
+        // The HTTP path previously only checked the storage width, not the decimal precision,
+        // so values such as Decimal(9,0)=1000000000 were silently stored. Enforce the precision
+        // range here: the scaled mantissa must fit in [-10^Precision, 10^Precision) exclusive.
+        var maxMantissa = BigInteger.Pow(10, Precision) - BigInteger.One;
+        if (mantissa < -maxMantissa || mantissa > maxMantissa)
+            throw new OverflowException($"Value {mantissa} exceeds the declared precision {Precision} of decimal type '{Name}'.");
+
         WriteBigInteger(writer, mantissa);
     }
 
