@@ -634,6 +634,10 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+A parameter name made up entirely of ASCII digits is not a placeholder. An integer-key Map literal
+such as `{1:'a'}` is left alone and is not mistaken for a parameter named `1`; use a name containing
+a letter, underscore, or `$` for a parameter.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When

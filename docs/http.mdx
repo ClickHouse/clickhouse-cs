@@ -748,6 +748,11 @@ not accept those characters in a parameter name either.
 A `@name` with no matching parameter is left untouched for the server to reject. Matching is
 case-sensitive, so `@ID` does not bind a parameter named `id`.
 
+For native `{name:Type}` placeholders, a name made up entirely of ASCII digits is not a parameter
+name. This avoids treating an integer-key Map literal such as `{1:'a'}` as a placeholder named `1`;
+use a name containing a letter, underscore, or `$` for parameters, and write Map literals with the
+server's literal syntax.
+
 <Note>
 To turn the rewrite off, set the `ClickHouse.Driver.DisableReplacingParameters` AppContext switch
 before the first use of the driver. Only the text rewrite stops; parameters are still sent, so
