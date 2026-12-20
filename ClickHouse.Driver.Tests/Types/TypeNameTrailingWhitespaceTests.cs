@@ -55,12 +55,34 @@ public class TypeNameTrailingWhitespaceTests
         Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Nullable( Int8 )", TypeSettings.Default));
         Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Tuple(Int8 , String)", TypeSettings.Default));
 
-        // A trailing comma followed by whitespace before ")" is accepted, as the server does.
-        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Array(Int8, )", TypeSettings.Default));
-        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Enum8('a' = 1, )", TypeSettings.Default));
-        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Tuple(Int8, )", TypeSettings.Default));
-        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Map(String, )", TypeSettings.Default));
-        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Nullable(Int8,)", TypeSettings.Default));
+        // The server accepts a trailing comma before ")" for these types, and reads the
+        // result as the same type without the comma. Tuple() is also a valid server type.
+        Assert.That(
+            TypeConverter.ParseClickHouseType("Array(Int8, )", TypeSettings.Default).ToString(),
+            Is.EqualTo("Array(Int8)"));
+        Assert.That(
+            TypeConverter.ParseClickHouseType("Enum8('a' = 1, )", TypeSettings.Default).ToString(),
+            Is.EqualTo("Enum8('a' = 1)"));
+        Assert.That(
+            TypeConverter.ParseClickHouseType("Tuple(Int8, )", TypeSettings.Default).ToString(),
+            Is.EqualTo("Tuple(Int8)"));
+        Assert.That(
+            TypeConverter.ParseClickHouseType("Nullable(Int8,)", TypeSettings.Default).ToString(),
+            Is.EqualTo("Nullable(Int8)"));
+        Assert.That(
+            TypeConverter.ParseClickHouseType("LowCardinality(String, )", TypeSettings.Default).ToString(),
+            Is.EqualTo("LowCardinality(String)"));
+        Assert.That(
+            TypeConverter.ParseClickHouseType("Tuple()", TypeSettings.Default).ToString(),
+            Is.EqualTo("Tuple()"));
+        Assert.That(
+            TypeConverter.ParseClickHouseType("Tuple( )", TypeSettings.Default).ToString(),
+            Is.EqualTo("Tuple()"));
+
+        // A trailing comma does not supply a missing required argument.
+        Assert.That(
+            () => TypeConverter.ParseClickHouseType("Map(String, )", TypeSettings.Default),
+            Throws.TypeOf<ArgumentException>());
 
         // A missing element around a comma still throws.
         Assert.That(
@@ -71,6 +93,27 @@ public class TypeNameTrailingWhitespaceTests
             Throws.TypeOf<ArgumentException>());
         Assert.That(
             () => TypeConverter.ParseClickHouseType("Tuple(Int8,, String)", TypeSettings.Default),
+            Throws.TypeOf<ArgumentException>());
+        Assert.That(
+            () => TypeConverter.ParseClickHouseType("Tuple(Int8, ,)", TypeSettings.Default),
+            Throws.TypeOf<ArgumentException>());
+        Assert.That(
+            () => TypeConverter.ParseClickHouseType("Array(, )", TypeSettings.Default),
+            Throws.TypeOf<ArgumentException>());
+    }
+
+    [Test]
+    [TestCase("Array()")]
+    [TestCase("Enum8()")]
+    [TestCase("Enum16()")]
+    [TestCase("Nullable()")]
+    [TestCase("Map()")]
+    [TestCase("LowCardinality()")]
+    [TestCase("FixedString()")]
+    public void ShouldRejectEmptyRequiredArgumentList(string typeName)
+    {
+        Assert.That(
+            () => TypeConverter.ParseClickHouseType(typeName, TypeSettings.Default),
             Throws.TypeOf<ArgumentException>());
     }
 }

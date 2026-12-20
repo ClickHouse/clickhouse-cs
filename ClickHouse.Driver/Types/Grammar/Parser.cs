@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace ClickHouse.Driver.Types.Grammar;
@@ -13,27 +14,37 @@ public static class Parser
         var previousWasClose = false;
         var afterComma = false;
 
-        foreach (var token in tokens)
+        for (var tokenIndex = 0; tokenIndex < tokens.Count; tokenIndex++)
         {
-            // Whitespace after ")" or after "," leaves an empty token after trimming. The
-            // server ignores this whitespace (and accepts a trailing comma before ")"), so
-            // skip the empty token instead of creating an empty node (which fails with
-            // "Unknown type"). A missing element around a comma (",,", "(,") still throws:
-            // the empty token is only skipped right after a comma, and a comma right after
-            // another comma is rejected below.
-            if (token.Length == 0 && (afterComma || previousWasClose))
+            var token = tokens[tokenIndex];
+
+            // Whitespace after ")" is ignored. Whitespace after "," is ignored only when
+            // the comma is a trailing comma before ")". Other empty tokens are missing
+            // type arguments, not whitespace between complete tokens.
+            if (token.Length == 0)
             {
-                continue;
+                var isBeforeClose = tokenIndex + 1 < tokens.Count && tokens[tokenIndex + 1] == ")";
+                var isEmptyTuple = isBeforeClose
+                    && current == null
+                    && stack.Count > 0
+                    && stack.Peek()?.Value == "Tuple";
+
+                if (previousWasClose)
+                {
+                    continue;
+                }
+
+                if (isBeforeClose && (afterComma || isEmptyTuple))
+                {
+                    continue;
+                }
+
+                throw new ArgumentException($"Malformed type name '{input}': expected a type name.");
             }
 
-            if (token == "," && afterComma)
+            if (token == "," && (afterComma || current == null))
             {
-                throw new FormatException($"Malformed type name '{input}': expected a type name before ','.");
-            }
-
-            if (token == "," && current == null)
-            {
-                throw new FormatException($"Malformed type name '{input}': expected a type name before ','.");
+                throw new ArgumentException($"Malformed type name '{input}': expected a type name before ','.");
             }
 
             afterComma = token == ",";
@@ -52,6 +63,7 @@ public static class Parser
                 case ")":
                     AddParsedNode(stack, ref current);
                     current = stack.Pop();
+                    ValidateParameterList(current, input);
                     break;
                 default:
                     current = new SyntaxTreeNode { Value = token };
@@ -59,6 +71,44 @@ public static class Parser
             }
         }
         return current;
+    }
+
+    private static void ValidateParameterList(SyntaxTreeNode node, string input)
+    {
+        if (node == null)
+        {
+            return;
+        }
+
+        switch (node.Value)
+        {
+            case "Array":
+            case "Nullable":
+            case "LowCardinality":
+            case "FixedString":
+                if (node.ChildNodes.Count != 1)
+                {
+                    throw new ArgumentException($"Malformed type name '{input}': {node.Value} requires one argument.");
+                }
+
+                break;
+            case "Map":
+                if (node.ChildNodes.Count != 2)
+                {
+                    throw new ArgumentException($"Malformed type name '{input}': Map requires two arguments.");
+                }
+
+                break;
+            case "Enum":
+            case "Enum8":
+            case "Enum16":
+                if (node.ChildNodes.Count == 0)
+                {
+                    throw new ArgumentException($"Malformed type name '{input}': {node.Value} requires at least one argument.");
+                }
+
+                break;
+        }
     }
 
     private static void AddParsedNode(Stack<SyntaxTreeNode> stack, ref SyntaxTreeNode current)
