@@ -729,6 +729,9 @@ SELECT * FROM table WHERE val = {tuple_in_tuple:Tuple(UInt8, Tuple(String, UInt8
 INSERT INTO table VALUES ({val1:Int32}, {val2:Array(UInt8)})
 ```
 
+Double quotes quote identifier parts in a type name, as backticks do. For example,
+`{value:Tuple("a b" Int8)}` and `{value:JSON(a."b c" Int64)}` are valid type hints.
+
 <Note>
 SQL 'bind' parameters are passed as HTTP URI query parameters, so using too many of them may result in a "URL too long" exception. Use `InsertBinaryAsync` for bulk data insertion to avoid this limitation.
 </Note>
@@ -2170,6 +2173,9 @@ client.RegisterJsonSerializationType<MyPocoType>();
 ##### Typed JSON columns {#json-typed-columns}
 
 When a JSON column has type hints (e.g., `JSON(id UInt64, price Decimal128(2))`), the driver uses these hints to serialize values with full type fidelity. This preserves precision for types like `UInt64`, `Decimal`, `UUID`, and `DateTime64` that would otherwise lose precision when serialized as generic JSON.
+
+Each dotted JSON path segment can be double-quoted when it contains spaces or punctuation, for
+example `JSON(a."b c" Int64)`.
 
 ##### POCO serialization {#json-poco-serialization}
 
