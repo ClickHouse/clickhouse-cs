@@ -11,18 +11,32 @@ public static class Parser
         var stack = new Stack<SyntaxTreeNode>();
         SyntaxTreeNode current = null;
         var previousWasClose = false;
+        var afterComma = false;
 
         foreach (var token in tokens)
         {
-            // Whitespace between ")" and ",", ")" or the end of the input leaves an empty
-            // token after trimming. The server ignores this whitespace, so skip the token
-            // instead of creating an empty node (which fails with "Unknown type"). Other
-            // whitespace positions keep their existing behaviour.
-            if (token.Length == 0 && previousWasClose)
+            // Whitespace after ")" or after "," leaves an empty token after trimming. The
+            // server ignores this whitespace (and accepts a trailing comma before ")"), so
+            // skip the empty token instead of creating an empty node (which fails with
+            // "Unknown type"). A missing element around a comma (",,", "(,") still throws:
+            // the empty token is only skipped right after a comma, and a comma right after
+            // another comma is rejected below.
+            if (token.Length == 0 && (afterComma || previousWasClose))
             {
                 continue;
             }
 
+            if (token == "," && afterComma)
+            {
+                throw new FormatException($"Malformed type name '{input}': expected a type name before ','.");
+            }
+
+            if (token == "," && current == null)
+            {
+                throw new FormatException($"Malformed type name '{input}': expected a type name before ','.");
+            }
+
+            afterComma = token == ",";
             previousWasClose = token == ")";
             switch (token)
             {

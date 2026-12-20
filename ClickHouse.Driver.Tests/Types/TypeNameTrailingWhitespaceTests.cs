@@ -55,12 +55,22 @@ public class TypeNameTrailingWhitespaceTests
         Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Nullable( Int8 )", TypeSettings.Default));
         Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Tuple(Int8 , String)", TypeSettings.Default));
 
-        // Whitespace after "(" or after "," keeps its existing behaviour.
+        // A trailing comma followed by whitespace before ")" is accepted, as the server does.
+        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Array(Int8, )", TypeSettings.Default));
+        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Enum8('a' = 1, )", TypeSettings.Default));
+        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Tuple(Int8, )", TypeSettings.Default));
+        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Map(String, )", TypeSettings.Default));
+        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType("Nullable(Int8,)", TypeSettings.Default));
+
+        // A missing element around a comma still throws.
         Assert.That(
-            () => TypeConverter.ParseClickHouseType("Nullable( )", TypeSettings.Default),
+            () => TypeConverter.ParseClickHouseType("Array(,Int8)", TypeSettings.Default),
             Throws.TypeOf<ArgumentException>());
         Assert.That(
-            () => TypeConverter.ParseClickHouseType("Tuple(Int8, )", TypeSettings.Default),
+            () => TypeConverter.ParseClickHouseType("Array(Int8,,)", TypeSettings.Default),
+            Throws.TypeOf<ArgumentException>());
+        Assert.That(
+            () => TypeConverter.ParseClickHouseType("Tuple(Int8,, String)", TypeSettings.Default),
             Throws.TypeOf<ArgumentException>());
     }
 }
