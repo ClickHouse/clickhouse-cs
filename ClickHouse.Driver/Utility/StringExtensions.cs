@@ -55,32 +55,94 @@ internal static class StringExtensions
         if (str == null || str.Length < 2 || str[0] != '`' || str[str.Length - 1] != '`')
             return str;
 
-        var builder = new StringBuilder(str.Length - 2);
-        for (var i = 1; i < str.Length - 1; i++)
+        return str.Substring(1, str.Length - 2).UnescapeQuoted();
+    }
+
+    /// <summary>
+    /// Removes the enclosing single quotes from a ClickHouse string literal and decodes its
+    /// escapes. An unquoted value is returned with its escapes decoded.
+    /// </summary>
+    /// <param name="str">Possibly single-quoted literal</param>
+    /// <returns>Decoded value</returns>
+    public static string UnquoteStringLiteral(this string str)
+    {
+        if (str == null)
+            return null;
+
+        var value = str.Trim();
+        if (value.Length >= 2 && value[0] == '\'' && value[value.Length - 1] == '\'')
+            value = value.Substring(1, value.Length - 2);
+
+        return value.UnescapeQuoted();
+    }
+
+    /// <summary>
+    /// Decodes the escape sequences in the body of a ClickHouse quoted string literal or quoted
+    /// identifier, using the server's rules: standard escapes decode, <c>\N</c> adds nothing,
+    /// and an escape the server does not define keeps its backslash.
+    /// </summary>
+    /// <param name="str">Quoted text without its enclosing quotes</param>
+    /// <returns>Decoded text</returns>
+    public static string UnescapeQuoted(this string str)
+    {
+        if (string.IsNullOrEmpty(str) || str.IndexOf('\\') < 0)
+            return str;
+
+        var builder = new StringBuilder(str.Length);
+        for (var i = 0; i < str.Length; i++)
         {
             var c = str[i];
-            if (c != '\\' || i == str.Length - 2)
+            if (c != '\\' || i == str.Length - 1)
             {
                 builder.Append(c);
                 continue;
             }
 
             c = str[++i];
-            builder.Append(c switch
+            switch (c)
             {
-                'n' => '\n',
-                't' => '\t',
-                'r' => '\r',
-                '0' => '\0',
-                'a' => '\a',
-                'b' => '\b',
-                'f' => '\f',
-                'v' => '\v',
-                _ => c, // \\, \`, \' and anything else stand for the character itself
-            });
+                case 'a': builder.Append('\a'); break;
+                case 'b': builder.Append('\b'); break;
+                case 'e': builder.Append('\u001B'); break;
+                case 'f': builder.Append('\f'); break;
+                case 'n': builder.Append('\n'); break;
+                case 'r': builder.Append('\r'); break;
+                case 't': builder.Append('\t'); break;
+                case 'v': builder.Append('\v'); break;
+                case '0': builder.Append('\0'); break;
+                case 'N': break; // The server reads \N as nothing.
+                case 'x' when i + 2 < str.Length && TryHexDigit(str[i + 1], out int high) && TryHexDigit(str[i + 2], out int low):
+                    builder.Append((char)((high << 4) | low));
+                    i += 2;
+                    break;
+                case '\\':
+                case '\'':
+                case '"':
+                case '`':
+                case '/':
+                    builder.Append(c);
+                    break;
+                default:
+                    // An escape the server does not define keeps its backslash.
+                    builder.Append('\\').Append(c);
+                    break;
+            }
         }
 
         return builder.ToString();
+    }
+
+    private static bool TryHexDigit(char c, out int value)
+    {
+        value = c switch
+        {
+            >= '0' and <= '9' => c - '0',
+            >= 'a' and <= 'f' => c - 'a' + 10,
+            >= 'A' and <= 'F' => c - 'A' + 10,
+            _ => -1,
+        };
+
+        return value >= 0;
     }
 
     /// <summary>

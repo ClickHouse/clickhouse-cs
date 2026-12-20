@@ -1361,4 +1361,28 @@ public class ResolveTimezoneParseTests
         Assert.That(type.TimeZone, Is.Not.Null);
         Assert.That(type.TimeZone.MaxOffset, Is.EqualTo(Offset.FromSeconds(expectedOffsetSeconds)));
     }
+
+    // The server decodes escapes in the quoted timezone with its string literal rules:
+    // DateTime('Europe\/Berlin') names Europe/Berlin and DateTime('U\NTC') names UTC.
+    [TestCase("DateTime('Europe\\/Berlin')", "Europe/Berlin")]
+    [TestCase("DateTime('U\\NTC')", "UTC")]
+    [TestCase("DateTime64(3, 'Europe\\/Berlin')", "Europe/Berlin")]
+    [TestCase("DateTime64(3, 'U\\NTC')", "UTC")]
+    public void Parse_WithEscapesInTimezone_DecodesThemLikeTheServer(string typeString, string expectedZoneId)
+    {
+        var type = (AbstractDateTimeType)TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default);
+
+        Assert.That(type.TimeZone, Is.Not.Null);
+        Assert.That(type.TimeZone.Id, Is.EqualTo(expectedZoneId));
+    }
+
+    [TestCase(@"'Europe\/Berlin'", "Europe/Berlin")]
+    [TestCase(@"'U\NTC'", "UTC")]
+    [TestCase(@"'Europe\eBerlin'", "Europe\u001BBerlin")]
+    [TestCase(@"'Europe\zBerlin'", @"Europe\zBerlin")]
+    [TestCase(@"'Europe\\Berlin'", @"Europe\Berlin")]
+    public void UnquoteStringLiteral_DecodesEscapesLikeTheServer(string raw, string expected)
+    {
+        Assert.That(raw.UnquoteStringLiteral(), Is.EqualTo(expected));
+    }
 }

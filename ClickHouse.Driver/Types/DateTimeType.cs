@@ -1,6 +1,7 @@
 ﻿using System;
 using ClickHouse.Driver.Formats;
 using ClickHouse.Driver.Types.Grammar;
+using ClickHouse.Driver.Utility;
 using NodaTime;
 
 namespace ClickHouse.Driver.Types;
@@ -14,7 +15,7 @@ internal class DateTimeType : AbstractDateTimeType
         DateTimeZone timeZone = null;
         if (node.ChildNodes.Count > 0)
         {
-            var timeZoneName = node.ChildNodes[0].Value.Trim('\'');
+            var timeZoneName = node.ChildNodes[0].Value.UnquoteStringLiteral();
             timeZone = ResolveTimezone(timeZoneName);
         }
 

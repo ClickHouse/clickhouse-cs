@@ -99,6 +99,7 @@ internal static class QuotedText
             case 't': decoded?.Append('\t'); break;
             case 'v': decoded?.Append('\v'); break;
             case '0': decoded?.Append('\0'); break;
+            case 'N': break; // The server reads \N as nothing.
             case '\\' or '\'' or '"' or '`' or '/': decoded?.Append(c); break;
 
             // Preserve unknown escapes, matching the server lexer.
