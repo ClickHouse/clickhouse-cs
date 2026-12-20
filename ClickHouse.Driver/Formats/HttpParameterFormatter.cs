@@ -219,17 +219,18 @@ internal static class HttpParameterFormatter
         }
     }
 
-    // Issue #860: an array, List, dictionary, Stream, or Memory<byte> bound to a String-like type used
-    // to fall through to value.ToString(), which stores the CLR type name ("System.Int32[]") as data
-    // with no error. byte[] and ReadOnlyMemory<byte> are handled by their own arms above, so they never
-    // reach this check.
-    private static bool HasTextForm(object value)
-        => !(value is System.IO.Stream or Memory<byte> || (value is IEnumerable && value is not string));
+    // Issue #860: a non-text value bound to a String-like type used to fall through to
+    // value.ToString(), which stored the CLR type name ("System.Int32[]") or a culture-dependent
+    // rendering as data with no error. byte[] and ReadOnlyMemory<byte> are handled by their own
+    // arms above, so they never reach this check. Only string and char have a text form; every
+    // other type (object, Guid, numbers, dates, arrays, Stream, Memory<byte>) must be converted
+    // explicitly first.
+    private static bool HasTextForm(object value) => value is string or char;
 
     private static ArgumentException NotATextValue(object value)
         => new(
             $"String requires string, char, byte[], or ReadOnlyMemory<byte>, got {value.GetType().Name}. " +
-            "An array, List, dictionary, Stream, or Memory<byte> has no text form; convert it first.");
+            "Values of other types have no text form; convert the value to a string explicitly first.");
 
     private static bool TypeRequiresQuoting(ClickHouseType type) => type switch
     {

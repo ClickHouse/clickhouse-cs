@@ -84,6 +84,12 @@ public class HttpParameterFormatterTests
         yield return new TestCaseData(new[] { 1, 2 }, "LowCardinality(String)")
             .SetName("Format_NonTextValue_LowCardinalityString_Throws");
         yield return new TestCaseData(new[] { 1, 2 }, "FixedString(8)").SetName("Format_NonTextValue_FixedString_Throws");
+        yield return new TestCaseData(new object(), "String").SetName("Format_NonTextValue_Object_Throws");
+        yield return new TestCaseData(Guid.NewGuid(), "String").SetName("Format_NonTextValue_Guid_Throws");
+        yield return new TestCaseData(42, "String").SetName("Format_NonTextValue_Int_Throws");
+        yield return new TestCaseData(DateTime.UtcNow, "String").SetName("Format_NonTextValue_DateTime_Throws");
+        yield return new TestCaseData(new Memory<int>(new[] { 1, 2 }), "String")
+            .SetName("Format_NonTextValue_MemoryInt_Throws");
     }
 
     [TestCaseSource(nameof(NonTextStringParameterCases))]
@@ -133,6 +139,16 @@ public class HttpParameterFormatterTests
         Assert.That(
             HttpParameterFormatter.Format(parameter, "String", TypeSettings.Default),
             Is.EqualTo("x"));
+    }
+
+    [Test]
+    public void Format_StringBoundToString_StillFormatsTheText()
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "s", Value = "hello", ClickHouseType = "String" };
+
+        Assert.That(
+            HttpParameterFormatter.Format(parameter, "String", TypeSettings.Default),
+            Is.EqualTo("hello"));
     }
 
     // Issue #483: TimeOnly does not implement IConvertible, so it used to throw InvalidCastException
