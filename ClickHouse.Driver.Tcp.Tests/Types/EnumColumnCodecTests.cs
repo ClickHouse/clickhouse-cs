@@ -1,3 +1,4 @@
+using ClickHouse.Driver.Tcp;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -181,5 +182,63 @@ public class EnumColumnCodecTests
             Assert.That(thrown.Message, Does.Not.Contain("'m10'"));
             Assert.That(thrown.ParamName, Is.EqualTo("label"));
         });
+    }
+
+    [TestCase("b = 3")]
+    [TestCase("'b' x = 3")]
+    [TestCase("'b' 'c' = 3")]
+    [TestCase("`b` = 3")]
+    [TestCase("garbage'b' = 3")]
+    [TestCase("x = 'b' = 3")]
+    public void Create_MalformedMember_ThrowsFormatException(string member)
+    {
+        var typeStrings = new[]
+        {
+            $"Enum8('a' = 1, {member})",
+            $"Enum16('a' = 1, {member})",
+            $"Enum('a' = 1, {member})",
+            $"Nullable(Enum8('a' = 1, {member}))",
+            $"Array(Enum8('a' = 1, {member}))",
+        };
+
+        Assert.Multiple(() =>
+        {
+            foreach (var typeString in typeStrings)
+            {
+                Assert.That(
+                    () => ColumnCodecRegistry.Default.Resolve(typeString, ResolveContext.ForWrite),
+                    Throws.TypeOf<FormatException>(),
+                    typeString);
+                Assert.That(
+                    () => ClickHouseTcpTypes.CanWrite(typeString, typeof(string)),
+                    Throws.TypeOf<FormatException>(),
+                    "CanWrite: " + typeString);
+                Assert.That(
+                    () => ClickHouseTcpTypes.CanRead(typeString, typeof(string)),
+                    Throws.TypeOf<FormatException>(),
+                    "CanRead: " + typeString);
+            }
+        });
+    }
+
+    [TestCase("'a' = 1, 'b' = -2")]
+    [TestCase("'a' = 1, 'b' = 2")]
+    public void Create_WellFormedMemberInAnyEnumContainer_Parses(string member)
+    {
+        var typeStrings = new[]
+        {
+            $"Enum8({member})",
+            $"Enum16({member})",
+            $"Enum({member})",
+            $"Nullable(Enum8({member}))",
+            $"Array(Enum8({member}))",
+        };
+
+        foreach (var typeString in typeStrings)
+        {
+            Assert.DoesNotThrow(
+                () => ColumnCodecRegistry.Default.Resolve(typeString, ResolveContext.ForWrite),
+                typeString);
+        }
     }
 }

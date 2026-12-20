@@ -153,4 +153,57 @@ public class EnumTypeTests
         Assert.That(reparsed.Values, Is.EqualTo(original.Values));
         Assert.That(reparsed.ToString(), Is.EqualTo(original.ToString()));
     }
+
+    [TestCase("b = 3")]
+    [TestCase("'b' x = 3")]
+    [TestCase("'b' 'c' = 3")]
+    [TestCase("`b` = 3")]
+    [TestCase("garbage'b' = 3")]
+    [TestCase("x = 'b' = 3")]
+    public void ShouldRejectMalformedEnumMember(string member)
+    {
+        var typeStrings = new[]
+        {
+            $"Enum8('a' = 1, {member})",
+            $"Enum16('a' = 1, {member})",
+            $"Enum('a' = 1, {member})",
+            $"Nullable(Enum8('a' = 1, {member}))",
+            $"Array(Enum8('a' = 1, {member}))",
+        };
+
+        Assert.Multiple(() =>
+        {
+            foreach (var typeString in typeStrings)
+            {
+                Assert.That(
+                    () => TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default),
+                    Throws.TypeOf<FormatException>(),
+                    typeString);
+            }
+        });
+    }
+
+    [TestCase("Enum8('a' = 1, 'b' = -2)")]
+    [TestCase("Enum16('a' = -32768, 'b' = 32767)")]
+    [TestCase("Enum('a' = 1, 'b' = 2)")]
+    [TestCase("Nullable(Enum8('a' = 1, 'b' = 2))")]
+    [TestCase("Array(Enum8('a' = 1, 'b' = 2))")]
+    public void ShouldKeepAcceptingWellFormedEnumMembers(string typeString)
+        => Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default));
+
+    [Test]
+    public void ShouldDecodeWellFormedEnumLabels()
+    {
+        var type = (EnumType)TypeConverter.ParseClickHouseType(
+            "Enum8('a=b' = 1, 'it''s' = 2, 'DateTime(\\'UTC\\')' = -3, 'space label' = 4)",
+            TypeSettings.Default);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(type.Lookup("a=b"), Is.EqualTo(1));
+            Assert.That(type.Lookup("it's"), Is.EqualTo(2));
+            Assert.That(type.Lookup("DateTime('UTC')"), Is.EqualTo(-3));
+            Assert.That(type.Lookup("space label"), Is.EqualTo(4));
+        });
+    }
 }

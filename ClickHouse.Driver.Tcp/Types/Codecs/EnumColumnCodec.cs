@@ -224,9 +224,10 @@ internal static class EnumColumnCodec
     /// <summary>Parses a single <c>'label' = ordinal</c> member token into its label and ordinal.</summary>
     internal static (string Label, long Ordinal) ParseMember(string token, TypeNode node)
     {
-        // Scan the quoted label because it may contain escaped separators.
+        // Scan the quoted label because it may contain escaped separators. The label is the whole member
+        // prefix: text before the opening quote (for example 'garbage' in "garbage'b' = 3") is not a member.
         int open = token.IndexOf('\'');
-        if (open < 0)
+        if (open < 0 || token.Substring(0, open).Trim().Length != 0)
         {
             throw new FormatException($"Malformed enum member '{token}' in type '{node}': expected a quoted label.");
         }
