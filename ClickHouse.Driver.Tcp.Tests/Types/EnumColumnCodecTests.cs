@@ -43,13 +43,51 @@ public class EnumColumnCodecTests
     public void Create_DuplicateOrdinal_Throws()
         => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse("Enum8('a' = 1, 'b' = 1)")));
 
+    [Test]
+    public void Create_HexEscapedLabelAndSameTextLabel_AreDistinct()
+    {
+        // The server accepts both labels: the escaped label is é, the text label is Ã©.
+        var codec = (EnumColumnCodec<sbyte>)Enum8ColumnCodec.Create(
+            TypeParser.Parse("Enum8('\\xC3\\xA9' = 1, 'Ã©' = 2)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(codec.OrdinalToLabel[(sbyte)1], Is.EqualTo("é"));
+            Assert.That(codec.OrdinalToLabel[(sbyte)2], Is.EqualTo("Ã©"));
+        });
+    }
+
+    [Test]
+    public void Create_HexEscapedLabelMatchingTextLabel_Throws()
+        => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(
+            TypeParser.Parse("Enum8('\\xC3\\xA9' = 1, 'é' = 2)")));
+
+    [Test]
+    public void Create_InvalidUtf8Bytes_RemainDistinctLabels()
+    {
+        var codec = (EnumColumnCodec<sbyte>)Enum8ColumnCodec.Create(
+            TypeParser.Parse("Enum8('\\x80' = 1, '\\x81' = 2)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(codec.OrdinalToLabel[(sbyte)1], Is.Not.EqualTo(codec.OrdinalToLabel[(sbyte)2]));
+            Assert.That(codec.LabelToOrdinal[codec.OrdinalToLabel[(sbyte)1]], Is.EqualTo((sbyte)1));
+            Assert.That(codec.LabelToOrdinal[codec.OrdinalToLabel[(sbyte)2]], Is.EqualTo((sbyte)2));
+        });
+    }
+
     [TestCase(@"'a\'b' = 1", "a'b")]
     [TestCase(@"'a\\b' = 1", @"a\b")]
     [TestCase(@"'a\nb' = 1", "a\nb")]
     [TestCase(@"'a\tb' = 1", "a\tb")]
     [TestCase(@"'a\0b' = 1", "a\0b")]
     [TestCase(@"'a\x41b' = 1", "aAb")]
+    [TestCase(@"'\xC3\xA9' = 1", "é")]
+    [TestCase(@"'a\xC3\xA9b' = 1", "aéb")]
     [TestCase(@"'a\zb' = 1", @"a\zb")]
+    [TestCase(@"'a\éb' = 1", @"a\éb")]
+    [TestCase(@"'\中' = 1", @"\中")]
+    [TestCase(@"'a\é\xC3\xA9' = 1", @"a\éé")]
     [TestCase("'a''b' = 1", "a'b")]
     [TestCase("'' = 1", "")]
     public void Create_LabelWithAnEscape_DecodesItLikeTheServer(string member, string expected)

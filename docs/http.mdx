@@ -340,6 +340,7 @@ await client.InsertBinaryAsync("my_table", columns, batch2, options);
 * `ColumnTypes` takes priority over `UseSchemaCache`. If both are set, the explicit types are used.
 * The schema cache does not detect `ALTER TABLE` changes. If you modify the table schema, create a new `ClickHouseClient` or avoid `UseSchemaCache` for that table.
 * The cache is scoped to the `ClickHouseClient` instance and keyed by (database, table). Different column subsets on the same table share a single cached schema.
+* Enum labels in type strings use ClickHouse byte escapes. `\xC3\xA9` decodes to `é`, so it is the same label as a literal `é`; a declaration that contains both is rejected as a duplicate.
 </Note>
 
 ## ClickHouseClient {#clickhouse-client}

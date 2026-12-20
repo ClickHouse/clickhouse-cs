@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using ClickHouse.Driver.Formats;
 using ClickHouse.Driver.Types.Grammar;
@@ -98,7 +99,148 @@ internal class EnumType : ParameterizedType
         }
 
         return new KeyValuePair<string, int>(
-            Regex.Unescape(rawLabel),
+            UnescapeEnumLabel(rawLabel),
             Convert.ToInt32(rawValue, CultureInfo.InvariantCulture));
+    }
+
+    // The server reads each \xHH escape as one byte of the label and the label bytes as UTF-8, so the escapes
+    // are collected as bytes and decoded together with the text around them.
+    private static string UnescapeEnumLabel(string rawLabel)
+    {
+        var bytes = new List<byte>(rawLabel.Length);
+        var segmentStart = 0;
+        for (int i = 0; i < rawLabel.Length; i++)
+        {
+            if (rawLabel[i] != '\\' || i + 1 >= rawLabel.Length)
+                continue;
+
+            if (rawLabel[i + 1] == 'x'
+                && i + 3 < rawLabel.Length
+                && TryHexDigit(rawLabel[i + 2], out int high)
+                && TryHexDigit(rawLabel[i + 3], out int low))
+            {
+                if (i > segmentStart)
+                    bytes.AddRange(Encoding.UTF8.GetBytes(Regex.Unescape(rawLabel[segmentStart..i])));
+
+                bytes.Add((byte)((high << 4) | low));
+                i += 3;
+                segmentStart = i + 1;
+                continue;
+            }
+
+            // Any other escape: skip its escaped character so that a "\\x" does not start a hex escape.
+            i++;
+        }
+
+        if (segmentStart < rawLabel.Length)
+            bytes.AddRange(Encoding.UTF8.GetBytes(Regex.Unescape(rawLabel[segmentStart..])));
+
+        return DecodeUtf8PreservingInvalidBytes(bytes);
+    }
+
+    // Invalid UTF-8 bytes must not collapse to the replacement character: \x80 and \x81 are distinct
+    // labels to the server, so ordinal-only operations and duplicate checks need to tell them apart.
+    internal static string DecodeUtf8PreservingInvalidBytes(List<byte> bytes)
+    {
+        var builder = new StringBuilder(bytes.Count);
+        var index = 0;
+        while (index < bytes.Count)
+        {
+            if (TryDecodeRune(bytes, index, out string rune, out int consumed))
+            {
+                builder.Append(rune);
+                index += consumed;
+                continue;
+            }
+
+            builder.Append((char)(0xE000 + bytes[index]));
+            index++;
+        }
+
+        return builder.ToString();
+    }
+
+    private static bool TryDecodeRune(List<byte> bytes, int index, out string rune, out int consumed)
+    {
+        byte first = bytes[index];
+        if (first < 0x80)
+        {
+            rune = ((char)first).ToString();
+            consumed = 1;
+            return true;
+        }
+
+        int length;
+        int codePoint;
+        if (first is >= 0xC2 and <= 0xDF)
+        {
+            length = 2;
+            codePoint = first & 0x1F;
+        }
+        else if (first is >= 0xE0 and <= 0xEF)
+        {
+            length = 3;
+            codePoint = first & 0x0F;
+        }
+        else if (first is >= 0xF0 and <= 0xF4)
+        {
+            length = 4;
+            codePoint = first & 0x07;
+        }
+        else
+        {
+            rune = null;
+            consumed = 0;
+            return false;
+        }
+
+        if (index + length > bytes.Count)
+        {
+            rune = null;
+            consumed = 0;
+            return false;
+        }
+
+        for (int offset = 1; offset < length; offset++)
+        {
+            byte next = bytes[index + offset];
+            if ((next & 0xC0) != 0x80)
+            {
+                rune = null;
+                consumed = 0;
+                return false;
+            }
+
+            codePoint = (codePoint << 6) | (next & 0x3F);
+        }
+
+        // Reject overlong forms, surrogates, and code points above U+10FFFF.
+        if ((length == 2 && codePoint < 0x80)
+            || (length == 3 && codePoint < 0x800)
+            || (length == 4 && codePoint < 0x10000)
+            || codePoint > 0x10FFFF
+            || (codePoint >= 0xD800 && codePoint <= 0xDFFF))
+        {
+            rune = null;
+            consumed = 0;
+            return false;
+        }
+
+        rune = char.ConvertFromUtf32(codePoint);
+        consumed = length;
+        return true;
+    }
+
+    private static bool TryHexDigit(char c, out int value)
+    {
+        value = c switch
+        {
+            >= '0' and <= '9' => c - '0',
+            >= 'a' and <= 'f' => c - 'a' + 10,
+            >= 'A' and <= 'F' => c - 'A' + 10,
+            _ => -1,
+        };
+
+        return value >= 0;
     }
 }

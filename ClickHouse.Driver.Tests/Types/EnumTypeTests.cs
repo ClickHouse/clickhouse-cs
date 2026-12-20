@@ -98,6 +98,82 @@ public class EnumTypeTests
     }
 
     [Test]
+    public void ShouldDecodeHexEscapesAsUtf8Bytes()
+    {
+        var type = (EnumType)TypeConverter.ParseClickHouseType(
+            "Enum8('\\xC3\\xA9' = 1, '\\x61' = 2)",
+            TypeSettings.Default);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(type.Lookup("é"), Is.EqualTo(1));
+            Assert.That(type.Lookup("a"), Is.EqualTo(2));
+            Assert.That(type.Lookup(1), Is.EqualTo("é"));
+            Assert.That(type.Lookup(2), Is.EqualTo("a"));
+        });
+    }
+
+    [Test]
+    public void ShouldDecodeHexEscapesMixedWithPlainCharacters()
+    {
+        var type = (EnumType)TypeConverter.ParseClickHouseType(
+            "Enum8('a\\xC3\\xA9b' = 1)",
+            TypeSettings.Default);
+
+        Assert.That(type.Lookup("aéb"), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void ShouldKeepHexEscapedLabelAndSameTextLabelDistinct()
+    {
+        // The server accepts both labels: the escaped label is é, the text label is Ã©.
+        var type = (EnumType)TypeConverter.ParseClickHouseType(
+            "Enum8('\\xC3\\xA9' = 1, 'Ã©' = 2)",
+            TypeSettings.Default);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(type.Lookup("é"), Is.EqualTo(1));
+            Assert.That(type.Lookup("Ã©"), Is.EqualTo(2));
+        });
+    }
+
+    [Test]
+    public void ShouldRejectDuplicateLabelsWhenHexEscapedLabelMatchesTextLabel()
+    {
+        // The server rejects this type: both labels are é.
+        Assert.Throws<ArgumentException>(() => TypeConverter.ParseClickHouseType(
+            "Enum8('\\xC3\\xA9' = 1, 'é' = 2)",
+            TypeSettings.Default));
+    }
+
+    [Test]
+    public void ShouldDecodeHexEscapesInsideNullableEnum()
+    {
+        var type = (NullableType)TypeConverter.ParseClickHouseType(
+            "Nullable(Enum8('\\xC3\\xA9' = 1))",
+            TypeSettings.Default);
+        var enumType = (EnumType)type.UnderlyingType;
+
+        Assert.That(enumType.Lookup("é"), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void ShouldKeepInvalidUtf8BytesDistinct()
+    {
+        var type = (EnumType)TypeConverter.ParseClickHouseType(
+            "Enum8('\\x80' = 1, '\\x81' = 2)",
+            TypeSettings.Default);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(type.Lookup(1), Is.Not.EqualTo(type.Lookup(2)));
+            Assert.That(type.Lookup(type.Lookup(1)), Is.EqualTo(1));
+            Assert.That(type.Lookup(type.Lookup(2)), Is.EqualTo(2));
+        });
+    }
+
+    [Test]
     public void ShouldParseEnumLabelWithEqualsSign()
     {
         var typeString = "Enum8('a=b' = 1, 'plain' = 2)";
