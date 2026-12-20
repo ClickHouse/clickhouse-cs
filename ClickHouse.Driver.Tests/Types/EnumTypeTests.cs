@@ -153,4 +153,28 @@ public class EnumTypeTests
         Assert.That(reparsed.Values, Is.EqualTo(original.Values));
         Assert.That(reparsed.ToString(), Is.EqualTo(original.ToString()));
     }
+
+    [TestCase("Enum8('a' = 1, 'b' = 200)", "Enum8 ordinal 200 is out of the Int8 range [-128, 127].")]
+    [TestCase("Enum8('a' = 1, 'b' = -129)", "Enum8 ordinal -129 is out of the Int8 range [-128, 127].")]
+    [TestCase("Enum8('a' = 1, 'b' = 128)", "Enum8 ordinal 128 is out of the Int8 range [-128, 127].")]
+    [TestCase("Enum16('a' = 1, 'b' = 40000)", "Enum16 ordinal 40000 is out of the Int16 range [-32768, 32767].")]
+    [TestCase("Enum16('a' = 1, 'b' = -32769)", "Enum16 ordinal -32769 is out of the Int16 range [-32768, 32767].")]
+    [TestCase("Nullable(Enum8('a' = 1, 'b' = 200))", "Enum8 ordinal 200 is out of the Int8 range [-128, 127].")]
+    [TestCase("Nullable(Enum16('a' = 1, 'b' = 40000))", "Enum16 ordinal 40000 is out of the Int16 range [-32768, 32767].")]
+    public void Parse_WithOutOfRangeOrdinal_ThrowsFormatException(string typeString, string expectedMessage)
+    {
+        var ex = Assert.Throws<FormatException>(() => TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default));
+        Assert.That(ex.Message, Is.EqualTo(expectedMessage));
+    }
+
+    [TestCase("Enum8('a' = -128, 'b' = 127)")]
+    [TestCase("Enum16('a' = -32768, 'b' = 32767)")]
+    [TestCase("Nullable(Enum8('a' = -128, 'b' = 127))")]
+    [TestCase("Nullable(Enum16('a' = -32768, 'b' = 32767))")]
+    [TestCase("Array(Enum8('a' = -128, 'b' = 127))")]
+    public void Parse_WithBoundaryOrdinal_Parses(string typeString)
+    {
+        var type = TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default);
+        Assert.That(type, Is.Not.Null);
+    }
 }
