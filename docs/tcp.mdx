@@ -634,6 +634,12 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+`Time` and `Time64` accept `TimeSpan` (or `TimeOnly` for a time of day). Their range is
+`-999:59:59.999999999` through `999:59:59.999999999`; `Time64(P)` keeps `P` fractional digits for
+`P` from 0 through 9. When these types appear inside `Array`, `Tuple`, or `Map`, the driver adds
+single quotes around each clock value, so `('1:02:03.500', 1)` is a valid `Tuple(Time64(3), Int32)`
+parameter. A top-level `Time64(3)` is sent without quotes.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When

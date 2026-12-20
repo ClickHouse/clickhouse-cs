@@ -920,6 +920,10 @@ For string-like ClickHouse types (`String`, `FixedString`, `Enum8`, `Enum16`, `I
 
 Top-level string parameters (not embedded in a composite) are used verbatim without wrapping, so escaping is not required there.
 
+`Time` and `Time64` values are clock readings in the range `-999:59:59.999999999` through
+`999:59:59.999999999`. Inside `Array`, `Tuple`, or `Map`, the driver quotes each one, for example
+`['1:02:03.500']` or `('1:02:03.500', 1)` for `Time64(3)`; a top-level clock parameter is unquoted.
+
 **Formatter precedence:**
 
 1. `IParameterFormatter` (from `QueryOptions.ParameterFormatter`, falling back to `ClickHouseClientSettings.ParameterFormatter`). If it returns non-null, that value is used.
