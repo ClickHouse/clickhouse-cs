@@ -10,9 +10,20 @@ public static class Parser
         var tokens = Tokenizer.GetTokens(input).ToList();
         var stack = new Stack<SyntaxTreeNode>();
         SyntaxTreeNode current = null;
+        var previousWasClose = false;
 
         foreach (var token in tokens)
         {
+            // Whitespace between ")" and ",", ")" or the end of the input leaves an empty
+            // token after trimming. The server ignores this whitespace, so skip the token
+            // instead of creating an empty node (which fails with "Unknown type"). Other
+            // whitespace positions keep their existing behaviour.
+            if (token.Length == 0 && previousWasClose)
+            {
+                continue;
+            }
+
+            previousWasClose = token == ")";
             switch (token)
             {
                 case "(":

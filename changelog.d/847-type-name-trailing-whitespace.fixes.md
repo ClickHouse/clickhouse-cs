@@ -1,0 +1,1 @@
+* The HTTP client now reads whitespace between a closing `)` and the next `,`, `)` or the end of an application-written type name as the server does, instead of throwing `ArgumentException: Unknown type` (#847).
