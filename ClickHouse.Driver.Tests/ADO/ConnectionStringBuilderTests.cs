@@ -285,7 +285,9 @@ public class ConnectionStringBuilderTests
 
         var builder = ClickHouseConnectionStringBuilder.FromSettings(settings);
         var connectionString = new ClickHouseConnection(settings).ConnectionString;
+#if NET7_0_OR_GREATER
         var dataSourceConnectionString = new ClickHouseDataSource(settings).ConnectionString;
+#endif
         var roundTripped = builder.ToSettings();
 
         Assert.Multiple(() =>
@@ -296,7 +298,9 @@ public class ConnectionStringBuilderTests
             Assert.That(builder["set_array_setting"], Is.EqualTo(Convert.ToString(array, CultureInfo.InvariantCulture)));
             Assert.That(builder["set_custom_setting"], Is.EqualTo("custom-value"));
             Assert.That(connectionString, Does.Contain("set_guid_setting=" + guid.ToString()));
+#if NET7_0_OR_GREATER
             Assert.That(dataSourceConnectionString, Does.Contain("set_guid_setting=" + guid.ToString()));
+#endif
             Assert.That(roundTripped.CustomSettings["guid_setting"], Is.EqualTo(guid.ToString()));
             Assert.That(roundTripped.CustomSettings["timespan_setting"], Is.EqualTo(timeSpan.ToString()));
             Assert.That(roundTripped.CustomSettings["dto_setting"], Is.EqualTo(Convert.ToString(dateTimeOffset, CultureInfo.InvariantCulture)));
