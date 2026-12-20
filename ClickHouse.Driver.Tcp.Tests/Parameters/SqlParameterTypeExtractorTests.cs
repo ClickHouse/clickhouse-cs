@@ -340,4 +340,39 @@ public class SqlParameterTypeExtractorTests
             Assert.That(hints["p"], Is.EqualTo("Int32"));
         });
     }
+
+    // An integer Map key is a numeric literal, not a parameter name. Before the fix the scanner read
+    // {1:'a'} as a parameter "1" of type 'a', then threw on the conflicting {1:'b'}.
+    [TestCase("INSERT INTO t VALUES ({1:'a'})")]
+    [TestCase("INSERT INTO t VALUES ({1:'a'}, {1:'b'})")]
+    [TestCase("INSERT INTO t VALUES ([{1:'a'}, {1:'b'}])")]
+    [TestCase("INSERT INTO t VALUES ({1:2})")]
+    [TestCase("INSERT INTO t VALUES ({1:2}, {1:3})")]
+    [TestCase("INSERT INTO t VALUES ({1:{2:'a'}}, {1:{2:'b'}})")]
+    [TestCase("INSERT INTO t VALUES ({123:'a'}, {123:'b'})")]
+    public void ExtractTypeHints_MapLiteralWithIntegerKeys_IsNotAParameter(string sql)
+    {
+        Assert.That(SqlParameterTypeExtractor.ExtractTypeHints(sql), Is.Empty);
+    }
+
+    [TestCase("INSERT INTO t VALUES ({'k':'a'}, {'k':'b'})")]
+    [TestCase("INSERT INTO t VALUES ({-1:2}, {-1:3})")]
+    [TestCase("INSERT INTO t VALUES ({1:'a'}, {1:'a'})")]
+    public void ExtractTypeHints_MapLiteralThatWasAlreadyAccepted_ReturnsEmptyDictionary(string sql)
+    {
+        Assert.That(SqlParameterTypeExtractor.ExtractTypeHints(sql), Is.Empty);
+    }
+
+    [Test]
+    public void ExtractTypeHints_IntegerMapLiteralNextToRealHint_ExtractsOnlyTheRealHint()
+    {
+        Dictionary<string, string> hints =
+            SqlParameterTypeExtractor.ExtractTypeHints("INSERT INTO t VALUES ({p:UInt8}, {1:2}, {1:3})");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(hints, Has.Count.EqualTo(1));
+            Assert.That(hints["p"], Is.EqualTo("UInt8"));
+        });
+    }
 }
