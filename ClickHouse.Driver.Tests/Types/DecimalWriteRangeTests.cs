@@ -104,4 +104,18 @@ public class DecimalWriteRangeTests
             Assert.DoesNotThrow(() => Write(type, null));
         });
     }
+
+    [Test]
+    public void Write_RepeatedValues_UsesTheSamePrecisionBounds()
+    {
+        var type = Parse("Decimal(9, 0)");
+
+        Assert.Multiple(() =>
+        {
+            Assert.DoesNotThrow(() => Write(type, 999999999m));
+            Assert.DoesNotThrow(() => Write(type, -999999999m));
+            Assert.Throws<OverflowException>(() => Write(type, 1000000000m));
+            Assert.Throws<OverflowException>(() => Write(type, -1000000000m));
+        });
+    }
 }
