@@ -1,1 +1,1 @@
-* Fixed writing decimal values that exceed the declared precision: `InsertBinaryAsync` now throws `OverflowException` instead of storing a silently truncated value, matching the TCP client. (#811)
+* Fixed writing decimal values that exceed the declared precision: `InsertBinaryAsync` now throws `ClickHouseBulkCopySerializationException` with an inner `OverflowException` instead of silently storing an out-of-range value, matching the TCP client. (#811)
