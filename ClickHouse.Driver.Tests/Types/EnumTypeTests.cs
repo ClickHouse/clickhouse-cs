@@ -116,7 +116,8 @@ public class EnumTypeTests
     [TestCase("Nullable(Enum8('a' = 1, 'b' == 3))", "b", 3)]
     public void ShouldTreatDoubledSeparatorAsSingleEquals(string typeString, string label, int ordinal)
     {
-        var type = (EnumType)TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default);
+        var parsed = TypeConverter.ParseClickHouseType(typeString, TypeSettings.Default);
+        var type = (EnumType)(parsed is NullableType nullable ? nullable.UnderlyingType : parsed);
 
         Assert.Multiple(() =>
         {
