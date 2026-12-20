@@ -422,9 +422,9 @@ internal static class TcpParameterFormatter
             ? DateTimeZones.UnquoteTimezone(type.Arguments[^1])
             : null;
 
-        // A DateTime64 precision digit is not a timezone.
+        // A DateTime64 precision (which may carry a leading sign) is not a timezone.
         return declared is not null
-            && int.TryParse(declared, NumberStyles.None, CultureInfo.InvariantCulture, out _)
+            && int.TryParse(declared, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)
                 ? null
                 : declared;
     }
@@ -650,10 +650,20 @@ internal static class TcpParameterFormatter
     }
 
     private static int ScaleOf(TypeNode type, int defaultScale)
-        => type.Arguments.Count > 0
-            && int.TryParse(type.Arguments[0].Name, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int scale)
-            ? scale
-            : defaultScale;
+    {
+        if (type.Arguments.Count == 0
+            || !int.TryParse(type.Arguments[0].Name, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int scale))
+        {
+            return defaultScale;
+        }
+
+        if (scale < 0 || scale > 9)
+        {
+            throw new FormatException($"{type.Name} precision {scale} is out of the supported range 0..9.");
+        }
+
+        return scale;
+    }
 
     private static string QuoteIfNeeded(string value, bool quote) => quote ? value.QuoteSingle() : value;
 }
