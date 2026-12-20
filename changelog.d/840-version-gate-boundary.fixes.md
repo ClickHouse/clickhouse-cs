@@ -1,0 +1,1 @@
+﻿* Fixed the test version gates so that `[FromVersion(X, Y)]` runs on a server reported as `X.Y` (for example `CLICKHOUSE_VERSION=26.8`), and `[IgnoreInVersion(X, Y, B)]` ignores only build `B` of version `X.Y` (#840).

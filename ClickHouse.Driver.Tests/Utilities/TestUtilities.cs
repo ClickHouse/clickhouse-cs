@@ -11,6 +11,7 @@ using System.Text;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
 using ClickHouse.Driver.Numerics;
+using ClickHouse.Driver.Tests.Attributes;
 using ClickHouse.Driver.Utility;
 using System.Text.Json.Nodes;
 using NUnit.Framework.Constraints;
@@ -65,7 +66,7 @@ public static class TestUtilities
         TestEnvironment = GetClickHouseTestEnvironment();
 
         var versionString = Environment.GetEnvironmentVariable("CLICKHOUSE_VERSION");
-        if (string.IsNullOrEmpty(versionString) || versionString == "latest" || versionString == "head")
+        if (VersionGate.IsUnsetOrLatest(versionString))
         {
             // If there's no version string in the env, get it from the server
             var conn = TestUtilities.GetTestClickHouseConnection();
@@ -76,7 +77,7 @@ public static class TestUtilities
 
         try
         {
-            ServerVersion = Version.Parse(versionString.Split(':').Last().Trim());
+            ServerVersion = VersionGate.ParseServerVersion(versionString);
             SupportedFeatures = ClickHouseFeatureMap.GetFeatureFlags(ServerVersion);
         }
         catch

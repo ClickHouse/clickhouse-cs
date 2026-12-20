@@ -28,7 +28,7 @@ public class FromVersionAttribute : NUnitAttribute, IApplyToTest
         if (server == null)
             return; // 'latest' version
 
-        if (version <= server)
+        if (VersionGate.IsFromVersion(server, version))
             return;
 
         test.RunState = RunState.Ignored;
