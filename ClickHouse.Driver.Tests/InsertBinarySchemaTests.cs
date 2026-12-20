@@ -181,6 +181,30 @@ public class InsertBinarySchemaTests : AbstractConnectionTestFixture
     }
 
     [Test]
+    public async Task InsertBinaryAsync_WithUnbalancedColumnType_ThrowsBeforeWritingRows()
+    {
+        var tableName = CreateTableName();
+        await client.ExecuteNonQueryAsync($@"CREATE TABLE {tableName} (v Nullable(String)) ENGINE = Memory");
+        var options = new InsertOptions
+        {
+            ColumnTypes = new Dictionary<string, string>
+            {
+                ["v"] = "Nullable(String",
+            },
+        };
+
+        Assert.ThrowsAsync<FormatException>(async () =>
+            await client.InsertBinaryAsync(
+                tableName,
+                new[] { "v" },
+                new List<object[]> { new object[] { "hello" }, new object[] { "world" } },
+                options));
+
+        var count = (ulong)await client.ExecuteScalarAsync($"SELECT count() FROM {tableName}");
+        Assert.That(count, Is.EqualTo(0UL));
+    }
+
+    [Test]
     public async Task InsertBinaryAsync_WithSchemaCache_ShouldQueryOnce()
     {
         var tableName = await CreateSimpleTestTableAsync();

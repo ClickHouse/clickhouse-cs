@@ -116,4 +116,45 @@ public class TypeNameTrailingWhitespaceTests
             () => TypeConverter.ParseClickHouseType(typeName, TypeSettings.Default),
             Throws.TypeOf<ArgumentException>());
     }
+
+    [TestCase("Tuple()")]
+    [TestCase("Tuple( )")]
+    [TestCase("DateTime()")]
+    [TestCase("DateTime( )")]
+    [TestCase("JSON()")]
+    [TestCase("JSON( )")]
+    public void ShouldParseEmptyOptionalArgumentList(string typeName)
+    {
+        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType(typeName, TypeSettings.Default));
+    }
+
+    [TestCase("Tuple(t Tuple())")]
+    [TestCase("Tuple(t Tuple( ))")]
+    [TestCase("Tuple(`a b` Tuple( ))")]
+    public void ShouldParseNamedElementWithEmptyOptionalArgumentList(string typeName)
+    {
+        Assert.DoesNotThrow(() => TypeConverter.ParseClickHouseType(typeName, TypeSettings.Default));
+    }
+
+    [TestCase("Tuple(m Map(String, ))")]
+    [TestCase("Tuple(m Map(String, UInt8, UInt16, ))")]
+    public void ShouldRejectNamedElementWithWrongArgumentCount(string typeName)
+    {
+        Assert.That(
+            () => TypeConverter.ParseClickHouseType(typeName, TypeSettings.Default),
+            Throws.TypeOf<ArgumentException>());
+    }
+
+    [TestCase("Array((Int32))")]
+    public void ShouldRejectExtraParenthesesAroundType(string typeName)
+    {
+        Assert.Throws<FormatException>(() => TypeConverter.ParseClickHouseType(typeName, TypeSettings.Default));
+    }
+
+    [TestCase("")]
+    [TestCase("   ")]
+    public void ShouldRejectEmptyTypeName(string typeName)
+    {
+        Assert.Throws<FormatException>(() => TypeConverter.ParseClickHouseType(typeName, TypeSettings.Default));
+    }
 }

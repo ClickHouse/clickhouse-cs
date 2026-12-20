@@ -1,13 +1,27 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using ClickHouse.Driver.Utility;
 
 namespace ClickHouse.Driver.Types.Grammar;
 
 public static class Parser
 {
+    /// <summary>
+    /// Parses a ClickHouse type name into its syntax tree.
+    /// </summary>
+    /// <param name="input">The type name (e.g. <c>Array(Nullable(String))</c>).</param>
+    /// <returns>The root of the parsed type tree.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="input"/> is null.</exception>
+    /// <exception cref="FormatException">
+    /// The type name is empty, has unbalanced parentheses, or has a separator outside an argument list.
+    /// The server rejects these names as a syntax error, so the client must reject them too instead of
+    /// reading them as a different type or failing with an internal exception.
+    /// </exception>
     public static SyntaxTreeNode Parse(string input)
     {
+        ArgumentNullException.ThrowIfNull(input);
+
         var tokens = Tokenizer.GetTokens(input).ToList();
         var stack = new Stack<SyntaxTreeNode>();
         SyntaxTreeNode current = null;
@@ -18,32 +32,31 @@ public static class Parser
         {
             var token = tokens[tokenIndex];
 
-            // Whitespace after ")" is ignored. Whitespace after "," is ignored only when
-            // the comma is a trailing comma before ")". Other empty tokens are missing
-            // type arguments, not whitespace between complete tokens.
+            // The tokenizer emits an empty token for whitespace between delimiters.
+            // Whitespace inside a parameter list is not a type; each type's Parse
+            // decides whether an empty argument list or a trailing comma is valid.
             if (token.Length == 0)
             {
-                var isBeforeClose = tokenIndex + 1 < tokens.Count && tokens[tokenIndex + 1] == ")";
-                var isEmptyTuple = isBeforeClose
-                    && current == null
-                    && stack.Count > 0
-                    && stack.Peek()?.Value == "Tuple";
-
                 if (previousWasClose)
                 {
                     continue;
                 }
 
-                if (isBeforeClose && (afterComma || isEmptyTuple))
+                if (stack.Count > 0)
                 {
                     continue;
                 }
 
-                throw new ArgumentException($"Malformed type name '{input}': expected a type name.");
+                throw new FormatException($"Malformed type name '{input}': expected a type name.");
             }
 
             if (token == "," && (afterComma || current == null))
             {
+                if (stack.Count == 0)
+                {
+                    throw new FormatException($"Malformed type name '{input}': ',' or ')' outside an argument list.");
+                }
+
                 throw new ArgumentException($"Malformed type name '{input}': expected a type name before ','.");
             }
 
@@ -58,10 +71,15 @@ public static class Parser
                     current = null;
                     break;
                 case ",":
-                    AddParsedNode(stack, ref current);
+                    AddParsedNode(stack, ref current, input);
                     break;
                 case ")":
-                    AddParsedNode(stack, ref current);
+                    if (stack.Count == 0)
+                    {
+                        throw new FormatException($"Malformed type name '{input}': ')' has no matching '('.");
+                    }
+
+                    AddParsedNode(stack, ref current, input);
                     current = stack.Pop();
                     ValidateParameterList(current, input);
                     break;
@@ -70,6 +88,17 @@ public static class Parser
                     break;
             }
         }
+
+        if (stack.Count > 0)
+        {
+            throw new FormatException($"Malformed type name '{input}': '(' is never closed.");
+        }
+
+        if (current == null)
+        {
+            throw new FormatException($"Malformed type name '{input}': expected a type name.");
+        }
+
         return current;
     }
 
@@ -80,7 +109,8 @@ public static class Parser
             return;
         }
 
-        switch (node.Value)
+        var typeName = GetTypeName(node.Value);
+        switch (typeName)
         {
             case "Array":
             case "Nullable":
@@ -88,14 +118,14 @@ public static class Parser
             case "FixedString":
                 if (node.ChildNodes.Count != 1)
                 {
-                    throw new ArgumentException($"Malformed type name '{input}': {node.Value} requires one argument.");
+                    throw new ArgumentException($"Malformed type name '{input}': {typeName} requires one argument.");
                 }
 
                 break;
             case "Map":
                 if (node.ChildNodes.Count != 2)
                 {
-                    throw new ArgumentException($"Malformed type name '{input}': Map requires two arguments.");
+                    throw new ArgumentException($"Malformed type name '{input}': {typeName} requires two arguments.");
                 }
 
                 break;
@@ -104,18 +134,35 @@ public static class Parser
             case "Enum16":
                 if (node.ChildNodes.Count == 0)
                 {
-                    throw new ArgumentException($"Malformed type name '{input}': {node.Value} requires at least one argument.");
+                    throw new ArgumentException($"Malformed type name '{input}': {typeName} requires at least one argument.");
                 }
 
                 break;
         }
     }
 
-    private static void AddParsedNode(Stack<SyntaxTreeNode> stack, ref SyntaxTreeNode current)
+    private static string GetTypeName(string value)
     {
+        var separator = value.IndexOfNameTypeSeparator();
+        return separator > 0 ? value.Substring(separator + 1).Trim() : value.Trim();
+    }
+
+    private static void AddParsedNode(Stack<SyntaxTreeNode> stack, ref SyntaxTreeNode current, string input)
+    {
+        if (stack.Count == 0)
+        {
+            throw new FormatException($"Malformed type name '{input}': ',' or ')' outside an argument list.");
+        }
+
         if (current != null)
         {
-            stack.Peek().ChildNodes.Add(current);
+            var parent = stack.Peek();
+            if (parent == null)
+            {
+                throw new FormatException($"Malformed type name '{input}': expected a type name before '('.");
+            }
+
+            parent.ChildNodes.Add(current);
             current = null;
         }
     }

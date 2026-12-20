@@ -322,6 +322,10 @@ var options = new InsertOptions
 await client.InsertBinaryAsync("my_table", ["id", "name", "score"], rows, options);
 ```
 
+Each type string is parsed locally before any data is written. A malformed type name, including
+unbalanced parentheses such as `Nullable(String`, throws `FormatException` and does not send an
+insert request.
+
 **Option 2: Cache the schema**
 
 When you insert into the same table repeatedly, set `UseSchemaCache = true` to query the schema once and reuse it for subsequent inserts on the same `ClickHouseClient` instance:
@@ -728,6 +732,11 @@ SELECT * FROM table WHERE val = {tuple_in_tuple:Tuple(UInt8, Tuple(String, UInt8
 ```sql
 INSERT INTO table VALUES ({val1:Int32}, {val2:Array(UInt8)})
 ```
+
+Type names in `{name:Type}` hints are parsed locally. Unbalanced parentheses throw `FormatException`
+before the query is sent. Whitespace after a closing `)` and the server-accepted trailing comma
+before `)` are accepted; a missing required argument such as `Map(String, )` or `Array()` throws
+`ArgumentException`.
 
 <Note>
 SQL 'bind' parameters are passed as HTTP URI query parameters, so using too many of them may result in a "URL too long" exception. Use `InsertBinaryAsync` for bulk data insertion to avoid this limitation.
