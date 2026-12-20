@@ -221,4 +221,41 @@ public class HttpParameterFormatterTests
             CultureInfo.CurrentUICulture = originalUICulture;
         }
     }
+
+    // Issue #806: a {name:Type} hint goes through the same type-name parser as ColumnTypes, so a
+    // malformed hint must fail the same way (FormatException, as the TCP parser does) instead of
+    // being read as a different type or failing with an internal exception.
+    [Test]
+    [TestCaseSource(nameof(MalformedTypeNames))]
+    public void Format_MalformedTypeName_ThrowsFormatException(string clickHouseType)
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "p",
+            Value = "x",
+            ClickHouseType = clickHouseType,
+        };
+
+        Assert.Throws<FormatException>(() =>
+            HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
+    }
+
+    private static IEnumerable<string> MalformedTypeNames()
+    {
+        yield return "Nullable(String";
+        yield return "Array(Int32";
+        yield return "Map(String, Int32";
+        yield return "Nullable(Int32))";
+        yield return "Array(Int32),Int64";
+        yield return "SimpleAggregateFunction(";
+        yield return "Array)";
+        yield return ")";
+        yield return "(";
+        yield return ",";
+        yield return "Nullable(Int32),";
+        yield return "Array((Int32))";
+        yield return "Array(Int32)(";
+        yield return "";
+        yield return "   ";
+    }
 }

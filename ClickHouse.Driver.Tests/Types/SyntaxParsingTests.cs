@@ -1,5 +1,7 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
+using ClickHouse.Driver.Types;
 using ClickHouse.Driver.Types.Grammar;
 using NUnit.Framework;
 
@@ -84,6 +86,37 @@ public class TypeGrammarParsingTests
         Assert.That(Parser.Parse(input).ChildNodes, Has.Count.EqualTo(expectedChildCount));
     }
 
+    // Issue #806: the server rejects these names with SYNTAX_ERROR. The HTTP parser used to read an
+    // unclosed '(' as the innermost type and to throw InvalidOperationException/NullReferenceException
+    // for the other shapes, so a misspelled ColumnTypes entry could store rows with the wrong type.
+    [Test]
+    [TestCaseSource(nameof(MalformedTypeNames))]
+    public static void ParseShouldRejectMalformedTypeName(string input)
+    {
+        var exception = Assert.Throws<FormatException>(() => Parser.Parse(input));
+        Assert.That(exception.Message, Does.Contain("Malformed type name"));
+    }
+
+    [Test]
+    [TestCaseSource(nameof(MalformedTypeNames))]
+    public static void TypeConverterShouldRejectMalformedTypeName(string input)
+    {
+        Assert.Throws<FormatException>(() => TypeConverter.ParseClickHouseType(input, TypeSettings.Default));
+    }
+
+    [Test]
+    [TestCase("Array(Nullable(Int32))")]
+    [TestCase("Map(String, Array(Nullable(Int32)))")]
+    [TestCase("Tuple(Int32, String)")]
+    [TestCase("Nested(a Int32, b String)")]
+    [TestCase("LowCardinality(Nullable(String))")]
+    [TestCase("Nullable(Array(LowCardinality(String)))")]
+    [TestCase("Tuple(Tuple(), Int32)")]
+    public static void ParseShouldAcceptBalancedNestedTypeName(string input)
+    {
+        Assert.DoesNotThrow(() => Parser.Parse(input));
+    }
+
     private static void AssertAcyclic(SyntaxTreeNode node, HashSet<SyntaxTreeNode> ancestors)
     {
         Assert.That(ancestors, Does.Not.Contain(node), $"Node '{node.Value}' is its own ancestor");
@@ -96,5 +129,24 @@ public class TypeGrammarParsingTests
     }
 
     public static IList<string> Types => TestCases.GetDataTypeSamples().Select(s => s.ClickHouseType).Distinct().OrderBy(t => t).ToList();
+
+    private static IEnumerable<string> MalformedTypeNames()
+    {
+        yield return "Nullable(String";
+        yield return "Array(Int32";
+        yield return "Map(String, Int32";
+        yield return "Nullable(Int32))";
+        yield return "Array(Int32),Int64";
+        yield return "SimpleAggregateFunction(";
+        yield return "Array)";
+        yield return ")";
+        yield return "(";
+        yield return ",";
+        yield return "Nullable(Int32),";
+        yield return "Array((Int32))";
+        yield return "Array(Int32)(";
+        yield return "";
+        yield return "   ";
+    }
 }
 

@@ -48,6 +48,11 @@ public static class Parser
                     current = stack.Pop();
                     break;
                 default:
+                    if (token.Length == 0)
+                    {
+                        throw new FormatException($"Malformed type name '{input}': expected a type name.");
+                    }
+
                     current = new SyntaxTreeNode { Value = token };
                     break;
             }
@@ -74,7 +79,13 @@ public static class Parser
 
         if (current != null)
         {
-            stack.Peek().ChildNodes.Add(current);
+            var parent = stack.Peek();
+            if (parent == null)
+            {
+                throw new FormatException($"Malformed type name '{input}': expected a type name before '('.");
+            }
+
+            parent.ChildNodes.Add(current);
             current = null;
         }
     }
