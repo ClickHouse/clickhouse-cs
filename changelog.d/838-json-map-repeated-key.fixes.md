@@ -1,0 +1,1 @@
+* A JSON typed path of a map type now throws a `SerializationException` when a row repeats a key, instead of silently keeping only the last value of that key. `AllowDuplicateJsonKeys` keeps the read working and keeps the last value, and `JsonReadMode.String` still returns every pair. [#838](https://github.com/ClickHouse/clickhouse-cs/issues/838)

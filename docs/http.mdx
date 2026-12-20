@@ -114,7 +114,7 @@ In a connection string, a `bool` key accepts `true`, `false` (in any case), `1`,
 | JsonWriteMode | `JsonWriteMode` | `String` | `JsonWriteMode` | How JSON data is sent: `String` (serializes via `JsonSerializer`, accepts all inputs) or `Binary` (registered POCOs only with type hints) |
 | JsonNullPathMode | `JsonNullPathMode` | `Include` | `JsonNullPathMode` | Whether a typed JSON path whose value is null is in the returned `JsonObject`: `Include` (the path holds a JSON null, as the server renders it) or `Omit` (the path is left out). Does not apply to `JsonReadMode.String`. See [Typed paths and nulls](#type-map-reading-json-nulls) |
 | MapReadMode | `MapReadMode` | `Dictionary` | `MapReadMode` | How `Map(K, V)` data is returned: `Dictionary` (returns `Dictionary<K, V>`; a repeated key keeps only its last value) or `KeyValuePairs` (returns `List<KeyValuePair<K, V>>`, keeping every pair). See [Map type](#type-map-reading-map) |
-| AllowDuplicateJsonKeys | `bool` | `false` | `AllowDuplicateJsonKeys` | How to read a `JSON` row whose overlapping paths both hold a value. `false` throws, because keeping either value means dropping the other; `true` keeps whichever the row carries last. See [Overlapping paths](#type-map-reading-json) |
+| AllowDuplicateJsonKeys | `bool` | `false` | `AllowDuplicateJsonKeys` | How to read a `JSON` row which a `JsonObject` cannot hold unchanged: overlapping paths which both hold a value, or a map path whose key repeats. `false` throws, because keeping either value means dropping the other; `true` keeps whichever the row carries last. See [Overlapping paths](#type-map-reading-json) and [Repeated map keys](#type-map-reading-json-map-keys) |
 
 ### Session management {#session-management}
 
@@ -1873,6 +1873,26 @@ A JSON map key type other than exactly `String` — `Map(LowCardinality(String),
 example — throws `NotSupportedException`.
 </Note>
 
+##### Repeated map keys {#type-map-reading-json-map-keys}
+
+A ClickHouse map can hold the same key twice, and a typed path of a map type is sent with every
+pair. A map path reads into a `JsonObject`, which cannot hold two values for one key, so
+`JsonReadMode.Binary` and `JsonReadMode.None` throw a `SerializationException` naming the path and
+the key. This holds whatever `MapReadMode` is set to, because a map path is always a `JsonObject`,
+and for a map anywhere in the path's type: `JSON(v Map(String, UInt8))`, `JSON(a.v Map(...))`,
+`JSON(v Map(String, Map(...)))` and `JSON(arr Array(Map(...)))` all throw, naming the map which
+holds the repeated key (`v`, `a.v`, `v.inner` and `arr[0]`).
+
+Set `AllowDuplicateJsonKeys` to keep reading instead. The driver then keeps the last value of the
+repeated key and drops the earlier ones, so the result is lossy: `{"v":{"k":11,"k":22}}` reads as
+`{"v":{"k":22}}`.
+
+Read such a column with `JsonReadMode.String` to get the server's JSON text unchanged, every pair
+included.
+
+A top-level `Map` column is not affected: it reads as a dictionary or as a list of pairs, as the
+[Map type](#type-map-reading-map) section describes.
+
 ##### Overlapping paths {#overlapping-paths}
 
 ClickHouse accepts a column which declares a path both as a value and as the parent of another
@@ -1895,7 +1915,8 @@ Set `AllowDuplicateJsonKeys` to keep reading the column as a `JsonObject` instea
 driver then keeps whichever of the two values the row carries last and drops the other, so the
 result is lossy: `JSON(a Int64, a.b Int64)` holding `{"a.b":7}` reads as `{"a":0}`. A path which
 holds a value and whose parent holds a scalar or an array still throws, because a subtree cannot be
-placed under either.
+placed under either. The same setting also covers a repeated key in a JSON map path — see
+[Repeated map keys](#type-map-reading-json-map-keys).
 
 ```csharp
 var settings = new ClickHouseClientSettings("Host=localhost")
@@ -1934,6 +1955,10 @@ var settings = new ClickHouseClientSettings("Host=localhost")
 ```
 
 The mode selects the framework type of a `Map` column, so it also applies to `GetFieldValue<T>`, the schema types the driver reports, and POCO property mapping. It applies wherever a map appears in a column's type tree — `Array(Map(...))`, `Map(K, Map(...))`, `Tuple(..., Map(...))` and `Dynamic` included.
+
+A map typed path of a `JSON` column is the exception: it reads as a `JsonObject`, which neither
+mode changes, so a repeated key cannot be kept in either mode — see
+[Repeated map keys](#type-map-reading-json-map-keys).
 
 Both representations are accepted on the write path in either mode — see [writing maps](#type-map-writing-other).
 
