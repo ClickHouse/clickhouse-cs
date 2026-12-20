@@ -1,7 +1,9 @@
 using System;
 using System.Net;
+using System.Text;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
+using ClickHouse.Driver.Numerics;
 using ClickHouse.Driver.Tests.Attributes;
 using ClickHouse.Driver.Utility;
 using NUnit.Framework.Legacy;
@@ -242,6 +244,55 @@ public class VariantTests : AbstractConnectionTestFixture
         Assert.That(reader.GetValue(1), Is.EqualTo(array));
         Assert.That(reader.GetString(2), Is.EqualTo("Array(Int64)"));
 
+        ClassicAssert.IsFalse(reader.Read());
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Variant)]
+    [TestCase(true, false)]
+    [TestCase(false, false)]
+    [TestCase(true, true)]
+    public async Task InsertBinaryAsync_DecimalAndStringRepresentations_ShouldMatchTheirMembers(bool useCustomDecimals, bool readStringsAsByteArrays)
+    {
+        var targetTable = CreateTableName();
+        await client.ExecuteNonQueryAsync(
+            $"CREATE OR REPLACE TABLE {targetTable} (id UInt8, v Variant(Decimal(9, 2), String)) ENGINE = Memory");
+
+        var builder = TestUtilities.GetConnectionStringBuilder();
+        builder.UseCustomDecimals = useCustomDecimals;
+        builder.ReadStringsAsByteArrays = readStringsAsByteArrays;
+        using var settingsClient = new ClickHouseClient(builder.ToString());
+
+        await settingsClient.InsertBinaryAsync(targetTable, ["id", "v"], [
+            new object[] { (byte)1, 1.25m },
+            new object[] { (byte)2, new ClickHouseDecimal(2.5m) },
+            new object[] { (byte)3, "x" },
+            new object[] { (byte)4, Encoding.UTF8.GetBytes("y") },
+        ]);
+
+        using var reader = await connection.ExecuteReaderAsync(
+            $"SELECT concat(toString(v), ' (', variantType(v), ')') FROM {targetTable} ORDER BY id");
+        foreach (var expected in new[] { "1.25 (Decimal(9, 2))", "2.5 (Decimal(9, 2))", "x (String)", "y (String)" })
+        {
+            ClassicAssert.IsTrue(reader.Read());
+            Assert.That(reader.GetString(0), Is.EqualTo(expected));
+        }
+        ClassicAssert.IsFalse(reader.Read());
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Variant)]
+    [FromVersion(25, 4)]
+    public async Task ParameterizedSelect_DecimalForDecimalMember_ShouldRoundTrip()
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT toString(v), variantType(v) FROM (SELECT {var:Variant(Decimal(9, 2), String)} AS v)";
+        command.AddParameter("var", 1.25m);
+
+        using var reader = await command.ExecuteReaderAsync();
+        ClassicAssert.IsTrue(reader.Read());
+        Assert.That(reader.GetString(0), Is.EqualTo("1.25"));
+        Assert.That(reader.GetString(1), Is.EqualTo("Decimal(9, 2)"));
         ClassicAssert.IsFalse(reader.Read());
     }
 }

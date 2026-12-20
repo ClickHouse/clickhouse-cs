@@ -126,6 +126,12 @@ internal class DecimalType : ParameterizedType, ITypedWriter<decimal>, ITypedWri
 
     public override string ToString() => $"{Name}({Precision}, {Scale})";
 
+    /// <summary>
+    /// A Variant member is selected by <see cref="CanWrite"/>, so it accepts both decimal
+    /// representations, whatever <see cref="FrameworkType"/> the read setting selects.
+    /// </summary>
+    public override bool CanWrite(object value) => value is decimal or ClickHouseDecimal;
+
     public override void Write(ExtendedBinaryWriter writer, object value)
     {
         try
