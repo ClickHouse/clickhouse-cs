@@ -280,4 +280,55 @@ public class HttpParameterFormatterTests
 
         Assert.That(formatted, Is.EqualTo(expected));
     }
+
+    [TestCase("", "Array(Decimal(18, 4))")]
+    [TestCase("  ", "Array(Decimal(18, 4))")]
+    public void Format_CompositeDecimal_EmptyOrWhitespaceElement_RetainsOuterContext(string value, string clickHouseType)
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "amounts",
+            Value = new object[] { value },
+            ClickHouseType = clickHouseType,
+        };
+
+        var ex = Assert.Throws<ArgumentException>(
+            () => HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
+
+        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(clickHouseType));
+    }
+
+    [TestCase("", "Map(String, Decimal(18, 4))")]
+    [TestCase("  ", "Map(String, Decimal(18, 4))")]
+    public void Format_MapDecimal_EmptyOrWhitespaceValue_RetainsOuterContext(string value, string clickHouseType)
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "amounts",
+            Value = new Dictionary<string, string> { ["k"] = value },
+            ClickHouseType = clickHouseType,
+        };
+
+        var ex = Assert.Throws<ArgumentException>(
+            () => HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
+
+        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(clickHouseType));
+    }
+
+    [TestCase("", "Tuple(Decimal(18, 4))")]
+    [TestCase("  ", "Tuple(Decimal(18, 4))")]
+    public void Format_TupleDecimal_EmptyOrWhitespaceElement_RetainsOuterContext(string value, string clickHouseType)
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "amounts",
+            Value = System.Tuple.Create(value),
+            ClickHouseType = clickHouseType,
+        };
+
+        var ex = Assert.Throws<ArgumentException>(
+            () => HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
+
+        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(clickHouseType));
+    }
 }
