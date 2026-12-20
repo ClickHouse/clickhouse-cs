@@ -231,4 +231,30 @@ public class DecimalTypeTests
 
         Assert.That(lowScaleBytes, Is.EqualTo(highScaleBytes));
     }
+
+    // The server reads Decimal(P) as Decimal(P, 0) and a bare Decimal as Decimal(10, 0).
+    [TestCase("Decimal(9)", 9, 0)]
+    [TestCase("Decimal(18)", 18, 0)]
+    [TestCase("Decimal(38)", 38, 0)]
+    [TestCase("Decimal(76)", 76, 0)]
+    [TestCase("Decimal", 10, 0)]
+    [TestCase("NUMERIC(9)", 9, 0)]
+    [TestCase("DEC", 10, 0)]
+    [TestCase("Decimal(9, 2)", 9, 2)]
+    public void Parse_WithOmittedPrecisionOrScale_UsesServerDefaults(string type, int precision, int scale)
+    {
+        var parsed = (DecimalType)TypeConverter.ParseClickHouseType(type, TypeSettings.Default);
+
+        Assert.That(parsed.Precision, Is.EqualTo(precision));
+        Assert.That(parsed.Scale, Is.EqualTo(scale));
+    }
+
+    [TestCase("Nullable(Decimal(9))")]
+    [TestCase("Array(Decimal(9))")]
+    [TestCase("Nullable(Decimal)")]
+    [TestCase("Array(Decimal)")]
+    public void Parse_WithOmittedArgumentsInsideWrapper_DoesNotThrow(string type)
+    {
+        Assert.That(() => TypeConverter.ParseClickHouseType(type, TypeSettings.Default), Throws.Nothing);
+    }
 }

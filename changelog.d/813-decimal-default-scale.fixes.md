@@ -1,0 +1,1 @@
+* Fixed `Decimal(P)` and a bare `Decimal` type name throwing `ArgumentOutOfRangeException` in query parameter hints, `ClickHouseDbParameter.ClickHouseType`, `InsertOptions.ColumnTypes` and `[ClickHouseColumn(Type = ...)]`. They now read as `Decimal(P, 0)` and `Decimal(10, 0)`, as the server does. ([#813](https://github.com/ClickHouse/clickhouse-cs/issues/813))
