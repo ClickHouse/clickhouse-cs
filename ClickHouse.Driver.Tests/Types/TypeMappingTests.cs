@@ -192,6 +192,14 @@ public class TypeMappingTests
         // ValueTuple with >7 elements (flattening)
         yield return new TestCaseData((object)(1, 2, 3, 4, 5, 6, 7, "eight")).Returns("Tuple(Int32,Int32,Int32,Int32,Int32,Int32,Int32,String)");
         yield return new TestCaseData((object)(1, 2, 3, 4, 5, 6, 7, 8, "nine")).Returns("Tuple(Int32,Int32,Int32,Int32,Int32,Int32,Int32,Int32,String)");
+
+        // Decimal collections: the element type must hold every element, not just the first.
+        yield return new TestCaseData((object)new[] { 1.5m, 123456789.123456789m }).Returns("Array(Decimal64(9))");
+        yield return new TestCaseData(new List<decimal> { 1.5m, 123456789.123456789m }).Returns("Array(Decimal64(9))");
+        yield return new TestCaseData(new Dictionary<string, decimal> { ["a"] = 1.5m, ["b"] = 123456789.123456789m }).Returns("Map(String, Decimal64(9))");
+        yield return new TestCaseData((object)new decimal[][] { new[] { 1.5m }, new[] { 123456789.123456789m } }).Returns("Array(Array(Decimal64(9)))");
+        yield return new TestCaseData((object)new decimal[,] { { 1.5m, 123456789.123456789m } }).Returns("Array(Array(Decimal64(9)))");
+        yield return new TestCaseData((object)new[] { 1.5m, 2.25m }).Returns("Array(Decimal32(8))");
     }
 
     [TestCaseSource(nameof(ValueToClickHouseTypeCases))]

@@ -2437,7 +2437,7 @@ public class JsonTypeTests : AbstractConnectionTestFixture
         var stored = await ReadPairAsync(binaryClient, targetTable);
         Assert.That(stored[0], Does.Contain("'Pair'"));
         Assert.That(stored[0], Does.Not.Contain("Item"), "element types do not change the tuple shape");
-        Assert.That(stored[1], Is.EqualTo("Tuple(Decimal32(8), Decimal32(8))"));
+        Assert.That(stored[1], Is.EqualTo("Tuple(Decimal(9, 8), Decimal(9, 8))"));
         Assert.That(stored[2], Is.EqualTo("{\"Pair\":[1.5,2.25]}"));
     }
 
