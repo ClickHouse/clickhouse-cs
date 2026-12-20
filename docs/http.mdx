@@ -1818,6 +1818,10 @@ cases are indistinguishable:
 Declared with a non-nullable type, an absent path takes the type's default instead — `JSON(x String)`
 gives `{"x":""}` and `JSON(x Int64)` gives `{"x":0}`.
 
+A typed path can use the server's `SHARED` storage modifier, for example
+`JSON(SHARED a UInt64)`. `SHARED` marks the path as shared; the path name is `a`, and the client
+reads it as an ordinary typed path with the declared `UInt64` type.
+
 A dynamic path whose value is null is dropped from the object entirely, so `ContainsKey` returns
 false for it. Reading `{"x":null}` from a plain `JSON` column gives `{}`.
 
@@ -2170,6 +2174,9 @@ client.RegisterJsonSerializationType<MyPocoType>();
 ##### Typed JSON columns {#json-typed-columns}
 
 When a JSON column has type hints (e.g., `JSON(id UInt64, price Decimal128(2))`), the driver uses these hints to serialize values with full type fidelity. This preserves precision for types like `UInt64`, `Decimal`, `UUID`, and `DateTime64` that would otherwise lose precision when serialized as generic JSON.
+
+`SHARED` typed paths use the declared type in the same way. For example,
+`JSON(SHARED a UInt64)` writes path `a` with a `UInt64` hint.
 
 ##### POCO serialization {#json-poco-serialization}
 
