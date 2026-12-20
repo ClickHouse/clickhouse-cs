@@ -61,6 +61,14 @@ public class RowLimitAppenderTests
         yield return new TestCaseData("INSERT INTO t SELECT * FROM numbers(10)", "LIMIT 0").Returns("INSERT INTO t SELECT * FROM numbers(10)").SetName("insert_select_unchanged");
         yield return new TestCaseData("  insert into t format TSV\nx;", "LIMIT 1").Returns("  insert into t format TSV\nx;").SetName("insert_lowercase_unchanged");
         yield return new TestCaseData("-- note\nINSERT INTO t FORMAT TSV\nx;", "LIMIT 1").Returns("-- note\nINSERT INTO t FORMAT TSV\nx;").SetName("insert_after_line_comment_unchanged");
+        yield return new TestCaseData("// note\nINSERT INTO t FORMAT TSV\nx;", "LIMIT 1").Returns("// note\nINSERT INTO t FORMAT TSV\nx;").SetName("insert_after_slash_comment_unchanged");
+        yield return new TestCaseData("// note\nINSERT INTO t FORMAT TSV\nx;", "LIMIT 0").Returns("// note\nINSERT INTO t FORMAT TSV\nx;").SetName("insert_after_slash_comment_unchanged_schema_only");
+        yield return new TestCaseData("# note\nINSERT INTO t FORMAT TSV\nx;", "LIMIT 1").Returns("# note\nINSERT INTO t FORMAT TSV\nx;").SetName("insert_after_hash_comment_unchanged");
+        yield return new TestCaseData("# note\nINSERT INTO t FORMAT TSV\nx;", "LIMIT 0").Returns("# note\nINSERT INTO t FORMAT TSV\nx;").SetName("insert_after_hash_comment_unchanged_schema_only");
+        yield return new TestCaseData("#!note\nINSERT INTO t FORMAT TSV\nx;", "LIMIT 1").Returns("#!note\nINSERT INTO t FORMAT TSV\nx;").SetName("insert_after_hashbang_comment_unchanged");
+        yield return new TestCaseData("#!note\nINSERT INTO t FORMAT TSV\nx;", "LIMIT 0").Returns("#!note\nINSERT INTO t FORMAT TSV\nx;").SetName("insert_after_hashbang_comment_unchanged_schema_only");
+        yield return new TestCaseData("/* outer /* inner */ */\nINSERT INTO t FORMAT TSV\nx;", "LIMIT 1").Returns("/* outer /* inner */ */\nINSERT INTO t FORMAT TSV\nx;").SetName("insert_after_nested_block_comment_unchanged");
+        yield return new TestCaseData("/* outer /* inner */ */\nINSERT INTO t FORMAT TSV\nx;", "LIMIT 0").Returns("/* outer /* inner */ */\nINSERT INTO t FORMAT TSV\nx;").SetName("insert_after_nested_block_comment_unchanged_schema_only");
 
         // Contrast: `INSERT` as the start of a longer identifier is not the INSERT keyword.
         yield return new TestCaseData("INSERTION INTO t", "LIMIT 0").Returns("INSERTION INTO t\nLIMIT 0").SetName("insert_prefix_word_still_limited");
