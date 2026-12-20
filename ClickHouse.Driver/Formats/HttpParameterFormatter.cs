@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Globalization;
 using System.Linq;
@@ -120,6 +120,12 @@ internal static class HttpParameterFormatter
             case LowCardinalityType lt:
                 return Format(lt.UnderlyingType, value, quote, customFormatter, parameterName);
 
+            // SimpleAggregateFunction(func, T) stores a T: its Read/Write and FrameworkType delegate to
+            // the inner type, and the server accepts T's text for a {name:SimpleAggregateFunction(...)}
+            // parameter, so format the value exactly as the inner type (as LowCardinalityType does).
+            case SimpleAggregateFunctionType saf:
+                return Format(saf.UnderlyingType, value, quote, customFormatter, parameterName);
+
             case DateTimeType dtt when value is DateTime dt:
                 // ClickHouse HTTP parameters expect DateTime as ISO-formatted strings.
                 // Unspecified: send as-is so ClickHouse interprets in parameter timezone
@@ -219,6 +225,7 @@ internal static class HttpParameterFormatter
             or DateType or DateTimeType or DateTime64Type => true,
         LowCardinalityType lct => TypeRequiresQuoting(lct.UnderlyingType),
         NullableType nt => TypeRequiresQuoting(nt.UnderlyingType),
+        SimpleAggregateFunctionType saf => TypeRequiresQuoting(saf.UnderlyingType),
         _ => false,
     };
 
@@ -259,7 +266,7 @@ internal static class HttpParameterFormatter
     }
 
     private static bool IsTransparentWrapper(ClickHouseType type)
-        => type is NullableType or LowCardinalityType or VariantType;
+        => type is NullableType or LowCardinalityType or VariantType or SimpleAggregateFunctionType;
 
     /// <summary>
     /// Formats a DateTimeOffset as an ISO string in the target timezone.
