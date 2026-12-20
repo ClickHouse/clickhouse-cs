@@ -69,8 +69,8 @@ internal abstract class AbstractDateTimeType : ParameterizedType,
             DateOnly date => CoerceToDateTimeOffset(date),
             DateTimeOffset v => CoerceToDateTimeOffset(v),
             DateTime dt => CoerceToDateTimeOffset(dt),
-            OffsetDateTime o => o.ToDateTimeOffset(),
-            ZonedDateTime z => z.ToDateTimeOffset(),
+            OffsetDateTime o => CoerceToDateTimeOffset(o),
+            ZonedDateTime z => CoerceToDateTimeOffset(z),
             Instant i => ToDateTimeOffset(i),
             _ => throw new NotSupportedException()
         };
@@ -90,9 +90,13 @@ internal abstract class AbstractDateTimeType : ParameterizedType,
             // Local DateTime: convert to UTC using system timezone (preserves instant)
             DateTimeKind.Local => new DateTimeOffset(value),
             // Unspecified DateTime: treat as wall-clock time in target column timezone
-            _ => TimeZoneOrUtc.AtLeniently(LocalDateTime.FromDateTime(value)).ToDateTimeOffset(),
+            _ => CoerceToDateTimeOffset(TimeZoneOrUtc.AtLeniently(LocalDateTime.FromDateTime(value))),
         };
     }
+
+    protected virtual DateTimeOffset CoerceToDateTimeOffset(ZonedDateTime value) => ToDateTimeOffsetPreservingInstant(value);
+
+    protected virtual DateTimeOffset CoerceToDateTimeOffset(OffsetDateTime value) => ToDateTimeOffsetPreservingInstant(value);
 
     // Box-free overloads mirroring the corresponding branches of CoerceToDateTimeOffset(object).
     public DateTimeOffset CoerceToDateTimeOffset(DateTimeOffset value) => value;
@@ -142,7 +146,25 @@ internal abstract class AbstractDateTimeType : ParameterizedType,
 
     public override string ToString() => TimeZone == null ? $"{Name}" : $"{Name}('{TimeZone.Id}')";
 
-    protected DateTimeOffset ToDateTimeOffset(Instant instant) => instant.InZone(TimeZoneOrUtc).ToDateTimeOffset();
+    protected DateTimeOffset ToDateTimeOffset(Instant instant) => ToDateTimeOffsetPreservingInstant(instant.InZone(TimeZoneOrUtc));
+
+    // NodaTime's ZonedDateTime.ToDateTimeOffset() keeps the local date/time and truncates the offset
+    // to whole minutes, so a local-mean-time offset with a seconds part (Africa/Monrovia -00:44:30
+    // until 1972) moves the instant by those seconds. A DateTimeOffset cannot carry a sub-minute
+    // offset, so truncate the offset for display but derive the returned value from the exact instant.
+    internal static DateTimeOffset ToDateTimeOffsetPreservingInstant(ZonedDateTime value) =>
+        ToDateTimeOffsetPreservingInstant(value.ToInstant(), value.Offset);
+
+    internal static DateTimeOffset ToDateTimeOffsetPreservingInstant(OffsetDateTime value) =>
+        ToDateTimeOffsetPreservingInstant(value.ToInstant(), value.Offset);
+
+    private static DateTimeOffset ToDateTimeOffsetPreservingInstant(Instant instant, Offset offset)
+    {
+        // Truncate toward zero, matching what NodaTime does to the displayed offset.
+        var seconds = offset.Seconds;
+        seconds -= seconds % 60;
+        return new DateTimeOffset(instant.ToDateTimeUtc()).ToOffset(TimeSpan.FromSeconds(seconds));
+    }
 
     public DateTime ToDateTime(Instant instant)
     {

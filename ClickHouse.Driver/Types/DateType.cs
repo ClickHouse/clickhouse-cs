@@ -12,6 +12,12 @@ internal class DateType : AbstractDateTimeType
 
     protected override DateTime ReadDateTime(ExtendedBinaryReader reader) => DateTimeConversions.FromUnixTimeDays(reader.ReadUInt16());
 
+    // Date and Date32 store the local calendar date, not an instant. A sub-minute offset must not
+    // move the date before it is encoded as days since the epoch.
+    protected override DateTimeOffset CoerceToDateTimeOffset(ZonedDateTime value) => value.ToDateTimeOffset();
+
+    protected override DateTimeOffset CoerceToDateTimeOffset(OffsetDateTime value) => value.ToDateTimeOffset();
+
     public override ParameterizedType Parse(SyntaxTreeNode typeName, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings) => throw new NotImplementedException();
 
     protected override void WriteChecked<T>(ExtendedBinaryWriter writer, DateTimeOffset dto, T value)
