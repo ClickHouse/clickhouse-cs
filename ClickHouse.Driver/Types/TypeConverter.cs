@@ -589,27 +589,33 @@ internal static class TypeConverter
     /// A collection has one element type for every value, so a type inferred from the first decimal
     /// element alone can be too narrow for later elements (which would then overflow or be truncated).
     /// When the first element inferred a decimal (or an array of decimals), widen it to the narrowest
-    /// type that holds every element. Any null or non-decimal element keeps the original
-    /// first-element behavior; non-decimal collections return immediately.
+    /// type that holds every element. The requirement is computed from each value's own digits, not
+    /// from the first element's inferred type: inference pads the scale to fill the chosen width, so
+    /// reading it back would overstate the fractional digits the values need. Empty nested collections
+    /// impose no constraint and are skipped; any null or non-decimal element keeps the original
+    /// first-element behavior, and non-decimal collections return immediately.
     /// </summary>
     private static ClickHouseType MergeDecimalElements(ClickHouseType inferred, IEnumerable<object> elements)
     {
         if (!IsDecimalShape(inferred))
             return inferred;
 
-        var merged = inferred;
+        var integerDigits = 0;
+        var scale = 0;
+        var found = false;
         foreach (var element in elements)
         {
             if (element is null)
                 return inferred;
 
-            if (!TryMergeDecimal(merged, element, out var next))
+            if (!TryAccumulateDecimal(element, ref integerDigits, ref scale, ref found))
                 return inferred;
-
-            merged = next;
         }
 
-        return merged;
+        if (!found)
+            return inferred;
+
+        return WrapDecimalShape(inferred, CreateDecimalType(integerDigits, scale));
     }
 
     private static bool IsDecimalShape(ClickHouseType type) => type switch
@@ -619,48 +625,59 @@ internal static class TypeConverter
         _ => false,
     };
 
-    private static bool TryMergeDecimal(ClickHouseType left, object element, out ClickHouseType merged)
+    private static ClickHouseType WrapDecimalShape(ClickHouseType shape, ClickHouseType leaf) =>
+        shape is ArrayType array
+            ? new ArrayType { UnderlyingType = WrapDecimalShape(array.UnderlyingType, leaf) }
+            : leaf;
+
+    /// <summary>
+    /// Accumulates the integer-digit and fractional-digit requirements of a decimal value, or of every
+    /// leaf in a nested collection of decimals. Empty collections are skipped. Returns false for any
+    /// null or non-decimal value so the caller falls back to the first element's inferred type.
+    /// </summary>
+    private static bool TryAccumulateDecimal(object element, ref int integerDigits, ref int scale, ref bool found)
     {
-        if (left is DecimalType)
+        if (element is decimal dec)
+            element = (ClickHouseDecimal)dec;
+
+        if (element is ClickHouseDecimal chd)
         {
-            if (element is not (decimal or ClickHouseDecimal))
+            var digits = BigInteger.Abs(chd.Mantissa).ToString(CultureInfo.InvariantCulture).Length;
+            var elementIntegerDigits = Math.Max(digits - chd.Scale, 0);
+            var elementScale = chd.Scale;
+            if (elementIntegerDigits + elementScale > 76)
             {
-                merged = null;
-                return false;
+                if (!chd.Mantissa.IsZero)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(element),
+                        element,
+                        $"Decimal value requires a precision of {elementIntegerDigits + elementScale} digits, which exceeds the maximum of 76 supported by ClickHouse (Decimal256).");
+                }
+
+                // Zero is exact at any scale, matching InferDecimalType.
+                elementScale = 76 - elementIntegerDigits;
             }
 
-            return TryMergeDecimalTypes(left, ToClickHouseType(element), out merged);
-        }
-
-        if (left is ArrayType && element is IEnumerable and not string)
-            return TryMergeDecimalTypes(left, ToClickHouseType(element), out merged);
-
-        merged = null;
-        return false;
-    }
-
-    private static bool TryMergeDecimalTypes(ClickHouseType left, ClickHouseType right, out ClickHouseType merged)
-    {
-        if (left is DecimalType l && right is DecimalType r)
-        {
-            // Precision - Scale is the number of integer digits the type can hold; the merged type
-            // needs the widest integer part and the largest scale of either side.
-            var integerDigits = Math.Max(l.Precision - l.Scale, r.Precision - r.Scale);
-            var scale = Math.Max(l.Scale, r.Scale);
-            merged = CreateDecimalType(integerDigits, scale);
+            integerDigits = found ? Math.Max(integerDigits, elementIntegerDigits) : elementIntegerDigits;
+            scale = found ? Math.Max(scale, elementScale) : elementScale;
+            found = true;
             return true;
         }
 
-        if (left is ArrayType leftArray
-            && right is ArrayType rightArray
-            && TryMergeDecimalTypes(leftArray.UnderlyingType, rightArray.UnderlyingType, out var inner))
+        if (element is string or not System.Collections.IEnumerable)
+            return false;
+
+        foreach (var nested in (System.Collections.IEnumerable)element)
         {
-            merged = new ArrayType { UnderlyingType = inner };
-            return true;
+            if (nested is null)
+                return false;
+
+            if (!TryAccumulateDecimal(nested, ref integerDigits, ref scale, ref found))
+                return false;
         }
 
-        merged = null;
-        return false;
+        return true;
     }
 
     private static bool IsKeyValuePairType(Type type) =>
