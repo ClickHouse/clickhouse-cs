@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Collections.Generic;
 using System.Text;
 
 namespace ClickHouse.Driver.Utility;
@@ -58,6 +59,7 @@ internal static class StringExtensions
             return str;
 
         var builder = new StringBuilder(str.Length);
+        var bytes = new List<byte>();
         for (var i = 0; i < str.Length;)
         {
             var quote = str[i];
@@ -82,25 +84,52 @@ internal static class StringExtensions
 
                     if (c != '\\' || i == str.Length)
                     {
+                        FlushPendingBytes(builder, bytes);
                         builder.Append(c);
                         continue;
                     }
 
                     c = str[i++];
-                    builder.Append(c switch
+                    if (c == 'x' && i + 1 < str.Length
+                        && TryHexDigit(str[i], out int high)
+                        && TryHexDigit(str[i + 1], out int low))
                     {
-                        'n' => '\n',
-                        't' => '\t',
-                        'r' => '\r',
-                        '0' => '\0',
-                        'a' => '\a',
-                        'b' => '\b',
-                        'f' => '\f',
-                        'v' => '\v',
-                        _ => c, // \\, \`, \" and anything else stand for the character itself
-                    });
+                        // Consecutive \xHH escapes are bytes of one UTF-8 string.
+                        bytes.Add((byte)((high << 4) | low));
+                        i += 2;
+                        continue;
+                    }
+
+                    FlushPendingBytes(builder, bytes);
+                    switch (c)
+                    {
+                        case 'n': builder.Append('\n'); break;
+                        case 't': builder.Append('\t'); break;
+                        case 'r': builder.Append('\r'); break;
+                        case '0': builder.Append('\0'); break;
+                        case 'a': builder.Append('\a'); break;
+                        case 'b': builder.Append('\b'); break;
+                        case 'e': builder.Append('\u001B'); break;
+                        case 'f': builder.Append('\f'); break;
+                        case 'v': builder.Append('\v'); break;
+                        case '\\':
+                        case '`':
+                        case '"':
+                        case '\'':
+                        case '/':
+                        case '=':
+                            builder.Append(c);
+                            break;
+                        default:
+                            if (c <= '\u001F')
+                                builder.Append(c);
+                            else
+                                builder.Append('\\').Append(c);
+                            break;
+                    }
                 }
 
+                FlushPendingBytes(builder, bytes);
                 continue;
             }
 
@@ -108,6 +137,28 @@ internal static class StringExtensions
         }
 
         return builder.ToString();
+    }
+
+    private static void FlushPendingBytes(StringBuilder builder, List<byte> bytes)
+    {
+        if (bytes.Count == 0)
+            return;
+
+        builder.Append(Encoding.UTF8.GetString(bytes.ToArray()));
+        bytes.Clear();
+    }
+
+    private static bool TryHexDigit(char c, out int value)
+    {
+        value = c switch
+        {
+            >= '0' and <= '9' => c - '0',
+            >= 'a' and <= 'f' => c - 'a' + 10,
+            >= 'A' and <= 'F' => c - 'A' + 10,
+            _ => -1,
+        };
+
+        return value >= 0;
     }
 
     /// <summary>
