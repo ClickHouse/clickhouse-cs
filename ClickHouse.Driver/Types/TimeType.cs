@@ -36,7 +36,10 @@ internal class TimeType : ClickHouseType, ITypedWriter<TimeSpan>, ITypedReader<T
     public override void Write(ExtendedBinaryWriter writer, object value) => WriteSeconds(writer, CoerceToSeconds(value));
 
     // Mirrors the TimeSpan branch of CoerceToSeconds, then the shared clamp-and-write core.
-    public void WriteValue(ExtendedBinaryWriter writer, TimeSpan value) => WriteSeconds(writer, (int)Math.Round(value.TotalSeconds));
+    // Clamp in double space before casting to int: on .NET 6/8 a double beyond int.MaxValue
+    // wraps to int.MinValue (which WriteSeconds would then clamp to MinSeconds), so the
+    // conversion must be saturated in double space first to stay consistent across TFMs.
+    public void WriteValue(ExtendedBinaryWriter writer, TimeSpan value) => WriteSeconds(writer, (int)Math.Clamp(Math.Round(value.TotalSeconds), MinSeconds, MaxSeconds));
 
     private static void WriteSeconds(ExtendedBinaryWriter writer, int seconds)
     {
@@ -50,8 +53,8 @@ internal class TimeType : ClickHouseType, ITypedWriter<TimeSpan>, ITypedReader<T
     {
         return value switch
         {
-            TimeSpan ts => (int)Math.Round(ts.TotalSeconds),
-            TimeOnly to => (int)Math.Round(to.ToTimeSpan().TotalSeconds),
+            TimeSpan ts => (int)Math.Clamp(Math.Round(ts.TotalSeconds), MinSeconds, MaxSeconds),
+            TimeOnly to => (int)Math.Clamp(Math.Round(to.ToTimeSpan().TotalSeconds), MinSeconds, MaxSeconds),
             int i => i,
             _ => throw new NotSupportedException($"Cannot convert {value?.GetType().Name ?? "null"} to Time")
         };
@@ -62,7 +65,7 @@ internal class TimeType : ClickHouseType, ITypedWriter<TimeSpan>, ITypedReader<T
     /// </summary>
     public static string FormatTimeString(TimeSpan timeSpan)
     {
-        return FormatTimeString((int)Math.Round(timeSpan.TotalSeconds));
+        return FormatTimeString((int)Math.Clamp(Math.Round(timeSpan.TotalSeconds), MinSeconds, MaxSeconds));
     }
 
     /// <summary>
