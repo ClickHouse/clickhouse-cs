@@ -243,6 +243,8 @@ jobs:
             "clickhouse/clickhouse-server:${CLICKHOUSE_VERSION}"
           for _ in $(seq 1 60); do
             if curl -fsS --data-binary 'SELECT 1' "localhost:8123/" > /dev/null 2>&1; then
+              # Create the system log tables, such as system.query_log, before the tests run.
+              curl -fsS --data-binary 'SYSTEM FLUSH LOGS' "localhost:8123/" > /dev/null
               exit 0
             fi
             sleep 2
