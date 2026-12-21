@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using ClickHouse.Driver.Tcp.Protocol;
+using ClickHouse.Driver.Tcp.Types;
 
 namespace ClickHouse.Driver.Tcp.Types.Codecs;
 
@@ -95,20 +96,83 @@ internal sealed class DynamicColumnCodec : IColumnCodec
         return new DynamicColumnCodec(node.ToString(), registry, in context);
     }
 
-    // Runtime types that this client cannot resolve (in particular any type carrying an AggregateFunction state,
-    // including one nested inside Array/Tuple/Map/Variant) are deferred to a placeholder: a type that is merely
-    // listed (count 0) must not fail the block, and a non-empty run fails with the owning column name. A malformed
-    // type name (FormatException) is not deferred — it is a protocol-level disagreement.
+    // Runtime types that carry an AggregateFunction state are deferred to a placeholder: a type that is merely
+    // listed (count 0) must not fail the block, and a non-empty run fails with the owning column name. Only types
+    // whose state prefix consumes no bytes on the wire may be deferred — AggregateFunction itself, or one wrapped
+    // solely in containers that only delegate their state prefix (Array/Tuple/Map/Nested/Nullable). Containers that
+    // read their own bytes (Variant, LowCardinality, JSON) or anything whose prefix cannot be confirmed (unknown
+    // types) are never deferred: they keep the prefix-period ClickHouseTcpProtocolException so bytes never drift.
     private IColumnCodec ResolveRuntimeCodec(string name)
     {
+        TypeNode node;
         try
+        {
+            node = TypeParser.Parse(name);
+        }
+        catch (FormatException)
+        {
+            throw;
+        }
+
+        if (!ContainsAggregateFunctionNode(node) || !IsPrefixFree(node, registry))
         {
             return registry.Resolve(name, in context);
         }
-        catch (NotSupportedException) when (name.Contains("AggregateFunction", StringComparison.Ordinal))
+
+        return new DeferredAggregateFunctionCodec(name);
+    }
+
+    // Whether the type tree contains a node whose base name is exactly "AggregateFunction" (not "SimpleAggregateFunction").
+    private static bool ContainsAggregateFunctionNode(TypeNode node)
+    {
+        if (node.Name == "AggregateFunction")
         {
-            return new DeferredAggregateFunctionCodec(name);
+            return true;
         }
+
+        foreach (TypeNode argument in node.Arguments)
+        {
+            if (ContainsAggregateFunctionNode(argument))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Whether the type tree reads no state-prefix bytes on its own: AggregateFunction (deferred, reads nothing) or
+    // a container that only delegates to its children, all of which are themselves prefix-free. Containers that
+    // read their own bytes, and unknown (unregistered) types whose prefix cannot be confirmed, are not prefix-free.
+    private static bool IsPrefixFree(TypeNode node, ColumnCodecRegistry registry)
+    {
+        if (node.Name == "AggregateFunction")
+        {
+            return true;
+        }
+
+        if (node.Name is "Array" or "Tuple" or "Map" or "Nested" or "Nullable")
+        {
+            foreach (TypeNode argument in node.Arguments)
+            {
+                if (!IsPrefixFree(argument, registry))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // Containers that consume their own state-prefix bytes: never deferrable.
+        if (node.Name is "Variant" or "LowCardinality" or "JSON")
+        {
+            return false;
+        }
+
+        // Leaf or unknown type: a registered leaf has no state prefix (default no-op); an unregistered type cannot
+        // be confirmed prefix-free, so it disqualifies the whole tree from deferral.
+        return registry.KnowsTypeName(node.Name);
     }
 
     /// <inheritdoc/>
@@ -213,7 +277,7 @@ internal sealed class DynamicColumnCodec : IColumnCodec
                 {
                     typeColumns[i] = await children[i].ReadColumnAsync(reader, columnName, names[i], counts[i], cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception e) when (e is FormatException or NotSupportedException)
+                catch (NotSupportedException e) when (children[i] is DeferredAggregateFunctionCodec)
                 {
                     throw new ClickHouseTcpProtocolException(
                         $"Dynamic column '{columnName}' ({columnType}) carries runtime type '{names[i]}', which this client cannot read: {e.Message}", e);
@@ -658,7 +722,7 @@ internal sealed class DynamicColumnCodec : IColumnCodec
 
         public object NullPlaceholder => null;
 
-        public bool CanWrite(IColumn column) => true;
+        public bool CanWrite(IColumn column) => false;
 
         public ValueTask ReadStatePrefixAsync(ClickHouseBinaryReader reader, CancellationToken cancellationToken) => default;
 
