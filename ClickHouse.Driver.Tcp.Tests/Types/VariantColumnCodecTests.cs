@@ -1,10 +1,13 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Net;
 using System.Threading.Tasks;
 using ClickHouse.Driver.Tcp.Protocol;
 using ClickHouse.Driver.Tcp.Tests.Utilities;
 using ClickHouse.Driver.Tcp.Types;
+using ClickHouse.Driver.Tcp.Types.Codecs;
+using NSubstitute;
 
 namespace ClickHouse.Driver.Tcp.Tests.Types;
 
@@ -124,6 +127,40 @@ public class VariantColumnCodecTests
         var column = new ArrayColumn<object>("v", StringUInt64, new object[] { 3.14 }); // double matches neither String nor UInt64
 
         Assert.ThrowsAsync<ArgumentException>(async () => await CodecTestHarness.WriteAsync(w => codec.WriteColumn(w, column)));
+    }
+
+    [Test]
+    public void BuildScatteredState_NestedVariantRejectsValue_ReturnsOuterDiscriminatorsOnce()
+    {
+        const string type = "Variant(Array(Variant(UInt64, String)), UInt32)";
+        var codec = (VariantColumnCodec)ColumnCodecRegistry.Default.Resolve(type, new ResolveContext { IsExternalTable = true });
+        using var column = new ArrayColumn<object>("v", type, new object[] { new object[] { 42L } });
+        var pool = Substitute.For<ArrayPool<byte>>();
+        var buffer = new byte[1];
+        pool.Rent(1).Returns(buffer);
+
+        // The outer Variant accepts the array. Only the inner Variant rejects the signed integer.
+        var error = Assert.Throws<ArgumentException>(() => codec.BuildScatteredState(column, 0, 1, pool));
+
+        Assert.That(error.Message, Does.Contain("System.Int64"));
+        pool.Received(1).Return(buffer);
+    }
+
+    [Test]
+    public void BuildScatteredState_ChildrenOpen_ReturnsDiscriminatorsOnlyOnDispose()
+    {
+        var codec = (VariantColumnCodec)Resolve(StringUInt64);
+        using var column = new ArrayColumn<object>("v", StringUInt64, new object[] { 42UL });
+        var pool = Substitute.For<ArrayPool<byte>>();
+        var buffer = new byte[1];
+        pool.Rent(1).Returns(buffer);
+
+        using (codec.BuildScatteredState(column, 0, 1, pool))
+        {
+            pool.DidNotReceive().Return(buffer);
+        }
+
+        pool.Received(1).Return(buffer);
     }
 
     // The refusal lists what the variant does take, so it must include a type a collision settles: IPv4 and IPv6

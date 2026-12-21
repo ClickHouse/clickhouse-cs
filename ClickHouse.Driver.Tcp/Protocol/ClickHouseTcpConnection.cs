@@ -187,15 +187,16 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
     /// against it. A query's <c>session_timezone</c> setting takes precedence over the handshake default. No
     /// connection state is mutated: the context is a value threaded through the read path for one operation.
     /// </summary>
-    private ResolveContext ReadContextFor(IReadOnlyDictionary<string, string> settings)
-        => new() { ServerTimezone = SessionTimezoneFrom(settings) ?? server.Timezone };
+    private ResolveContext ReadContextFor(IReadOnlyDictionary<string, string> settings, string sessionTimezone = null)
+    {
+        // An explicit empty setting resets the timezone, even after SET on a pinned session.
+        if (settings is not null && settings.TryGetValue(SessionTimezoneSetting, out string timezone))
+        {
+            sessionTimezone = string.IsNullOrEmpty(timezone) ? server.Timezone : timezone;
+        }
 
-    // The session_timezone value from a query's settings, or null when the query does not set it (so the
-    // handshake timezone stands). An empty value is treated as unset.
-    private static string SessionTimezoneFrom(IReadOnlyDictionary<string, string> settings)
-        => settings is not null && settings.TryGetValue(SessionTimezoneSetting, out string timezone) && !string.IsNullOrEmpty(timezone)
-            ? timezone
-            : null;
+        return new ResolveContext { ServerTimezone = sessionTimezone ?? server.Timezone };
+    }
 
     /// <summary>The server identity and protocol details decoded during the handshake.</summary>
     public ServerHandshake Server => server;
@@ -355,8 +356,8 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Runs a query and streams its result as a sequence of <see cref="Block"/>s. Sends the Query and the
-    /// empty end-of-input marker, then drains the response, yielding each row-bearing Data block. The
+    /// Runs a query and streams its result as a sequence of <see cref="Block"/>s. Sends the Query, any external
+    /// tables and the empty end-of-input marker, then yields each row-bearing Data block in the response. The
     /// interleaved metadata packets (Progress, ProfileInfo, ProfileEvents, Log, TableColumns, Totals,
     /// Extremes) are always consumed to keep the stream aligned; supply <paramref name="callbacks"/> to
     /// observe them, otherwise their contents are discarded.
@@ -393,6 +394,10 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
     /// <param name="queryId">The query id, or null to let the server assign one.</param>
     /// <param name="telemetry">The client's own metadata observers, run before the caller's, or null.</param>
     /// <param name="callbacks">The caller's callbacks for the interleaved metadata packets, or null to discard them.</param>
+    /// <param name="externalTables">Named tables sent with this query, or null for none.</param>
+    /// <param name="externalTableMaxRowsPerBlock">Maximum rows per external table block, or null for <see cref="DefaultMaxRowsPerBlock"/>.</param>
+    /// <param name="flushThresholdBytes">The buffered-byte threshold for flushing between external table columns.</param>
+    /// <param name="sessionTimezone">The pinned session's current timezone when sending external tables.</param>
     /// <param name="cancellationToken">A token to observe for cancellation.</param>
     /// <returns>An async stream of the result's row-bearing blocks, each valid only for its own iteration.</returns>
     /// <exception cref="InvalidOperationException">The connection is busy with another operation.</exception>
@@ -408,6 +413,10 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
         string queryId = null,
         ClickHouseTcpQueryCallbacks telemetry = null,
         ClickHouseTcpQueryCallbacks callbacks = null,
+        IReadOnlyList<ClickHouseTcpExternalTable> externalTables = null,
+        int? externalTableMaxRowsPerBlock = null,
+        int flushThresholdBytes = BlockWriter.DefaultFlushThresholdBytes,
+        string sessionTimezone = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(sql);
@@ -416,19 +425,30 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         BeginOperation();
 
-        ResolveContext readContext = ReadContextFor(settings);
+        ResolveContext readContext = ReadContextFor(settings, sessionTimezone);
         NegotiatedProtocol negotiated = server.Negotiated;
         ClickHouseTcpServerException pending = null;
         Block current = null;
         bool responseCompleted = false;
         bool reusable = false;
         bool flushedWholePackets = false;
+        (string Name, InsertColumn[] Columns)[] tables = null;
 
-        // Encode the Query packet into the write buffer before any of it reaches the socket. A failure here is a
-        // client-side error (e.g. parameters on a protocol revision that predates them): nothing has been sent,
-        // so discard the partial packet and leave the connection Ready and reusable rather than terminating it.
+        // Check every schema before any packet can reach the socket. A caller can correct an invalid
+        // table and retry on the same connection, including in a pinned session.
         try
         {
+            if (externalTables is { Count: > 0 })
+            {
+                if (externalTableMaxRowsPerBlock is <= 0)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(externalTableMaxRowsPerBlock), externalTableMaxRowsPerBlock, "The maximum rows per external table block must be positive.");
+                }
+
+                tables = PrepareExternalTables(externalTables, readContext with { IsExternalTable = true });
+            }
+
             Query.Write(writer, negotiated, clientMetadata, queryId, sql, settings, parameters, compressor is not null);
         }
         catch
@@ -441,12 +461,20 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
         BeginRead(cancellationToken);
         try
         {
-            // The end-of-input marker is written here rather than above, because framing it is not buffer-only
-            // work: each frame is flushed as it is emitted. A failure part-way through would leave the Query
-            // packet on the wire, so it must terminate the connection instead of returning it to the pool
-            // looking reusable — the reusable path above holds only work that cannot have sent anything.
+            // Framing even the empty marker can flush the Query. A partial send must terminate the connection.
+            if (tables is not null)
+            {
+                await WriteExternalTablesAsync(
+                    tables, negotiated, externalTableMaxRowsPerBlock ?? DefaultMaxRowsPerBlock, flushThresholdBytes, cancellationToken).ConfigureAwait(false);
+            }
+
             await WriteEndOfInputBlockAsync(cancellationToken).ConfigureAwait(false);
             await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+            if (tables is not null)
+            {
+                writer.TrimBuffer();
+                tables = null;
+            }
 
             // The request is fully flushed. Cancel can now be sent at a packet boundary if the response is incomplete.
             flushedWholePackets = true;
@@ -881,7 +909,7 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
                 }
 
                 (long uncompressed, long compressed) = await WriteDataBlockPacketAsync(
-                    negotiated, plan, source is null ? start : 0, length, flushThresholdBytes, cancellationToken).ConfigureAwait(false);
+                    string.Empty, negotiated, plan, source is null ? start : 0, length, flushThresholdBytes, cancellationToken).ConfigureAwait(false);
                 await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
 
                 // Reported after the flush, so a block the caller hears about is one the socket has taken.
@@ -1146,6 +1174,78 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
         return block;
     }
 
+    /// <summary>Resolves each external column once, using this query's timezone for calendar values.</summary>
+    private static (string Name, InsertColumn[] Columns)[] PrepareExternalTables(
+        IReadOnlyList<ClickHouseTcpExternalTable> externalTables,
+        ResolveContext context)
+    {
+        var plans = new (string Name, InsertColumn[] Columns)[externalTables.Count];
+        var names = new HashSet<string>(plans.Length, StringComparer.Ordinal);
+        for (int i = 0; i < plans.Length; i++)
+        {
+            ClickHouseTcpExternalTable table = externalTables[i]
+                ?? throw new ArgumentException("The external table list contains a null entry.", nameof(externalTables));
+            if (!names.Add(table.Name))
+            {
+                throw new ArgumentException($"Duplicate external table name '{table.Name}'.", nameof(externalTables));
+            }
+
+            var columns = new InsertColumn[table.Columns.Count];
+            for (int j = 0; j < columns.Length; j++)
+            {
+                IColumn column = table.Columns[j];
+                IColumnCodec codec;
+                try
+                {
+                    codec = ColumnCodecRegistry.Default.Resolve(column.TypeName, context);
+                }
+                catch (Exception ex) when (ex is NotSupportedException or FormatException)
+                {
+                    throw new ArgumentException(
+                        $"Cannot resolve type '{column.TypeName}' for column '{column.Name}' of external table '{table.Name}'. {ex.Message}",
+                        nameof(externalTables),
+                        ex);
+                }
+
+                columns[j] = new InsertColumn(column.Name, column.TypeName, codec, column);
+                if (!codec.CanWrite(column))
+                {
+                    throw new ArgumentException(
+                        $"External table '{table.Name}'. {DescribeUnwritableColumn(columns[j], codec)}", nameof(externalTables));
+                }
+            }
+
+            plans[i] = (table.Name, columns);
+        }
+
+        return plans;
+    }
+
+    /// <summary>Writes named Data packets. One unnamed marker follows the entire set of tables.</summary>
+    private async ValueTask WriteExternalTablesAsync(
+        (string Name, InsertColumn[] Columns)[] tables,
+        NegotiatedProtocol negotiated,
+        int maxRowsPerBlock,
+        int flushThresholdBytes,
+        CancellationToken cancellationToken)
+    {
+        foreach ((string name, InsertColumn[] columns) in tables)
+        {
+            int rowCount = columns[0].Values.RowCount;
+            int start = 0;
+            // An empty table still needs one named block with its column headers.
+            do
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int length = Math.Min(maxRowsPerBlock, rowCount - start);
+                await WriteDataBlockPacketAsync(
+                    name, negotiated, columns, start, length, flushThresholdBytes, cancellationToken).ConfigureAwait(false);
+                start += length;
+            }
+            while (start < rowCount);
+        }
+    }
+
     /// <summary>
     /// Writes a Data packet carrying the empty end-of-input block. With compression on the server expects the
     /// client's own blocks framed too, this marker included, so it is framed like any other body.
@@ -1168,6 +1268,7 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
     }
 
     /// <summary>Writes a Data packet carrying rows <c>[start, start + rowCount)</c>, framed when compression is on.</summary>
+    /// <param name="tableName">The external table name, or an empty string for INSERT rows.</param>
     /// <param name="negotiated">The negotiated protocol, gating the <c>has_custom_serialization</c> byte.</param>
     /// <param name="columns">The columns to write, in header order.</param>
     /// <param name="start">The zero-based first row of the range each column contributes.</param>
@@ -1177,6 +1278,7 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
     /// <returns>The block body's size before compression, and the bytes it put on the socket. Both measure the
     /// body only, so they agree exactly when nothing is compressing.</returns>
     private async ValueTask<(long Uncompressed, long Compressed)> WriteDataBlockPacketAsync(
+        string tableName,
         NegotiatedProtocol negotiated,
         IReadOnlyList<InsertColumn> columns,
         int start,
@@ -1185,7 +1287,7 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
         CancellationToken cancellationToken)
     {
         writer.WriteClientPacketType(ClientPacketType.Data);
-        writer.WriteString(string.Empty); // table_name: empty for the INSERT row stream, and never framed
+        writer.WriteString(tableName); // The table name is outside the compressed body.
 
         // Counted after the envelope and before the body, so the totals are the body's own size whichever path
         // writes it. BytesWritten counts what a writer accepted, so a flush inside the body does not lose any.

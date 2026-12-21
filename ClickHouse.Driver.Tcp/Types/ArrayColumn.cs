@@ -29,7 +29,7 @@ internal sealed class ArrayColumn<T> : IColumn<T>, ISpanColumn<T>, IStoredValues
     /// The backing array may be rented from <see cref="ArrayPool{T}"/> (via <see cref="ReadAsync"/>) and returned on
     /// <see cref="Dispose"/>, so it can be larger than the data; the logical range is tracked separately and
     /// <see cref="Values"/> slices to it. A caller-supplied array (the constructor) is self-owned and not pooled.
-    /// A view returned by <see cref="Slice"/> shares the array at an offset and is never pooled. Once disposed
+    /// A view returned by <see cref="OverSegment"/> shares the array at an offset and is never pooled. Once disposed
     /// the values must not be read.
     /// </summary>
     private readonly int offset;
@@ -69,6 +69,17 @@ internal sealed class ArrayColumn<T> : IColumn<T>, ISpanColumn<T>, IStoredValues
     /// <returns>A non-owning column view over the buffer.</returns>
     internal static ArrayColumn<T> OverBuffer(string name, string typeName, T[] buffer, int length)
         => new(name, typeName, buffer, offset: 0, length, pooled: false);
+
+    /// <summary>
+    /// Wraps a range of a caller-managed array as a non-owning column. The array is not returned on
+    /// <see cref="Dispose"/>; the caller owns its lifetime.
+    /// </summary>
+    /// <param name="name">The column name.</param>
+    /// <param name="typeName">The ClickHouse type string.</param>
+    /// <param name="segment">The range of the array exposed as the column's rows.</param>
+    /// <returns>A non-owning column view over the range.</returns>
+    internal static ArrayColumn<T> OverSegment(string name, string typeName, ArraySegment<T> segment)
+        => new(name, typeName, segment.Array, segment.Offset, segment.Count, pooled: false);
 
     /// <inheritdoc/>
     public string Name { get; }

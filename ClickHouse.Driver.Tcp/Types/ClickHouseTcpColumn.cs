@@ -7,8 +7,8 @@ using ClickHouse.Driver.Tcp.Types;
 namespace ClickHouse.Driver.Tcp;
 
 /// <summary>
-/// Builds typed columns for <see cref="IClickHouseTcpOperations.InsertAsync"/>. Name each column as listed in the
-/// INSERT statement; the server supplies its ClickHouse type, so built columns have a null <see cref="IColumn.TypeName"/>.
+/// Builds columns for inserts and external tables. Inserts take their types from the target table.
+/// For <see cref="ClickHouseTcpExternalTable"/>, specify each column's ClickHouse type.
 /// </summary>
 public static class ClickHouseTcpColumn
 {
@@ -43,6 +43,63 @@ public static class ClickHouseTcpColumn
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(values);
         return Create(name, values as T[] ?? values.ToArray());
+    }
+
+    /// <summary>
+    /// Builds a column with an explicit ClickHouse type for an external table. The column uses the supplied
+    /// array directly. Do not modify the array until the query completes.
+    /// </summary>
+    /// <typeparam name="T">The CLR type of one row's value.</typeparam>
+    /// <param name="name">The column name.</param>
+    /// <param name="typeName">The ClickHouse type, for example <c>UInt64</c> or <c>Nullable(String)</c>.</param>
+    /// <param name="values">The values in row order.</param>
+    /// <returns>A column with the specified <see cref="IColumn.TypeName"/>.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="name"/> or <paramref name="typeName"/> is blank.</exception>
+    public static IColumn<T> Create<T>(string name, string typeName, T[] values)
+        => Create(name, typeName, (IEnumerable<T>)values);
+
+    /// <summary>
+    /// Builds a column with an explicit ClickHouse type for an external table from a range of an array. The
+    /// column uses the range in place, without a copy, so a reused buffer can send part of its contents. Do not
+    /// modify the range until the query completes. Disposing the column leaves the array to the caller.
+    /// </summary>
+    /// <typeparam name="T">The CLR type of one row's value.</typeparam>
+    /// <param name="name">The column name.</param>
+    /// <param name="typeName">The ClickHouse type, for example <c>UInt64</c> or <c>Nullable(String)</c>.</param>
+    /// <param name="values">The values in row order.</param>
+    /// <returns>A column with the specified <see cref="IColumn.TypeName"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="name"/>, <paramref name="typeName"/> or the array of <paramref name="values"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="name"/> or <paramref name="typeName"/> is blank.</exception>
+    public static IColumn<T> Create<T>(string name, string typeName, ArraySegment<T> values)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(typeName);
+        if (values.Array is null)
+        {
+            throw new ArgumentNullException(nameof(values));
+        }
+
+        return ArrayColumn<T>.OverSegment(name, typeName, values);
+    }
+
+    /// <summary>
+    /// Builds a column with an explicit ClickHouse type for an external table. The column uses an existing
+    /// array directly and materializes other sequences once. Do not modify the array until the query completes.
+    /// </summary>
+    /// <typeparam name="T">The CLR type of one row's value.</typeparam>
+    /// <param name="name">The column name.</param>
+    /// <param name="typeName">The ClickHouse type, for example <c>UInt64</c> or <c>Nullable(String)</c>.</param>
+    /// <param name="values">The values in row order.</param>
+    /// <returns>A column with the specified <see cref="IColumn.TypeName"/>.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="name"/> or <paramref name="typeName"/> is blank.</exception>
+    public static IColumn<T> Create<T>(string name, string typeName, IEnumerable<T> values)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(typeName);
+        ArgumentNullException.ThrowIfNull(values);
+        return new ArrayColumn<T>(name, typeName, values as T[] ?? values.ToArray());
     }
 
     /// <summary>

@@ -25,7 +25,7 @@ internal static class VariantWire
 /// alternative type holding the values of the rows that selected it (in row order). NULL is the reserved
 /// discriminator <c>255</c> and consumes no value from any run; the alternatives are therefore never themselves
 /// <c>Nullable</c>. The server canonicalizes the alternatives (sorted by name) before sending the type string,
-/// so the declared order already is the discriminator order — this codec does not reorder it.
+/// so only a caller-supplied external table needs its alternatives sorted here.
 ///
 /// <para>
 /// The column data for <c>Variant(String, UInt64)</c> holding <c>[42, 'hi', NULL, 7, 'yo']</c>. <c>String</c> sorts
@@ -140,9 +140,8 @@ internal sealed class VariantColumnCodec : IColumnCodec
 
     /// <summary>
     /// The alternatives' ClickHouse type names, in discriminator order — alternative <c>i</c> is what discriminator
-    /// <c>i</c> selects. For a spelled-out <c>Variant(...)</c> this only restates the type string, but for an alias
-    /// the client expands itself (<c>Geometry</c>) it is the whole of the client's claim about the ordering, which
-    /// nothing on the wire carries and which callers of the dense column depend on to mean what they intend.
+    /// <c>i</c> selects. External tables can declare the alternatives in a different order. For an alias
+    /// such as <c>Geometry</c> the client expands the alternatives itself.
     /// </summary>
     internal IReadOnlyList<string> AlternativeTypeNames => Array.ConvertAll(children, child => child.TypeName);
 
@@ -155,7 +154,7 @@ internal sealed class VariantColumnCodec : IColumnCodec
     public object NullPlaceholder => null;
 
     /// <summary>Builds a <c>Variant(...)</c> codec, resolving each alternative's codec through the registry.</summary>
-    /// <param name="node">The parsed <c>Variant</c> node; its arguments are the alternative types in discriminator order.</param>
+    /// <param name="node">The parsed <c>Variant</c> node with the declared alternative types.</param>
     /// <param name="context">The resolution context, forwarded to each alternative codec's factory.</param>
     /// <param name="registry">The registry used to resolve the alternative codecs.</param>
     /// <param name="typeName">The name to report as the codec's <see cref="IColumnCodec.TypeName"/>, or null to use
@@ -196,6 +195,11 @@ internal sealed class VariantColumnCodec : IColumnCodec
             }
 
             childCodecs[i] = registry.ResolveNode(argument, in context);
+        }
+
+        if (context.IsExternalTable && typeName is null)
+        {
+            ExternalVariantOrder.Sort(node, childCodecs, registry);
         }
 
         return new VariantColumnCodec(typeName ?? node.ToString(), childCodecs);
@@ -279,7 +283,7 @@ internal sealed class VariantColumnCodec : IColumnCodec
     public IColumnWriteState BeginWrite(IColumn column, int start, int length)
         => column is VariantColumn dense && HasTheSameAlternatives(dense)
             ? BuildDenseState(dense, start, length)
-            : BuildScatteredState(column, start, length);
+            : BuildScatteredState(column, start, length, ArrayPool<byte>.Shared);
 
     // Dense reuse is safe only when discriminator indices name the same alternatives in the same order.
     // Otherwise scatter by runtime type and validate before writing.
@@ -319,13 +323,13 @@ internal sealed class VariantColumnCodec : IColumnCodec
     public void WriteColumn(ClickHouseBinaryWriter writer, IColumn column, int start, int length)
     {
         using VariantWriteState state = BeginWriteCore(column, start, length);
-        WriteBodyCore(writer, state);
+        WriteBodyCore(writer, start, length, state);
     }
 
     /// <inheritdoc/>
     public void WriteColumn(ClickHouseBinaryWriter writer, IColumn column, int start, int length, IColumnWriteState state)
     {
-        WriteBodyCore(writer, state.Expect<VariantWriteState>(TypeName));
+        WriteBodyCore(writer, start, length, state.Expect<VariantWriteState>(TypeName));
     }
 
     // How many rows chose each alternative — the length of every run that follows the discriminators.
@@ -393,11 +397,11 @@ internal sealed class VariantColumnCodec : IColumnCodec
     }
 
     // The row-order discriminator stream, then each alternative's values in alternative order.
-    private void WriteBodyCore(ClickHouseBinaryWriter writer, VariantWriteState state)
+    private void WriteBodyCore(ClickHouseBinaryWriter writer, int start, int length, VariantWriteState state)
     {
         writer.WriteBytes(state.Discriminators is not null
-            ? state.Discriminators.AsSpan(0, state.Length)
-            : state.Dense.Discriminators.Slice(state.Start, state.Length));
+            ? state.Discriminators.AsSpan(0, length)
+            : state.Dense.Discriminators.Slice(start, length));
 
         for (int i = 0; i < children.Length; i++)
         {
@@ -449,7 +453,9 @@ internal sealed class VariantColumnCodec : IColumnCodec
             childColumns[i] = dense.GetTypeColumn(i);
         }
 
-        return OpenChildStates(childColumns, childStart, childLength, dense, start, length, discriminators: null);
+        VariantWriteState state = OpenChildStates(childColumns, childStart, childLength);
+        state.Dense = dense;
+        return state;
     }
 
     // The ergonomic path: scatter a flat column of boxed values into per-type buckets by each value's runtime CLR
@@ -457,19 +463,20 @@ internal sealed class VariantColumnCodec : IColumnCodec
     // column. Mirrors the tuple codec's flat write, bucketing by discriminator instead of distributing across
     // parallel columns. The buckets are pooled scratch for the projection only, so they go back before returning;
     // the discriminator buffer outlives this call because the body phase writes it, so the state owns it.
-    private VariantWriteState BuildScatteredState(IColumn column, int start, int length)
+    internal IColumnWriteState BuildScatteredState(IColumn column, int start, int length, ArrayPool<byte> discriminatorPool)
     {
         int typeCount = children.Length;
-        byte[] discriminators = ArrayPool<byte>.Shared.Rent(length);
         var buckets = new object[typeCount][];
         var filled = new int[typeCount];
-        for (int i = 0; i < typeCount; i++)
-        {
-            buckets[i] = ArrayPool<object>.Shared.Rent(length);
-        }
-
+        int rented = 0;
+        byte[] discriminators = discriminatorPool.Rent(length);
         try
         {
+            for (; rented < typeCount; rented++)
+            {
+                buckets[rented] = ArrayPool<object>.Shared.Rent(length);
+            }
+
             for (int row = 0; row < length; row++)
             {
                 object value = column.GetValue(start + row);
@@ -490,33 +497,28 @@ internal sealed class VariantColumnCodec : IColumnCodec
                 childColumns[i] = childFlatBuilders[i](column.Name, children[i].TypeName, buckets[i], filled[i]);
             }
 
-            // Each projected column starts at 0 and runs for the rows that selected that alternative.
-            return OpenChildStates(childColumns, new int[typeCount], filled, dense: null, start, length, discriminators);
+            // Transfer the buffer to the state only after every child has opened.
+            VariantWriteState state = OpenChildStates(childColumns, new int[typeCount], filled);
+            state.DiscriminatorPool = discriminatorPool;
+            state.Discriminators = discriminators;
+            return state;
         }
         catch
         {
-            ArrayPool<byte>.Shared.Return(discriminators);
+            discriminatorPool.Return(discriminators);
             throw;
         }
         finally
         {
-            for (int i = 0; i < typeCount; i++)
+            for (int i = 0; i < rented; i++)
             {
                 ArrayPool<object>.Shared.Return(buckets[i], clearArray: true);
             }
         }
     }
 
-    // Opens each alternative's own write state over its projected column and assembles the slice's state. A later
-    // alternative's BeginWrite throwing must not leak the states already opened, nor the rented discriminators.
-    private VariantWriteState OpenChildStates(
-        IColumn[] childColumns,
-        int[] childStart,
-        int[] childLength,
-        VariantColumn dense,
-        int start,
-        int length,
-        byte[] discriminators)
+    // If a child fails to open, dispose only the child states already opened.
+    private VariantWriteState OpenChildStates(IColumn[] childColumns, int[] childStart, int[] childLength)
     {
         var childStates = new IColumnWriteState[children.Length];
         int opened = 0;
@@ -535,11 +537,6 @@ internal sealed class VariantColumnCodec : IColumnCodec
                 childStates[i]?.Dispose();
             }
 
-            if (discriminators is not null)
-            {
-                ArrayPool<byte>.Shared.Return(discriminators);
-            }
-
             throw;
         }
 
@@ -549,10 +546,6 @@ internal sealed class VariantColumnCodec : IColumnCodec
             ChildStart = childStart,
             ChildLength = childLength,
             ChildStates = childStates,
-            Dense = dense,
-            Start = start,
-            Length = length,
-            Discriminators = discriminators,
         };
     }
 
@@ -641,9 +634,9 @@ internal sealed class VariantColumnCodec : IColumnCodec
         public int[] ChildLength;
         public IColumnWriteState[] ChildStates;
         public VariantColumn Dense;
-        public int Start;
-        public int Length;
         public byte[] Discriminators;
+
+        public ArrayPool<byte> DiscriminatorPool { get; set; }
 
         public void Dispose()
         {
@@ -657,7 +650,7 @@ internal sealed class VariantColumnCodec : IColumnCodec
 
             if (Discriminators is not null)
             {
-                ArrayPool<byte>.Shared.Return(Discriminators);
+                DiscriminatorPool.Return(Discriminators);
                 Discriminators = null;
             }
         }
