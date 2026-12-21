@@ -105,7 +105,7 @@ internal sealed class DynamicColumnCodec : IColumnCodec
         {
             return registry.Resolve(name, in context);
         }
-        catch (NotSupportedException)
+        catch (NotSupportedException) when (name.Contains("AggregateFunction", StringComparison.Ordinal))
         {
             return new DeferredAggregateFunctionCodec(name);
         }
@@ -143,7 +143,7 @@ internal sealed class DynamicColumnCodec : IColumnCodec
             {
                 children[i] = ResolveRuntimeCodec(names[i]);
             }
-            catch (Exception e) when (e is FormatException)
+            catch (Exception e) when (e is FormatException or NotSupportedException)
             {
                 throw new ClickHouseTcpProtocolException(
                     $"Dynamic column '{TypeName}' carries runtime type '{names[i]}', which this client cannot read: {e.Message}", e);

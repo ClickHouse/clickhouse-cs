@@ -378,4 +378,29 @@ public class DynamicColumnCodecTests
 
         Assert.Throws<NotSupportedException>(() => codec.BeginWrite(column, 0, 1));
     }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsStridedQBitType_ThrowsProtocolExceptionWithOriginalMessage()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("QBit(Float32, 16, 8)");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+
+        var ex = Assert.ThrowsAsync<ClickHouseTcpProtocolException>(async () =>
+            await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.Message, Does.Contain("strided"));
+            Assert.That(ex.Message, Does.Not.Contain("aggregate function"));
+        });
+    }
 }
