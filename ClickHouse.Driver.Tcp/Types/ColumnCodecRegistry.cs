@@ -121,6 +121,76 @@ internal sealed class ColumnCodecRegistry
         throw new NotSupportedException($"ClickHouse type '{node}' is not supported by this client.");
     }
 
+    private static bool IsPlainTimezone(TypeNode argument, bool allowEmpty)
+    {
+        // An escape can decode to an empty zone, which changes the name used to order Variant alternatives.
+        string token = argument.Name;
+        return !argument.HasArgumentList && token.Length >= (allowEmpty ? 2 : 3)
+            && token[0] == '\'' && token[^1] == '\''
+            && !token.AsSpan(1, token.Length - 2).ContainsAny('\'', '\\');
+    }
+
+    private static bool HasBareElementName(string token)
+    {
+        // The token can include a type after the first word. A comment attached to the name
+        // would become part of the client's sort key, but ClickHouse discards it.
+        if (char.IsAsciiDigit(token[0]))
+        {
+            return false;
+        }
+
+        foreach (char c in token)
+        {
+            if (char.IsWhiteSpace(c))
+            {
+                break;
+            }
+
+            if (!char.IsAsciiLetterOrDigit(c) && c != '_')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // A different decoded label changes enum lookup. It can also change the order of Variant
+    // alternatives, as can a different decoded field name. Check each node as we resolve its codec.
+    private static TypeNode CheckExternalNames(TypeNode node, in ResolveContext context)
+    {
+        if (!context.IsExternalTable)
+        {
+            return node;
+        }
+
+        bool isEnum = node.Name is "Enum" or "Enum8" or "Enum16";
+        foreach (TypeNode argument in node.Arguments)
+        {
+            string token = argument.Name;
+            if (isEnum)
+            {
+                if (!token.StartsWith('\'') || argument.HasArgumentList)
+                {
+                    throw new FormatException("Use single-quoted enum labels without a prefix in an external table.");
+                }
+            }
+            else if (token[0] is not ('`' or '"'))
+            {
+                if (!HasBareElementName(token))
+                {
+                    throw new FormatException("Use backticks or double quotes around external table field names with special characters.");
+                }
+
+                continue;
+            }
+
+            QuotedText.ValidateExternalEscapes(token);
+        }
+
+        return node;
+    }
+
     private static ColumnCodecRegistry CreateDefault()
     {
         var byName = new Dictionary<string, CodecFactory>(StringComparer.Ordinal);
@@ -161,7 +231,6 @@ internal sealed class ColumnCodecRegistry
         // Dates and times.
         AddConstant(DateColumnCodec.Instance);
         AddConstant(Date32ColumnCodec.Instance);
-        AddConstant(TimeColumnCodec.Instance);
         AddConstant(UuidColumnCodec.Instance);
         AddConstant(IPv4ColumnCodec.Instance);
         AddConstant(IPv6ColumnCodec.Instance);
@@ -173,17 +242,53 @@ internal sealed class ColumnCodecRegistry
             AddConstant(new FixedWidthColumnCodec<long>("Interval" + unit));
         }
 
-        // Timezone-bearing types resolve their offset from the type string or, failing that, the session timezone.
-        AddFactory("DateTime", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry _) => DateTimeColumnCodec.Create(node, context.ServerTimezone));
-        AddFactory("DateTime64", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry _) => DateTime64ColumnCodec.Create(node, context.ServerTimezone));
+        // External tables carry the caller's type declaration. A scale can select a 64-bit type on the
+        // server, while the Time and DateTime codecs write 32-bit seconds.
+        AddFactory("Time", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry _) =>
+        {
+            if (context.IsExternalTable && node.Arguments.Count != 0)
+            {
+                throw new FormatException("Time takes no arguments in an external table. Use Time64(scale) for fractional seconds.");
+            }
+
+            return TimeColumnCodec.Instance;
+        });
+
+        AddFactory("DateTime", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry _) =>
+        {
+            if (context.IsExternalTable && node.Arguments.Count != 0
+                && (node.Arguments.Count != 1 || !IsPlainTimezone(node.Arguments[0], allowEmpty: false)))
+            {
+                throw new FormatException(
+                    "DateTime accepts only an optional single-quoted timezone without escapes in an external table. Use DateTime64(scale) for fractional seconds.");
+            }
+
+            return DateTimeColumnCodec.Create(node, context.ServerTimezone);
+        });
+
+        AddFactory("DateTime64", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry _) =>
+        {
+            if (context.IsExternalTable && node.Arguments.Count > 1
+                && (node.Arguments.Count != 2 || !IsPlainTimezone(node.Arguments[1], allowEmpty: true)))
+            {
+                throw new FormatException(
+                    "DateTime64 accepts a scale and an optional single-quoted timezone without escapes in an external table.");
+            }
+
+            return DateTime64ColumnCodec.Create(node, context.ServerTimezone);
+        });
+
         AddFactory("Time64", static (TypeNode node, in ResolveContext _, ColumnCodecRegistry _) => Time64ColumnCodec.Create(node));
 
         // Enum aliases: raw underlying Int8/Int16 ordinal; the label map is parsed and retained by the codec.
-        AddFactory("Enum8", static (TypeNode node, in ResolveContext _, ColumnCodecRegistry _) => Enum8ColumnCodec.Create(node));
-        AddFactory("Enum16", static (TypeNode node, in ResolveContext _, ColumnCodecRegistry _) => Enum16ColumnCodec.Create(node));
+        AddFactory("Enum8", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry _)
+            => Enum8ColumnCodec.Create(CheckExternalNames(node, context)));
+        AddFactory("Enum16", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry _)
+            => Enum16ColumnCodec.Create(CheckExternalNames(node, context)));
 
         // Bare Enum is accepted only from caller-supplied type declarations; headers include the width.
-        AddFactory("Enum", static (TypeNode node, in ResolveContext _, ColumnCodecRegistry _) => EnumColumnCodec.Create(node));
+        AddFactory("Enum", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry _)
+            => EnumColumnCodec.Create(CheckExternalNames(node, context)));
 
         // Decimal(P, S) and the fixed-width aliases share the width-by-precision codec factory.
         foreach (string name in new[] { "Decimal", "Decimal32", "Decimal64", "Decimal128", "Decimal256" })
@@ -199,7 +304,8 @@ internal sealed class ColumnCodecRegistry
 
         // Tuple(T1, ..., Tn) serializes its elements as N independent child columns (all prefixes then all
         // bodies, in order); each element codec is resolved recursively and element names, if any, are kept.
-        AddFactory("Tuple", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry registry) => TupleColumnCodec.Create(node, context, registry));
+        AddFactory("Tuple", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry registry)
+            => TupleColumnCodec.Create(CheckExternalNames(node, context), context, registry));
 
         // Map(K, V) is byte-identical to Array(Tuple(K, V)): offsets + a keys stream + a values stream. The key
         // and value codecs are resolved recursively; each row surfaces as a KeyValuePair<K, V>[].
@@ -214,7 +320,8 @@ internal sealed class ColumnCodecRegistry
         // offsets stream plus each field's flattened stream, differing only in the type string, which keeps the
         // field names. It has a dedicated arity-agnostic codec (not Array(Tuple) reuse) surfacing a columnar
         // NestedColumn, so it is not bound by the tuple's element-count cap.
-        AddFactory("Nested", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry registry) => NestedColumnCodec.Create(node, context, registry));
+        AddFactory("Nested", static (TypeNode node, in ResolveContext context, ColumnCodecRegistry registry)
+            => NestedColumnCodec.Create(CheckExternalNames(node, context), context, registry));
 
         // Variant(T1, ..., Tn) is a discriminated union: a per-row discriminator picks one alternative (or NULL),
         // and the alternatives' values are stored one dense run per type. Each alternative codec is resolved

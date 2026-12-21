@@ -3,9 +3,8 @@ using ClickHouse.Driver.Tcp.Types;
 namespace ClickHouse.Driver.Tcp.Format;
 
 /// <summary>
-/// One column of an outgoing INSERT block: the wire header (<see cref="Name"/>, <see cref="TypeName"/>), the
-/// <see cref="Codec"/> that serializes the body, and the caller's <see cref="Values"/>. Header and codec come
-/// from the server's sample block, not the value column, so the wire always carries the target's name and type.
+/// One column of an outgoing block. The server supplies the schema for inserts. For external tables,
+/// the caller supplies the name and type along with the values.
 /// </summary>
 internal readonly struct InsertColumn
 {

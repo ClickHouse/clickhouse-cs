@@ -377,6 +377,93 @@ public class ClickHouseTcpConnectionQueryTests
     }
 
     [Test]
+    public async Task QueryAsync_CancelledBetweenExternalColumns_ClosesWithoutWritingACancelPacket()
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var transport = new CancelAfterWriteStream(await ServerHelloBytesAsync(54476));
+        using var connection = new ClickHouseTcpConnection(transport, socket: null);
+        await connection.HandshakeAsync(Handshake, None);
+        transport.CancelAfterWrite = cancellation;
+
+        string name = $"tcp_external_{Guid.NewGuid():N}";
+        using var id = new DisposeSpyColumn<int>("id", "Int32", [1]);
+        using var label = new DisposeSpyColumn<string>("label", "String", ["one"]);
+        var table = new ClickHouseTcpExternalTable(name, [id, label]);
+
+        // Force a flush after the first column, while the server still expects the second.
+        Assert.CatchAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (Block _ in connection.QueryAsync(
+                $"SELECT * FROM {name}", externalTables: [table], flushThresholdBytes: 1, cancellationToken: cancellation.Token))
+            {
+            }
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Terminated));
+            Assert.That(transport.RequestWrites, Is.EqualTo(1));
+            Assert.That(id.DisposeCount, Is.Zero);
+            Assert.That(label.DisposeCount, Is.Zero);
+        });
+    }
+
+    [Test]
+    public async Task QueryAsync_CancelledDuringAnExternalColumn_SkipsRemainingColumnsAndBlocks()
+    {
+        using var connection = await ConnectedAsync(await ServerHelloBytesAsync(54476));
+        using var cancellation = new CancellationTokenSource();
+        var reads = new List<int>();
+        int RecordRead(int value)
+        {
+            reads.Add(value);
+            if (value == 2)
+            {
+                cancellation.Cancel();
+            }
+
+            return value;
+        }
+
+        string name = $"tcp_external_{Guid.NewGuid():N}";
+        using var ids = ClickHouseTcpColumn.Create("id", new[] { 1, 2, 3 });
+        using var scores = ClickHouseTcpColumn.Create("score", new[] { 10, 20, 30 });
+        using var id = new ProjectedColumn<int, int>("Int32", ids, RecordRead);
+        using var score = new ProjectedColumn<int, int>("Int32", scores, RecordRead);
+        var table = new ClickHouseTcpExternalTable(name, [id, score]);
+
+        // No flush separates the columns. The writer must observe cancellation before it reads any scores.
+        Assert.CatchAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (Block _ in connection.QueryAsync(
+                $"SELECT * FROM {name}", externalTables: [table], externalTableMaxRowsPerBlock: 2, cancellationToken: cancellation.Token))
+            {
+            }
+        });
+
+        Assert.That(reads, Is.EqualTo(new[] { 1, 2 }));
+    }
+
+    private sealed class CancelAfterWriteStream(byte[] hello) : MemoryStream(hello)
+    {
+        public CancellationTokenSource CancelAfterWrite { get; set; }
+
+        public int RequestWrites { get; private set; }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (CancelAfterWrite is not null)
+            {
+                RequestWrites++;
+                CancelAfterWrite.Cancel();
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Test]
     public async Task QueryAsync_ParametersOnProtocolWithoutSupport_ThrowsButStaysReady()
     {
         // A revision accepted by the handshake but below the one that introduced query parameters (and at or

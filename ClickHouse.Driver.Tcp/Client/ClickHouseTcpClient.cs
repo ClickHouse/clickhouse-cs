@@ -154,7 +154,7 @@ public sealed class ClickHouseTcpClient : IClickHouseTcpClient, IDisposable
     {
         ArgumentNullException.ThrowIfNull(sql);
 
-        IReadOnlyDictionary<string, string> settings = BuildSettings(options);
+        IReadOnlyDictionary<string, string> settings = BuildSettings(options, sql);
         IReadOnlyDictionary<string, string> parameters = BuildParameters(sql, options);
         string queryId = ResolveQueryId(options);
 
@@ -169,12 +169,29 @@ public sealed class ClickHouseTcpClient : IClickHouseTcpClient, IDisposable
             {
                 lease = await source.RentAsync(cancellationToken).ConfigureAwait(false);
 
+                string sessionTimezone = null;
+                if (options?.ExternalTables is { Count: > 0 } tables && source is PinnedConnectionSource)
+                {
+                    sessionTimezone = await CheckExternalTableSessionAsync(lease.Connection, tables, cancellationToken).ConfigureAwait(false);
+                }
+
                 // The connection's own enumerator owns each block's storage and, in its finally, returns the
                 // connection to Ready or terminates it. We pass the blocks straight through without disposing them.
                 // Enumerated by hand rather than with `await foreach` because a yield cannot sit inside a try that
                 // has a catch, and a failed query whose span carries no error is the one thing a trace must not do.
                 blocks = lease.Connection
-                    .QueryAsync(sql, settings, parameters, queryId, operation?.Telemetry, options?.Callbacks, cancellationToken)
+                    .QueryAsync(
+                        sql,
+                        settings,
+                        parameters,
+                        queryId,
+                        operation?.Telemetry,
+                        options?.Callbacks,
+                        options?.ExternalTables,
+                        options?.ExternalTableMaxRowsPerBlock,
+                        Options.MaxSendBufferBytes,
+                        sessionTimezone,
+                        cancellationToken)
                     .GetAsyncEnumerator(cancellationToken);
             }
             catch (Exception e)
@@ -629,8 +646,48 @@ public sealed class ClickHouseTcpClient : IClickHouseTcpClient, IDisposable
     /// </summary>
     public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
 
-    private IReadOnlyDictionary<string, string> BuildSettings(ClickHouseTcpQueryOptions options)
-        => MergeSettings(Options.CustomSettings, options?.Settings, Options.SendJsonAndDynamicSerializationSettings);
+    // Keep the session lease across this check and the upload. A matching temporary table would
+    // receive the external rows, and SET may have changed the timezone since the handshake.
+    private static async ValueTask<string> CheckExternalTableSessionAsync(
+        ClickHouseTcpConnection connection,
+        IReadOnlyList<ClickHouseTcpExternalTable> externalTables,
+        CancellationToken cancellationToken)
+    {
+        const string sql = "SELECT timezone(), groupArray(name) FROM system.tables WHERE database = '' AND is_temporary " +
+            "SETTINGS use_query_cache = 0, empty_result_for_aggregation_by_empty_set = 0, read_overflow_mode = 'throw'";
+        string timezone = null;
+        string[] temporaryNames = null;
+        await foreach (Block block in connection.QueryAsync(sql, cancellationToken: cancellationToken).ConfigureAwait(false))
+        {
+            timezone = (string)block[0].GetValue(0);
+            temporaryNames = (string[])block[1].GetValue(0);
+        }
+
+        // Drain the response before rejecting a name so the caller can retry on this session.
+        if (temporaryNames is null)
+        {
+            throw new InvalidOperationException("Cannot check temporary table names in this session. No external tables were sent.");
+        }
+
+        foreach (ClickHouseTcpExternalTable table in externalTables)
+        {
+            if (table is not null && Array.IndexOf(temporaryNames, table.Name) >= 0)
+            {
+                throw new ArgumentException(
+                    $"External table '{table.Name}' conflicts with a temporary table in this session. Use a different name.",
+                    nameof(externalTables));
+            }
+        }
+
+        return timezone;
+    }
+
+    private IReadOnlyDictionary<string, string> BuildSettings(ClickHouseTcpQueryOptions options, string sql = null)
+        => MergeSettings(
+            Options.CustomSettings,
+            options?.Settings,
+            Options.SendJsonAndDynamicSerializationSettings,
+            options?.ExternalTables is { Count: > 0 } ? sql : null);
 
     /// <summary>
     /// Builds insert settings, with <see cref="ClickHouseTcpInsertOptions.DeduplicationToken"/> taking precedence.
@@ -639,6 +696,13 @@ public sealed class ClickHouseTcpClient : IClickHouseTcpClient, IDisposable
     /// <returns>The merged settings to send with the insert.</returns>
     private IReadOnlyDictionary<string, string> BuildInsertSettings(ClickHouseTcpInsertOptions options)
     {
+        if (options?.ExternalTables is { Count: > 0 })
+        {
+            throw new ArgumentException(
+                "External tables cannot be used with INSERT VALUES. Use ExecuteAsync with INSERT INTO ... SELECT instead.",
+                nameof(options));
+        }
+
         IReadOnlyDictionary<string, string> settings = BuildSettings(options);
         if (string.IsNullOrEmpty(options?.DeduplicationToken))
         {
@@ -707,11 +771,13 @@ public sealed class ClickHouseTcpClient : IClickHouseTcpClient, IDisposable
     /// Whether to inject the two serialization settings, from
     /// <see cref="ClickHouseTcpClientOptions.SendJsonAndDynamicSerializationSettings"/>.
     /// </param>
+    /// <param name="externalTableSql">The query text when sending external tables, otherwise null.</param>
     /// <returns>The merged settings to send with the operation.</returns>
     internal static IReadOnlyDictionary<string, string> MergeSettings(
         IReadOnlyDictionary<string, string> clientSettings,
         IReadOnlyDictionary<string, string> perQuerySettings,
-        bool sendSerializationSettings = true)
+        bool sendSerializationSettings = true,
+        string externalTableSql = null)
     {
         var merged = new Dictionary<string, string>(StringComparer.Ordinal);
         if (clientSettings is not null)
@@ -754,6 +820,20 @@ public sealed class ClickHouseTcpClient : IClickHouseTcpClient, IDisposable
             if (!merged.ContainsKey(JsonAsStringSetting))
             {
                 merged[JsonAsStringSetting] = "1";
+            }
+        }
+
+        // The query cache key does not include the contents of the uploaded tables.
+        if (externalTableSql is not null)
+        {
+            merged["use_query_cache"] = "0";
+            // SQL SETTINGS can override the wire setting. Avoid changing these additional settings
+            // on ordinary uploads because readonly profiles can forbid the changes.
+            if (externalTableSql.Contains("use_query_cache", StringComparison.OrdinalIgnoreCase)
+                && externalTableSql.Contains("SETTINGS", StringComparison.OrdinalIgnoreCase))
+            {
+                merged["enable_reads_from_query_cache"] = "0";
+                merged["enable_writes_to_query_cache"] = "0";
             }
         }
 

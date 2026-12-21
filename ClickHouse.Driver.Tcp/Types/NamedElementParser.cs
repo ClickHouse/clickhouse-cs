@@ -34,7 +34,7 @@ internal static class NamedElementParser
     private static (string Name, TypeNode Type) SplitElement(TypeNode argument)
     {
         // Split after a quoted name and decode the server's identifier escapes.
-        if (argument.Name.Length > 0 && argument.Name[0] == '`')
+        if (argument.Name.Length > 0 && argument.Name[0] is '`' or '"')
         {
             if (QuotedText.TryRead(argument.Name, 0, out string quoted, out int afterQuote)
                 && afterQuote < argument.Name.Length

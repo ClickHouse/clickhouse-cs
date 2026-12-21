@@ -1,3 +1,4 @@
+using System;
 using System.Text;
 
 namespace ClickHouse.Driver.Tcp.Types;
@@ -13,6 +14,15 @@ internal static class QuotedText
     /// <param name="openIndex">The opening quote index.</param>
     /// <returns>The index of the closing quote, or -1 when the span is never closed.</returns>
     public static int EndOfSpan(string input, int openIndex) => Scan(input, openIndex, decoded: null);
+
+    /// <summary>Checks an external table's quoted field name or enum label before the codec decodes it.</summary>
+    public static void ValidateExternalEscapes(string token)
+    {
+        if (token.Contains('\\'))
+        {
+            Scan(token, 0, decoded: null, isExternalTable: true);
+        }
+    }
 
     /// <summary>Reads a quoted span and decodes its escapes.</summary>
     /// <param name="input">The text to scan.</param>
@@ -40,8 +50,9 @@ internal static class QuotedText
     /// <param name="input">The text to scan.</param>
     /// <param name="openIndex">The index of the opening quote character.</param>
     /// <param name="decoded">Receives decoded text, or null to scan only.</param>
+    /// <param name="isExternalTable">Reject escapes the client cannot decode reliably in caller-supplied names.</param>
     /// <returns>The index of the closing quote, or -1 when the span is never closed.</returns>
-    private static int Scan(string input, int openIndex, StringBuilder decoded)
+    private static int Scan(string input, int openIndex, StringBuilder decoded, bool isExternalTable = false)
     {
         char quote = input[openIndex];
         for (int i = openIndex + 1; i < input.Length; i++)
@@ -61,7 +72,7 @@ internal static class QuotedText
 
             if (c == '\\' && i + 1 < input.Length)
             {
-                i = AppendEscape(input, i, decoded);
+                i = AppendEscape(input, i, decoded, isExternalTable);
                 continue;
             }
 
@@ -75,8 +86,9 @@ internal static class QuotedText
     /// <param name="input">The text to scan.</param>
     /// <param name="backslash">The index of the backslash.</param>
     /// <param name="decoded">Receives decoded characters, or null to scan only.</param>
+    /// <param name="isExternalTable">Whether the input comes from an external table.</param>
     /// <returns>The index of the sequence's last character.</returns>
-    private static int AppendEscape(string input, int backslash, StringBuilder decoded)
+    private static int AppendEscape(string input, int backslash, StringBuilder decoded, bool isExternalTable)
     {
         char c = input[backslash + 1];
         if (c == 'x'
@@ -84,6 +96,12 @@ internal static class QuotedText
             && TryHexDigit(input[backslash + 2], out int high)
             && TryHexDigit(input[backslash + 3], out int low))
         {
+            // ClickHouse decodes one byte per escape. The client decodes one character.
+            if (isExternalTable && high >= 8)
+            {
+                throw new FormatException("Use literal Unicode characters in external tables instead of non-ASCII hexadecimal escapes.");
+            }
+
             decoded?.Append((char)((high << 4) | low));
             return backslash + 3;
         }
@@ -101,8 +119,15 @@ internal static class QuotedText
             case '0': decoded?.Append('\0'); break;
             case '\\' or '\'' or '"' or '`' or '/': decoded?.Append(c); break;
 
-            // Preserve unknown escapes, matching the server lexer.
-            default: decoded?.Append('\\').Append(c); break;
+            default:
+                // The server can consume the backslash or the entire escape (for example, \= and \N).
+                if (isExternalTable)
+                {
+                    throw new FormatException($"Unsupported escape '\\{c}' in an external table. Use the literal character or double the backslash.");
+                }
+
+                decoded?.Append('\\').Append(c);
+                break;
         }
 
         return backslash + 1;
