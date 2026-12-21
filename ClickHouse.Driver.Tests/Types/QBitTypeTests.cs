@@ -54,7 +54,7 @@ public class QBitTypeTests
     }
 
     [TestCase("Array(QBit(Float32, 16, 8))")]
-    [TestCase("Tuple(QBit(Float32, 16, 8), QBit(Float64, 16))")]
+    [TestCase("Tuple(QBit(Float32, 16, 8),QBit(Float64, 16))")]
     [TestCase("Map(String, QBit(Float32, 16, 8))")]
     [TestCase("Array(Tuple(QBit(Float32, 16, 8)))")]
     public void Parse_NestedStridedQBit_KeepsStrideInToString(string typeName)
