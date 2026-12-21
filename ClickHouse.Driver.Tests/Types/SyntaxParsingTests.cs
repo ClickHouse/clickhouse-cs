@@ -84,6 +84,20 @@ public class TypeGrammarParsingTests
         Assert.That(Parser.Parse(input).ChildNodes, Has.Count.EqualTo(expectedChildCount));
     }
 
+    // Issue #887: a comment in a type is whitespace to the server, and a heredoc is one string literal,
+    // so neither is type structure.
+    [Test]
+    [TestCase("Tuple(a String, /* , */ b String)", 2)]
+    [TestCase("Array(String /* ) */)", 1)]
+    [TestCase("String /* } */", 0)]
+    [TestCase("Enum8($$a)$$ = 1)", 1)]
+    [TestCase("Array(String -- )\n)", 1)]
+    [TestCase("String # }\n", 0)]
+    public static void ParseShouldIgnoreCommentOrHeredocInsideAType(string input, int expectedChildCount)
+    {
+        Assert.That(Parser.Parse(input).ChildNodes, Has.Count.EqualTo(expectedChildCount));
+    }
+
     private static void AssertAcyclic(SyntaxTreeNode node, HashSet<SyntaxTreeNode> ancestors)
     {
         Assert.That(ancestors, Does.Not.Contain(node), $"Node '{node.Value}' is its own ancestor");

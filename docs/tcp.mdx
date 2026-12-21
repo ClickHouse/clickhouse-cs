@@ -634,6 +634,9 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+The type is read as the server reads it: a comment (`/* */`, `--` or `#`) inside the braces is
+whitespace, and a heredoc (`$tag$...$tag$`) is one string literal.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When
