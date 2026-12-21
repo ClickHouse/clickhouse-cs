@@ -208,9 +208,11 @@ public static class GeometryTypes
 
         // Convert H3 index back to coordinates
         Console.WriteLine("\n   Converting H3 index back to coordinates:");
-        using (var reader = await client.ExecuteReaderAsync($@"
-            SELECT h3ToGeo(geoToH3({lat}, {lon}, 10)) AS center_point
-        "))
+        // Numbers go into the query as parameters. An interpolated double follows the culture of the
+        // machine, and a ',' for a decimal separator makes the server read two arguments.
+        using (var reader = await client.ExecuteReaderAsync(@"
+            SELECT h3ToGeo(geoToH3({lat:Float64}, {lon:Float64}, 10)) AS center_point
+        ", parameters))
         {
             if (reader.Read())
             {
@@ -221,9 +223,9 @@ public static class GeometryTypes
 
         // Get H3 cell boundary as polygon
         Console.WriteLine("\n   Getting H3 cell boundary:");
-        using (var reader = await client.ExecuteReaderAsync($@"
-            SELECT h3ToGeoBoundary(geoToH3({lat}, {lon}, 8)) AS boundary
-        "))
+        using (var reader = await client.ExecuteReaderAsync(@"
+            SELECT h3ToGeoBoundary(geoToH3({lat:Float64}, {lon:Float64}, 8)) AS boundary
+        ", parameters))
         {
             if (reader.Read())
             {
@@ -386,9 +388,13 @@ public static class GeometryTypes
         Console.WriteLine("     From Amsterdam to:");
         foreach (var (name, lon, lat) in cities.Skip(1))
         {
-            using (var reader = await client.ExecuteReaderAsync($@"
-                SELECT greatCircleDistance(4.9041, 52.3676, {lon}, {lat}) AS distance_meters
-            "))
+            var cityParameters = new ClickHouseParameterCollection();
+            cityParameters.AddParameter("lon", lon);
+            cityParameters.AddParameter("lat", lat);
+
+            using (var reader = await client.ExecuteReaderAsync(@"
+                SELECT greatCircleDistance(4.9041, 52.3676, {lon:Float64}, {lat:Float64}) AS distance_meters
+            ", cityParameters))
             {
                 if (reader.Read())
                 {
@@ -431,14 +437,20 @@ public static class GeometryTypes
         var centerLat = 52.3731;
         var radiusMeters = 5000;
 
+        var nearbyParameters = new ClickHouseParameterCollection();
+        nearbyParameters.AddParameter("centerLon", centerLon);
+        nearbyParameters.AddParameter("centerLat", centerLat);
+        nearbyParameters.AddParameter("radiusMeters", radiusMeters);
+
+        // The braces of a parameter are doubled because the string is interpolated: C# turns {{ into {.
         using (var reader = await client.ExecuteReaderAsync($@"
             SELECT
                 name,
-                greatCircleDistance({centerLon}, {centerLat}, lon, lat) AS distance
+                greatCircleDistance({{centerLon:Float64}}, {{centerLat:Float64}}, lon, lat) AS distance
             FROM {tableName}
-            WHERE greatCircleDistance({centerLon}, {centerLat}, lon, lat) <= {radiusMeters}
+            WHERE greatCircleDistance({{centerLon:Float64}}, {{centerLat:Float64}}, lon, lat) <= {{radiusMeters:Float64}}
             ORDER BY distance
-        "))
+        ", nearbyParameters))
         {
             Console.WriteLine($"     Locations within {radiusMeters / 1000}km of Dam Square:");
             while (reader.Read())

@@ -634,6 +634,11 @@ Each parameter needs a type from its SQL placeholder or its
 names. When a `DateTime` or `DateTimeOffset` represents an instant, include a timezone such as
 `{timestamp:DateTime('UTC')}`; otherwise the server session timezone could change its meaning.
 
+The client sends numbers in the invariant form. A `string` value of a `Decimal` type must also be in
+that form: `.` as the decimal separator, with `,` between digit groups of three. A sign, accounting
+parentheses and an exponent are also read (`"(1.5)"` is `-1.5`, `"1e5"` is `100000`). Text that is not one
+number throws `ArgumentException`, for example `"1,5"` and `"123,4567"`.
+
 ### Query ID {#query-id}
 
 Every operation has a query ID used by ClickHouse system tables, client logs, and trace spans. When

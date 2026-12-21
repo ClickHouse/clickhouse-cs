@@ -6,6 +6,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using ClickHouse.Driver.Common;
 using ClickHouse.Driver.Tcp.Types;
 using ClickHouse.Driver.Tcp.Types.Codecs;
 
@@ -300,6 +301,9 @@ internal static class TcpParameterFormatter
             "a BFloat16 holds the top 16 bits of a 32-bit float. The server narrows a wider value with no " +
             "error, and a value outside the float range arrives as an infinity. Pass a float.");
 
+    /// <summary>10^76: a mantissa below it has at most the 76 digits of Decimal256.</summary>
+    private static readonly BigInteger MaxDecimal256Mantissa = BigInteger.Pow(10, 76);
+
     private static string FormatDecimal(object value) => value switch
     {
         ClickHouseTcpDecimal chd => chd.ToString(null, CultureInfo.InvariantCulture),
@@ -310,30 +314,68 @@ internal static class TcpParameterFormatter
     /// <summary>
     /// Reads a decimal from its text, keeping every digit.
     /// </summary>
-    /// <param name="text">The decimal in invariant form.</param>
+    /// <param name="text">The decimal in invariant form: a sign, digits, '.', ',' between digit groups of three,
+    /// and an optional exponent.</param>
     /// <returns>The parsed value.</returns>
-    /// <exception cref="ArgumentException"><paramref name="text"/> is not a decimal.</exception>
+    /// <exception cref="ArgumentException"><paramref name="text"/> is not a decimal in that form.</exception>
     /// <remarks>
-    /// Uses <see cref="decimal"/> for its supported forms and <see cref="BigInteger"/> for wider plain values.
+    /// The text is checked first: <c>decimal.TryParse</c> with <see cref="NumberStyles.Any"/> reads "1,5" as 15,
+    /// because ',' is a thousands separator in the invariant form. The checked digits then go into the value
+    /// with no rounding, as the HTTP client sends them: a <see cref="decimal"/> keeps only 28 digits, so
+    /// "0.1234567890123456789012345678901" lost its last digits with no error. Only a number with more digits
+    /// than Decimal256 holds (76) is still read by <see cref="decimal"/>, as before.
     /// </remarks>
     private static ClickHouseTcpDecimal ParseDecimalText(string text)
     {
-        if (decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out decimal narrow))
+        if (!DecimalText.TryGetInvariantDigits(text, out string digits, out int scale))
+        {
+            throw new ArgumentException(
+                $"Cannot convert value '{text}' to a ClickHouse decimal: the text must be a number in the invariant form, " +
+                "with '.' as the decimal separator and ',' between digit groups of three");
+        }
+
+        BigInteger mantissa = BigInteger.Parse(digits, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+
+        // Zeros at the end of the fractional part do not change the value, but they can make the mantissa wider
+        // than Decimal256: "0.1" followed by 80 zeros is still 0.1. They are removed only then, so the text of
+        // any other value is sent as before.
+        while (BigInteger.Abs(mantissa) >= MaxDecimal256Mantissa && scale > 0 && (mantissa % 10).IsZero)
+        {
+            mantissa /= 10;
+            scale--;
+        }
+
+        if (BigInteger.Abs(mantissa) < MaxDecimal256Mantissa)
+        {
+            return new ClickHouseTcpDecimal(mantissa, scale);
+        }
+
+        const NumberStyles plain = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
+        // The mantissa and not the original digits: the zeros removed above are not in the scale any more.
+        string mantissaDigits = mantissa.ToString(CultureInfo.InvariantCulture);
+        if (decimal.TryParse(ToPlainText(mantissaDigits, scale), plain, CultureInfo.InvariantCulture, out decimal narrow))
         {
             return ClickHouseTcpDecimal.FromDecimal(narrow);
         }
 
-        string trimmed = text.Trim();
-        int point = trimmed.IndexOf('.');
-        string digits = point < 0 ? trimmed : trimmed.Remove(point, 1);
-        int scale = point < 0 ? 0 : trimmed.Length - point - 1;
+        throw new ArgumentException(
+            $"Cannot convert value '{text}' to a ClickHouse decimal: it has more digits than Decimal256 holds (76)");
+    }
 
-        if (!BigInteger.TryParse(digits, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out BigInteger mantissa))
+    /// <summary>
+    /// Writes digits and a scale as invariant text with a '.' before the fractional digits.
+    /// </summary>
+    private static string ToPlainText(string digits, int scale)
+    {
+        if (scale == 0)
         {
-            throw new ArgumentException($"Cannot convert value '{text}' to a ClickHouse decimal");
+            return digits;
         }
 
-        return new ClickHouseTcpDecimal(mantissa, scale);
+        bool negative = digits.StartsWith('-');
+        string unsigned = (negative ? digits.Substring(1) : digits).PadLeft(scale + 1, '0');
+        int point = unsigned.Length - scale;
+        return string.Concat(negative ? "-" : string.Empty, unsigned.AsSpan(0, point), ".", unsigned.AsSpan(point));
     }
 
     private static string FormatDate(object value, bool quote)

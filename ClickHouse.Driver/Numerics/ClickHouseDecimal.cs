@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
+using ClickHouse.Driver.Common;
 
 namespace ClickHouse.Driver.Numerics;
 
@@ -190,9 +191,11 @@ public readonly struct ClickHouseDecimal
         {
             case 13 when numberBytes[12] == 0:
                 break;
+
             case (> 12):
                 ThrowDecimalOverflowException();
                 break;
+
             default:
                 break;
         }
@@ -344,9 +347,13 @@ public readonly struct ClickHouseDecimal
 
     public string ToString(string format, IFormatProvider formatProvider) => ToString(formatProvider);
 
+    /// <summary>
+    /// Writes the value as fixed-point text with the decimal separator of <paramref name="provider"/>.
+    /// A null provider writes the invariant form.
+    /// </summary>
     public string ToString(IFormatProvider provider)
     {
-        provider ??= CultureInfo.CurrentCulture;
+        provider ??= CultureInfo.InvariantCulture;
         var numberFormat = (NumberFormatInfo)provider.GetFormat(typeof(NumberFormatInfo));
         var builder = new StringBuilder();
 
@@ -373,34 +380,45 @@ public readonly struct ClickHouseDecimal
         return builder.ToString();
     }
 
-    public static ClickHouseDecimal Parse(string input) => Parse(input, CultureInfo.CurrentCulture);
+    /// <summary>
+    /// Reads the invariant form of the value: an optional sign, digits, an optional '.' and fractional digits.
+    /// ',' separates digit groups of three in the integer digits. Leading and trailing whitespace is ignored;
+    /// empty or whitespace text returns <see cref="Zero"/>. Text in any other form throws
+    /// <see cref="FormatException"/>.
+    /// </summary>
+    public static ClickHouseDecimal Parse(string input) => Parse(input, CultureInfo.InvariantCulture);
 
+    /// <summary>
+    /// Reads text with the sign, the decimal separator and the thousands separator of <paramref name="provider"/>.
+    /// A null provider reads the invariant form. The text must be one number in that form: anything else throws
+    /// <see cref="FormatException"/>; empty or whitespace text returns <see cref="Zero"/>. The thousands separator
+    /// is read only between digit groups of the size the format of <paramref name="provider"/> writes.
+    /// </summary>
     public static ClickHouseDecimal Parse(string input, IFormatProvider provider)
     {
+        provider ??= CultureInfo.InvariantCulture;
         var numberFormat = (NumberFormatInfo)provider.GetFormat(typeof(NumberFormatInfo));
 
         if (string.IsNullOrWhiteSpace(input))
         {
             return Zero;
         }
-        input = input.Trim();
 
-        string mantissaPart = input;
-        string fractionalPart = string.Empty;
-
-        int separatorIndex = input.IndexOf(numberFormat.NumberDecimalSeparator, StringComparison.InvariantCultureIgnoreCase);
-        if (separatorIndex > 0)
+        if (!DecimalText.TryGetDigits(input, numberFormat, out string digits, out int scale))
         {
-            fractionalPart = input.Substring(separatorIndex + 1);
-            mantissaPart = input.Replace(numberFormat.NumberDecimalSeparator, string.Empty);
+            throw new FormatException(
+                $"Cannot parse '{input}' as a decimal number with '{numberFormat.NumberDecimalSeparator}' as the decimal separator.");
         }
-        var mantissa = BigInteger.Parse(mantissaPart, NumberStyles.Any, provider);
-        var scale = fractionalPart.Length;
 
+        var mantissa = BigInteger.Parse(digits, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
         return new ClickHouseDecimal(mantissa, scale);
     }
 
-    public override string ToString() => ToString(null, CultureInfo.CurrentCulture);
+    /// <summary>
+    /// Writes the invariant form of the value. Use <see cref="ToString(IFormatProvider)"/> with a culture
+    /// for text that follows the culture of the machine.
+    /// </summary>
+    public override string ToString() => ToString(CultureInfo.InvariantCulture);
 
     public TypeCode GetTypeCode() => TypeCode.Object;
 

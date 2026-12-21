@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using ClickHouse.Driver.Formats;
+using ClickHouse.Driver.Numerics;
 
 namespace ClickHouse.Driver.Types;
 
@@ -30,7 +31,9 @@ internal class BFloat16Type : FloatType, ITypedWriter<float>, ITypedReader<float
     }
 
     public override void Write(ExtendedBinaryWriter writer, object value)
-        => WriteValue(writer, Convert.ToSingle(value, CultureInfo.InvariantCulture));
+        => WriteValue(
+            writer,
+            value is string text ? InvariantNumberText.ParseSingle(text) : Convert.ToSingle(value, CultureInfo.InvariantCulture));
 
     public void WriteValue(ExtendedBinaryWriter writer, float value)
     {
