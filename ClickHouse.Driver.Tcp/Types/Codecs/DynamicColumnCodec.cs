@@ -95,17 +95,20 @@ internal sealed class DynamicColumnCodec : IColumnCodec
         return new DynamicColumnCodec(node.ToString(), registry, in context);
     }
 
-    // AggregateFunction runtime types are refused, but only when a row actually holds one: a type that is merely
-    // listed (count 0) must not fail the block. Resolve such a type to a placeholder that reads nothing for an
-    // empty run and throws only once a non-empty run is requested, carrying the column name in the message.
+    // Runtime types that this client cannot resolve (in particular any type carrying an AggregateFunction state,
+    // including one nested inside Array/Tuple/Map/Variant) are deferred to a placeholder: a type that is merely
+    // listed (count 0) must not fail the block, and a non-empty run fails with the owning column name. A malformed
+    // type name (FormatException) is not deferred — it is a protocol-level disagreement.
     private IColumnCodec ResolveRuntimeCodec(string name)
     {
-        if (name.StartsWith("AggregateFunction", StringComparison.Ordinal))
+        try
+        {
+            return registry.Resolve(name, in context);
+        }
+        catch (NotSupportedException)
         {
             return new DeferredAggregateFunctionCodec(name);
         }
-
-        return registry.Resolve(name, in context);
     }
 
     /// <inheritdoc/>
@@ -134,12 +137,13 @@ internal sealed class DynamicColumnCodec : IColumnCodec
             names[i] = await reader.ReadStringAsync(cancellationToken).ConfigureAwait(false);
 
             // The runtime type names come off the wire, so one this client cannot resolve is a disagreement
-            // with the server, not a caller error.
+            // with the server, not a caller error. Types carrying an AggregateFunction state (possibly nested in
+            // a composite) are deferred instead of failing the prefix.
             try
             {
                 children[i] = ResolveRuntimeCodec(names[i]);
             }
-            catch (Exception e) when (e is FormatException or NotSupportedException)
+            catch (Exception e) when (e is FormatException)
             {
                 throw new ClickHouseTcpProtocolException(
                     $"Dynamic column '{TypeName}' carries runtime type '{names[i]}', which this client cannot read: {e.Message}", e);
@@ -360,7 +364,7 @@ internal sealed class DynamicColumnCodec : IColumnCodec
         for (int i = 0; i < typeCount; i++)
         {
             names[i] = dense.TypeNames[i];
-            children[i] = ResolveRuntimeCodec(names[i]);
+            children[i] = registry.Resolve(names[i], in context);
         }
 
         // Child values are in row order, so a type's in-slice rows make one run. The local index of the first
@@ -469,7 +473,7 @@ internal sealed class DynamicColumnCodec : IColumnCodec
             for (int i = 0; i < typeCount; i++)
             {
                 typeIndex[names[i]] = i;
-                children[i] = ResolveRuntimeCodec(names[i]);
+                children[i] = registry.Resolve(names[i], in context);
             }
 
             var counts = new int[typeCount];
