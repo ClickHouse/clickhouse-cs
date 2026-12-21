@@ -84,6 +84,24 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         Stream decompressingStream = null;
         try
         {
+            // A FORMAT clause in the query text overrides the default_format parameter the client sends, so
+            // the server may return a body in a different format. The server reports the format it actually
+            // used in X-ClickHouse-Format; this reader only decodes RowBinaryWithNamesAndTypes, so fail with
+            // an actionable error instead of misreading the body as RowBinary headers.
+            if (httpResponse.Headers.TryGetValues("X-ClickHouse-Format", out var formatValues))
+            {
+                foreach (var actualFormat in formatValues)
+                {
+                    if (!string.IsNullOrEmpty(actualFormat) &&
+                        !string.Equals(actualFormat, "RowBinaryWithNamesAndTypes", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(
+                            $"The server returned format '{actualFormat}', but ExecuteReader over HTTP only decodes RowBinaryWithNamesAndTypes. " +
+                            "Remove the FORMAT clause from the query, or use ExecuteRawResultAsync/ClickHouseRawResult to read the raw bytes.");
+                    }
+                }
+            }
+
             var rawStream = await httpResponse.Content.ReadAsStreamAsync().ConfigureAwait(false);
 
             // Decompression sits INNERMOST, directly on the transport stream, so that everything layered
@@ -696,6 +714,12 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         // Clear before the per-column loop so a mid-row throw cannot leave a stale
         // row visible to MapTo<T> if the caller catches and continues.
         hasCurrentRow = false;
+
+        // A zero-column header leaves the body unconsumed; returning true would produce an unbounded
+        // stream of empty rows because the per-column loop has nothing to read and so never advances.
+        if (RawTypes.Length == 0)
+            return false;
+
         try
         {
             // HasNextRow is inside the try: a mid-stream failure truncates the body at a row
