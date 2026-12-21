@@ -231,4 +231,385 @@ public class DynamicColumnCodecTests
     [TestCase(65536, 4)]
     public void DiscriminatorWidth_GrowsWithTypeCount(int typeCount, int expectedWidth)
         => Assert.That(DynamicColumnCodec.DiscriminatorWidth(typeCount), Is.EqualTo(expectedWidth));
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsAggregateFunctionType_DoesNotThrow()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("AggregateFunction(sum, UInt64)");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        Assert.DoesNotThrowAsync(async () => await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+    }
+
+    [Test]
+    public async Task ReadColumn_DynamicAggregateFunctionTypeHasZeroRows_DoesNotThrow()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("AggregateFunction(sum, UInt64)");
+            w.WriteByte(0); // discriminator -> String
+            w.WriteString("hi");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None);
+        using IColumn column = await codec.ReadColumnAsync(reader, "d", "Dynamic", 1, CodecTestHarness.None);
+
+        Assert.That(column.RowCount, Is.EqualTo(1));
+        Assert.That(column.GetValue(0), Is.EqualTo("hi"));
+    }
+
+    [Test]
+    public async Task ReadColumn_DynamicRowHoldsAggregateFunctionType_ThrowsWithColumnNameAndFinalizeHint()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("AggregateFunction(sum, UInt64)");
+            w.WriteByte(1); // discriminator -> AggregateFunction (count 1)
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None);
+
+        var ex = Assert.ThrowsAsync<ClickHouseTcpProtocolException>(async () =>
+            await codec.ReadColumnAsync(reader, "d", "Dynamic", 1, CodecTestHarness.None));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.Message, Does.Contain("'d'"));
+            Assert.That(ex.Message, Does.Contain("finalizeAggregation"));
+        });
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsNestedAggregateFunctionType_DoesNotThrow()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Array(AggregateFunction(sum, UInt64))");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        Assert.DoesNotThrowAsync(async () => await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+    }
+
+    [Test]
+    public async Task ReadColumn_DynamicNestedAggregateFunctionTypeHasZeroRows_DoesNotThrow()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Array(AggregateFunction(sum, UInt64))");
+            w.WriteByte(0); // discriminator -> String
+            w.WriteString("hi");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None);
+        using IColumn column = await codec.ReadColumnAsync(reader, "d", "Dynamic", 1, CodecTestHarness.None);
+
+        Assert.That(column.RowCount, Is.EqualTo(1));
+        Assert.That(column.GetValue(0), Is.EqualTo("hi"));
+    }
+
+    [Test]
+    public async Task ReadColumn_DynamicRowHoldsNestedAggregateFunctionType_ThrowsWithColumnNameAndFinalizeHint()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Array(AggregateFunction(sum, UInt64))");
+            w.WriteByte(1); // discriminator -> nested AggregateFunction (count 1)
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None);
+
+        var ex = Assert.ThrowsAsync<ClickHouseTcpProtocolException>(async () =>
+            await codec.ReadColumnAsync(reader, "d", "Dynamic", 1, CodecTestHarness.None));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.Message, Does.Contain("'d'"));
+            Assert.That(ex.Message, Does.Contain("finalizeAggregation"));
+        });
+    }
+
+    [Test]
+    public void BeginWrite_DynamicHoldingAggregateFunctionType_ThrowsNotSupported()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        var child = new ArrayColumn<object>("d", "AggregateFunction(sum, UInt64)", Array.Empty<object>());
+        var discriminators = new[] { 0 };
+        using var column = new DynamicColumn(
+            "d", "Dynamic", new[] { "AggregateFunction(sum, UInt64)" }, discriminators, new IColumn[] { child }, rowCount: 1, pooledDiscriminators: false, ownsColumns: false);
+
+        Assert.Throws<NotSupportedException>(() => codec.BeginWrite(column, 0, 1));
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsStridedQBitType_ThrowsProtocolExceptionWithOriginalMessage()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("QBit(Float32, 16, 8)");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+
+        var ex = Assert.ThrowsAsync<ClickHouseTcpProtocolException>(async () =>
+            await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.Message, Does.Contain("strided"));
+            Assert.That(ex.Message, Does.Not.Contain("aggregate function"));
+        });
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsVariantWithAggregateFunction_ThrowsProtocolException()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(1);
+            w.WriteString("Variant(AggregateFunction(sum, UInt64), String)");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+
+        Assert.ThrowsAsync<ClickHouseTcpProtocolException>(async () =>
+            await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsTupleWithAggregateFunction_DoesNotThrow()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Tuple(AggregateFunction(sum, UInt64), String)");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        Assert.DoesNotThrowAsync(async () => await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+    }
+
+    [Test]
+    public async Task ReadColumn_DynamicTupleAggregateFunctionTypeHasZeroRows_DoesNotThrow()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Tuple(AggregateFunction(sum, UInt64), String)");
+            w.WriteByte(0); // discriminator -> String
+            w.WriteString("hi");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None);
+        using IColumn column = await codec.ReadColumnAsync(reader, "d", "Dynamic", 1, CodecTestHarness.None);
+
+        Assert.That(column.RowCount, Is.EqualTo(1));
+        Assert.That(column.GetValue(0), Is.EqualTo("hi"));
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsMapWithAggregateFunction_DoesNotThrow()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Map(String, AggregateFunction(sum, UInt64))");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        Assert.DoesNotThrowAsync(async () => await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsSimpleAggregateFunctionQBit_ThrowsProtocolExceptionWithStridedMessage()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("SimpleAggregateFunction(sum, QBit(Float32, 16, 8))");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+
+        var ex = Assert.ThrowsAsync<ClickHouseTcpProtocolException>(async () =>
+            await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.Message, Does.Contain("strided"));
+            Assert.That(ex.Message, Does.Not.Contain("aggregate function"));
+            Assert.That(ex.Message, Does.Not.Contain("finalizeAggregation"));
+        });
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsNamedTupleWithAggregateFunction_DoesNotThrow()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Tuple(state AggregateFunction(sum, UInt64), String)");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        Assert.DoesNotThrowAsync(async () => await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsNamedTupleArrayWithAggregateFunction_DoesNotThrow()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Tuple(a Array(AggregateFunction(sum, UInt64)))");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        Assert.DoesNotThrowAsync(async () => await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsNamedNestedWithAggregateFunction_DoesNotThrow()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Nested(state AggregateFunction(sum, UInt64))");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+        Assert.DoesNotThrowAsync(async () => await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsTupleWithDynamicAndAggregateFunction_ThrowsProtocolException()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Tuple(Dynamic, AggregateFunction(sum, UInt64))");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+
+        Assert.ThrowsAsync<ClickHouseTcpProtocolException>(async () =>
+            await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsTupleWithGeometryAndAggregateFunction_ThrowsProtocolException()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Tuple(Geometry, AggregateFunction(sum, UInt64))");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+
+        Assert.ThrowsAsync<ClickHouseTcpProtocolException>(async () =>
+            await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+    }
+
+    [Test]
+    public async Task ReadStatePrefix_DynamicListsSimpleAggregateFunctionVariantAndAggregateFunction_ThrowsProtocolException()
+    {
+        IColumnCodec codec = Resolve("Dynamic");
+
+        byte[] bytes = await CodecTestHarness.WriteAsync(w =>
+        {
+            w.WriteUInt64(3);
+            w.WriteVarUInt(2);
+            w.WriteString("String");
+            w.WriteString("Tuple(SimpleAggregateFunction(any, Variant(String, UInt64)), AggregateFunction(sum, UInt64))");
+        });
+
+        using ClickHouseBinaryReader reader = CodecTestHarness.ReaderOver(bytes);
+
+        Assert.ThrowsAsync<ClickHouseTcpProtocolException>(async () =>
+            await codec.ReadStatePrefixAsync(reader, CodecTestHarness.None));
+    }
 }
