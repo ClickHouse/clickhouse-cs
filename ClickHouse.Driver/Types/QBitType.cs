@@ -30,6 +30,14 @@ internal class QBitType : ParameterizedType
 
     public int Dimension { get; set; }
 
+    /// <summary>
+    /// The optional third argument of <c>QBit(T, N, stride)</c>. Null means the canonical two-argument
+    /// form <c>QBit(T, N)</c>, which the server also uses when <c>stride</c> equals <c>N</c>.
+    /// </summary>
+    public int? Stride { get; set; }
+
+    private bool HasStride => Stride is int stride && stride != Dimension;
+
     public override Type FrameworkType => ElementType.FrameworkType.MakeArrayType();
 
     public override string Name => "QBit";
@@ -37,17 +45,30 @@ internal class QBitType : ParameterizedType
     public override ParameterizedType Parse(SyntaxTreeNode node, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings)
     {
         var elementType = parseClickHouseTypeFunc(node.ChildNodes[0]);
+        var dimension = int.Parse(node.ChildNodes[1].Value, CultureInfo.InvariantCulture);
+        int? stride = null;
+        if (node.ChildNodes.Count >= 3)
+        {
+            var parsedStride = int.Parse(node.ChildNodes[2].Value, CultureInfo.InvariantCulture);
+            // The server canonicalizes stride == dimension to the two-argument form.
+            if (parsedStride != dimension)
+                stride = parsedStride;
+        }
         return new QBitType
         {
             ElementType = elementType,
-            Dimension = int.Parse(node.ChildNodes[1].Value, CultureInfo.InvariantCulture),
+            Dimension = dimension,
+            Stride = stride,
         };
     }
 
-    public override string ToString() => $"{Name}({ElementType}, {Dimension})";
+    public override string ToString() =>
+        HasStride ? $"{Name}({ElementType}, {Dimension}, {Stride.Value})" : $"{Name}({ElementType}, {Dimension})";
 
     internal override string CacheSignature =>
-        ComposeCacheSignature(children => $"{Name}({children[0]}, {Dimension})", ElementType);
+        ComposeCacheSignature(children => HasStride
+            ? $"{Name}({children[0]}, {Dimension}, {Stride.Value})"
+            : $"{Name}({children[0]}, {Dimension})", ElementType);
 
     public override object Read(ExtendedBinaryReader reader)
     {
