@@ -1,0 +1,1 @@
+* Fixed TCP `Dynamic` columns so a merely listed `AggregateFunction` runtime type no longer fails the block; the refusal is deferred until a row actually holds that state, and now names the owning column and suggests `finalizeAggregation(column)`.

@@ -95,6 +95,19 @@ internal sealed class DynamicColumnCodec : IColumnCodec
         return new DynamicColumnCodec(node.ToString(), registry, in context);
     }
 
+    // AggregateFunction runtime types are refused, but only when a row actually holds one: a type that is merely
+    // listed (count 0) must not fail the block. Resolve such a type to a placeholder that reads nothing for an
+    // empty run and throws only once a non-empty run is requested, carrying the column name in the message.
+    private IColumnCodec ResolveRuntimeCodec(string name)
+    {
+        if (name.StartsWith("AggregateFunction", StringComparison.Ordinal))
+        {
+            return new DeferredAggregateFunctionCodec(name);
+        }
+
+        return registry.Resolve(name, in context);
+    }
+
     /// <inheritdoc/>
     public async ValueTask ReadStatePrefixAsync(ClickHouseBinaryReader reader, CancellationToken cancellationToken)
     {
@@ -124,7 +137,7 @@ internal sealed class DynamicColumnCodec : IColumnCodec
             // with the server, not a caller error.
             try
             {
-                children[i] = registry.Resolve(names[i], in context);
+                children[i] = ResolveRuntimeCodec(names[i]);
             }
             catch (Exception e) when (e is FormatException or NotSupportedException)
             {
@@ -192,7 +205,16 @@ internal sealed class DynamicColumnCodec : IColumnCodec
 
             for (int i = 0; i < typeCount; i++)
             {
-                typeColumns[i] = await children[i].ReadColumnAsync(reader, columnName, names[i], counts[i], cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    typeColumns[i] = await children[i].ReadColumnAsync(reader, columnName, names[i], counts[i], cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is FormatException or NotSupportedException)
+                {
+                    throw new ClickHouseTcpProtocolException(
+                        $"Dynamic column '{columnName}' ({columnType}) carries runtime type '{names[i]}', which this client cannot read: {e.Message}", e);
+                }
+
                 read = i + 1;
             }
 
@@ -338,7 +360,7 @@ internal sealed class DynamicColumnCodec : IColumnCodec
         for (int i = 0; i < typeCount; i++)
         {
             names[i] = dense.TypeNames[i];
-            children[i] = registry.Resolve(names[i], in context);
+            children[i] = ResolveRuntimeCodec(names[i]);
         }
 
         // Child values are in row order, so a type's in-slice rows make one run. The local index of the first
@@ -447,7 +469,7 @@ internal sealed class DynamicColumnCodec : IColumnCodec
             for (int i = 0; i < typeCount; i++)
             {
                 typeIndex[names[i]] = i;
-                children[i] = registry.Resolve(names[i], in context);
+                children[i] = ResolveRuntimeCodec(names[i]);
             }
 
             var counts = new int[typeCount];
@@ -614,6 +636,46 @@ internal sealed class DynamicColumnCodec : IColumnCodec
 
         return string.Equals(argument.Substring(0, equals).Trim(), "max_types", StringComparison.Ordinal)
             && int.TryParse(argument.AsSpan(equals + 1).Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out maxTypes);
+    }
+
+    // A placeholder for an AggregateFunction runtime type inside a Dynamic: it reads nothing for an empty run and
+    // refuses (with a message naming the owning column) only when a non-empty run is requested, so a type that is
+    // merely listed does not fail the block.
+    private sealed class DeferredAggregateFunctionCodec : IColumnCodec
+    {
+        public DeferredAggregateFunctionCodec(string typeName)
+        {
+            TypeName = typeName;
+        }
+
+        public string TypeName { get; }
+
+        public Type ElementType => typeof(object);
+
+        public object NullPlaceholder => null;
+
+        public bool CanWrite(IColumn column) => true;
+
+        public ValueTask ReadStatePrefixAsync(ClickHouseBinaryReader reader, CancellationToken cancellationToken) => default;
+
+        public ValueTask<IColumn> ReadColumnAsync(ClickHouseBinaryReader reader, string columnName, string columnType, int rowCount, CancellationToken cancellationToken)
+        {
+            if (rowCount > 0)
+            {
+                throw new NotSupportedException(
+                    $"Column type '{TypeName}' holds the intermediate states of an aggregate function, whose encoding is the " +
+                    $"function's own; this client cannot decode it. Merge the state in the query instead — " +
+                    $"'SELECT finalizeAggregation({columnName}) ...' — which returns an ordinary column.");
+            }
+
+            return new ValueTask<IColumn>(new ArrayColumn<object>(columnName, columnType, Array.Empty<object>()));
+        }
+
+        public IColumnWriteState BeginWrite(IColumn column, int start, int length) => null;
+
+        public void WriteColumn(ClickHouseBinaryWriter writer, IColumn column, int start, int length)
+        {
+        }
     }
 
     // The write plan for one slice, computed once by BeginWrite and shared across the prefix and body phases: the
