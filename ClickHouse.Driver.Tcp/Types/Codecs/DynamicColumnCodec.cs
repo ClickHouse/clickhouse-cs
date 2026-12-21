@@ -130,6 +130,21 @@ internal sealed class DynamicColumnCodec : IColumnCodec
             return true;
         }
 
+        // Tuple/Nested elements may arrive as a single node whose Name glues the element name to the base type
+        // name (e.g. "state AggregateFunction"); split them with NamedElementParser to reach the real type.
+        if (node.Name is "Tuple" or "Nested")
+        {
+            foreach ((string _, TypeNode type) in NamedElementParser.Split(node))
+            {
+                if (ContainsAggregateFunctionNode(type))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         foreach (TypeNode argument in node.Arguments)
         {
             if (ContainsAggregateFunctionNode(argument))
@@ -151,7 +166,22 @@ internal sealed class DynamicColumnCodec : IColumnCodec
             return true;
         }
 
-        if (node.Name is "Array" or "Tuple" or "Map" or "Nested" or "Nullable")
+        if (node.Name is "Tuple" or "Nested")
+        {
+            // Named elements glue the element name to the base type name (e.g. "state AggregateFunction"); split
+            // them with NamedElementParser so the real type (and its prefix cost) is evaluated.
+            foreach ((string _, TypeNode type) in NamedElementParser.Split(node))
+            {
+                if (!IsPrefixFree(type, registry))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (node.Name is "Array" or "Map" or "Nullable")
         {
             foreach (TypeNode argument in node.Arguments)
             {
@@ -168,6 +198,24 @@ internal sealed class DynamicColumnCodec : IColumnCodec
         if (node.Name is "Variant" or "LowCardinality" or "JSON")
         {
             return false;
+        }
+
+        // Types whose own prefix is non-empty (or unknown): never deferrable.
+        if (node.Name is "Dynamic" or "Geometry")
+        {
+            return false;
+        }
+
+        if (node.Name == "SimpleAggregateFunction")
+        {
+            // Matches AggregateFunctionColumnCodecs.CreateSimple: exactly two arguments, the second is the value type.
+            if (node.Arguments.Count != 2)
+            {
+                throw new FormatException(
+                    $"SimpleAggregateFunction type '{node}' must have a function name and exactly one inner type argument.");
+            }
+
+            return IsPrefixFree(node.Arguments[1], registry);
         }
 
         // Leaf or unknown type: a registered leaf has no state prefix (default no-op); an unregistered type cannot
