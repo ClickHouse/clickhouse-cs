@@ -1,11 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Threading.Tasks;
+using ClickHouse.Driver.ADO;
 using ClickHouse.Driver.ADO.Readers;
 using ClickHouse.Driver.Formats;
+using ClickHouse.Driver.Tests.Utilities;
 using NUnit.Framework;
 
 namespace ClickHouse.Driver.Tests.ADO;
@@ -90,5 +93,51 @@ public class FormatClauseTests
 
         Assert.That(reader.FieldCount, Is.EqualTo(0));
         Assert.That(reader.Read(), Is.False);
+    }
+
+    private sealed class ZeroColumnPoco
+    {
+        public int Id { get; set; }
+    }
+
+    [Test]
+    public async Task QueryAsync_WithZeroColumnHeader_ReturnsNoRows()
+    {
+        // Registered-type QueryAsync<T> takes the box-free fast path and never calls Read(), so the
+        // zero-column guard must live in HasNextRow() or this path loops forever on the same payload.
+        using var httpClient = MockHttpClientHelper.Create((_, _) =>
+            Task.FromResult(CreateResponse(new byte[48], format: null)));
+        using var client = new ClickHouseClient(new ClickHouseClientSettings { HttpClient = httpClient });
+        client.RegisterPocoType<ZeroColumnPoco>();
+
+        var rows = new List<ZeroColumnPoco>();
+        await foreach (var row in client.QueryAsync<ZeroColumnPoco>("SELECT 1 AS Id"))
+            rows.Add(row);
+
+        Assert.That(rows, Is.Empty);
+    }
+
+    [Test]
+    public async Task FromHttpResponseAsync_WithZeroColumnHeaderAndTrailingExceptionBlock_ThrowsServerException()
+    {
+        // The in-band exception block is stripped by the exception-tag stream; the zero-column header
+        // must still surface the server error instead of returning an empty result.
+        const string token = "PU1FNUFH98";
+        const string message = "Code: 395. DB::Exception: boom";
+        var block = Encoding.UTF8.GetBytes($"\r\n__exception__\r\n{token}\r\n{message}\n{message.Length + 1} {token}\r\n__exception__\r\n");
+        using var ms = new MemoryStream();
+        ms.WriteByte(0); // zero-column header
+        ms.Write(block, 0, block.Length);
+        using var response = CreateResponse(ms.ToArray(), format: null);
+        response.Headers.Add("X-ClickHouse-Exception-Tag", token);
+
+        using var reader = await ClickHouseDataReader.FromHttpResponseAsync(response, TypeSettings.Default);
+
+        var ex = Assert.Throws<ClickHouseServerException>(() => reader.Read());
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.ErrorCode, Is.EqualTo(395));
+            Assert.That(ex.Message, Is.EqualTo(message));
+        });
     }
 }

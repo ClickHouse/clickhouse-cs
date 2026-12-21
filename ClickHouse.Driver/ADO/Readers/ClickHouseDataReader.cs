@@ -715,11 +715,6 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         // row visible to MapTo<T> if the caller catches and continues.
         hasCurrentRow = false;
 
-        // A zero-column header leaves the body unconsumed; returning true would produce an unbounded
-        // stream of empty rows because the per-column loop has nothing to read and so never advances.
-        if (RawTypes.Length == 0)
-            return false;
-
         try
         {
             // HasNextRow is inside the try: a mid-stream failure truncates the body at a row
@@ -765,6 +760,17 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool HasNextRow()
     {
+        // A zero-column header leaves the body unconsumed; returning true would produce an unbounded
+        // stream of empty rows because the per-column loop (or the registered-type fast path) has
+        // nothing to read and so never advances. Still consult the in-band exception block, so a
+        // zero-column error response is not reported as a complete empty result.
+        if (RawTypes.Length == 0)
+        {
+            if (exceptionTagStream != null)
+                ThrowIfBodyEndsWithExceptionBlock();
+            return false;
+        }
+
         if (reader.PeekChar() != -1)
             return true;
 
