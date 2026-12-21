@@ -1,0 +1,1 @@
+* Fixed the HTTP client dropping the stride from `QBit(T, N, stride)` type names when `stride` is less than `N`. `GetDataTypeName`, `GetSchemaTable()` and `GetSchema("Columns")` now report the full type, including nested forms such as `Array(QBit(Float32, 16, 8))`.
