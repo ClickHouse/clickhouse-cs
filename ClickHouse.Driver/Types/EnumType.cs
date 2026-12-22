@@ -85,20 +85,45 @@ internal class EnumType : ParameterizedType
 
     private static KeyValuePair<string, int> ParseEnumMember(string value)
     {
-        var separatorIndex = value.LastIndexOf('=');
-        if (separatorIndex < 0)
+        var text = value.Trim();
+        if (text.Length == 0)
             throw new FormatException($"Invalid enum member definition: {value}");
 
-        var rawLabel = value[..separatorIndex].Trim();
-        var rawValue = value[(separatorIndex + 1)..].Trim();
+        string label;
+        string rest;
 
-        if (rawLabel.Length >= 2 && rawLabel[0] == '\'' && rawLabel[^1] == '\'')
+        if (text[0] == '$' && Tokenizer.TryReadHeredoc(text, 0, out var heredocLabel, out var heredocEnd))
         {
-            rawLabel = rawLabel[1..^1];
+            // A heredoc label is a literal: the server does not decode escapes inside it.
+            label = heredocLabel;
+            rest = text[heredocEnd..];
+        }
+        else if (text[0] is '\'' or '"' or '`')
+        {
+            // Scan the quoted label because it may contain the '=' separator or escaped quotes.
+            var end = Tokenizer.FindQuotedEnd(text, 0);
+            if (end < 0)
+                throw new FormatException($"Invalid enum member definition: {value}");
+
+            label = Regex.Unescape(text[1..(end - 1)]);
+            rest = text[end..];
+        }
+        else
+        {
+            var separatorIndex = text.LastIndexOf('=');
+            if (separatorIndex < 0)
+                throw new FormatException($"Invalid enum member definition: {value}");
+
+            label = Regex.Unescape(text[..separatorIndex].Trim());
+            rest = text[separatorIndex..];
         }
 
+        rest = rest.Trim();
+        if (rest.Length == 0 || rest[0] != '=')
+            throw new FormatException($"Invalid enum member definition: {value}");
+
         return new KeyValuePair<string, int>(
-            Regex.Unescape(rawLabel),
-            Convert.ToInt32(rawValue, CultureInfo.InvariantCulture));
+            label,
+            Convert.ToInt32(rest[1..].Trim(), CultureInfo.InvariantCulture));
     }
 }

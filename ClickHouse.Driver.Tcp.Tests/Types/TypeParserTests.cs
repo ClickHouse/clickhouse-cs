@@ -235,4 +235,30 @@ public class TypeParserTests
     [TestCase("String # }\n", 0)]
     public void Parse_CommentOrHeredocInsideAType_IsNotStructure(string type, int expectedArgumentCount)
         => Assert.That(TypeParser.Parse(type).Arguments, Has.Count.EqualTo(expectedArgumentCount));
+
+    // Issue #887: removing a comment between two adjacent characters leaves a single space there,
+    // which is not an argument.
+    [TestCase("Tuple(/* c */)", 0)]
+    [TestCase("Tuple(Array(String)/* c */)", 1)]
+    [TestCase("Array(String) /* c */", 1)]
+    [TestCase("Array( /* c */ String)", 1)]
+    [TestCase("Tuple(Array(String)/* c */, UInt8)", 2)]
+    public void Parse_CommentLeftAnEmptyRun_ProducesNoEmptyArgument(string type, int expectedArgumentCount)
+        => Assert.That(TypeParser.Parse(type).Arguments, Has.Count.EqualTo(expectedArgumentCount));
+
+    // Issue #887: a tuple element name may be double quoted, and a '--' inside it is part of the
+    // name, not a line comment.
+    [TestCase("Tuple(\"a--b\" String)")]
+    [TestCase("Tuple(\"a--b\" String, \"c//d\" UInt8)")]
+    [TestCase("Tuple(\"a/*b*/c\" String)")]
+    public void Parse_DoubleQuotedName_KeepsCommentSequenceAndRoundTrips(string type)
+    {
+        TypeNode node = TypeParser.Parse(type);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(node.Arguments, Is.Not.Empty);
+            Assert.That(node.ToString(), Is.EqualTo(type));
+        });
+    }
 }

@@ -224,19 +224,31 @@ internal static class EnumColumnCodec
     /// <summary>Parses a single <c>'label' = ordinal</c> member token into its label and ordinal.</summary>
     internal static (string Label, long Ordinal) ParseMember(string token, TypeNode node)
     {
-        // Scan the quoted label because it may contain escaped separators.
-        int open = token.IndexOf('\'');
-        if (open < 0)
+        // Read the label from its own syntax because it may contain the '=' separator, a quoted
+        // escape, or — in a heredoc — brackets and commas. A heredoc body is a literal: the server
+        // does not decode escapes in it.
+        string text = token.Trim();
+        string label;
+        int afterLabel;
+
+        if (text.Length > 0 && text[0] == '$'
+            && TypeTokenizer.TryReadHeredoc(text, 0, out string heredocLabel, out afterLabel))
+        {
+            label = heredocLabel;
+        }
+        else if (text.Length > 0 && text[0] is '\'' or '"' or '`')
+        {
+            if (!QuotedText.TryRead(text, 0, out label, out afterLabel))
+            {
+                throw new FormatException($"Malformed enum member '{token}' in type '{node}': unterminated label.");
+            }
+        }
+        else
         {
             throw new FormatException($"Malformed enum member '{token}' in type '{node}': expected a quoted label.");
         }
 
-        if (!QuotedText.TryRead(token, open, out string label, out int afterLabel))
-        {
-            throw new FormatException($"Malformed enum member '{token}' in type '{node}': unterminated label.");
-        }
-
-        string rest = token.Substring(afterLabel).Trim();
+        string rest = text.Substring(afterLabel).Trim();
         if (rest.Length == 0 || rest[0] != '=')
         {
             throw new FormatException($"Malformed enum member '{token}' in type '{node}': expected '= ordinal' after the label.");

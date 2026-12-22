@@ -10,10 +10,11 @@ public static class Tokenizer
 
     /// <summary>
     /// Quote characters ClickHouse uses when formatting a type name: single quotes for string
-    /// literals (enum values, timezones) and backticks for identifiers which need quoting
-    /// (such as a JSON typed path containing a space or a comma).
+    /// literals (enum values, timezones), double quotes for an identifier such as a tuple element
+    /// name, and backticks for identifiers which need quoting (such as a JSON typed path
+    /// containing a space or a comma).
     /// </summary>
-    private static readonly char[] Quotes = ['\'', '`'];
+    private static readonly char[] Quotes = ['\'', '"', '`'];
 
     public static IEnumerable<string> GetTokens(string input)
     {
@@ -22,37 +23,13 @@ public static class Tokenizer
         var text = StripComments(input);
 
         var start = 0;
-        var quote = '\0';
-        var escaped = false;
 
         for (var i = 0; i < text.Length; i++)
         {
             var c = text[i];
-            if (quote != '\0')
-            {
-                if (escaped)
-                {
-                    escaped = false;
-                    continue;
-                }
-
-                if (c == '\\')
-                {
-                    escaped = true;
-                    continue;
-                }
-
-                if (c == quote)
-                {
-                    quote = '\0';
-                }
-
-                continue;
-            }
-
             if (System.Array.IndexOf(Quotes, c) >= 0)
             {
-                quote = c;
+                i = Math.Min(SkipQuoted(text, i), text.Length) - 1;
                 continue;
             }
 
@@ -68,7 +45,14 @@ public static class Tokenizer
             {
                 if (i > start)
                 {
-                    yield return text.Substring(start, i - start).Trim();
+                    // A comment removed between two adjacent characters leaves only a space here.
+                    // That is not an argument, so it must not become a token (Tuple(/* c */) has to
+                    // stay an empty argument list, and Array(String) /* c */ must not gain a child).
+                    var token = text.Substring(start, i - start).Trim();
+                    if (token.Length > 0)
+                    {
+                        yield return token;
+                    }
                 }
 
                 yield return text.Substring(i, 1);
@@ -78,7 +62,11 @@ public static class Tokenizer
 
         if (start < text.Length)
         {
-            yield return text.Substring(start).Trim();
+            var tail = text.Substring(start).Trim();
+            if (tail.Length > 0)
+            {
+                yield return tail;
+            }
         }
     }
 
@@ -136,6 +124,15 @@ public static class Tokenizer
     /// </summary>
     private static int SkipQuoted(string input, int startIndex)
     {
+        var end = FindQuotedEnd(input, startIndex);
+        return end < 0 ? input.Length : end;
+    }
+
+    /// <summary>
+    /// Finds the index just past a quoted span's closing quote, or -1 when the span is never closed.
+    /// </summary>
+    internal static int FindQuotedEnd(string input, int startIndex)
+    {
         var quote = input[startIndex];
         var i = startIndex + 1;
 
@@ -163,7 +160,7 @@ public static class Tokenizer
             }
         }
 
-        return input.Length;
+        return -1;
     }
 
     /// <summary>
@@ -241,7 +238,15 @@ public static class Tokenizer
     /// in which case it is an ordinary character. A heredoc can only begin at a token boundary.
     /// </summary>
     private static bool TrySkipHeredoc(string input, int startIndex, out int endIndex)
+        => TryReadHeredoc(input, startIndex, out _, out endIndex);
+
+    /// <summary>
+    /// Reads a heredoc starting at a <c>$</c> together with its literal body: the text between the
+    /// opening and closing tags. Returns false when this <c>$</c> does not open a terminated heredoc.
+    /// </summary>
+    internal static bool TryReadHeredoc(string input, int startIndex, out string content, out int endIndex)
     {
+        content = null;
         endIndex = 0;
 
         if (startIndex > 0 && IsTokenChar(input[startIndex - 1]))
@@ -259,6 +264,7 @@ public static class Tokenizer
         if (closeIndex < 0)
             return false;
 
+        content = input.Substring(i + 1, closeIndex - i - 1);
         endIndex = closeIndex + tag.Length;
         return true;
     }

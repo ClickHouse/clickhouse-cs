@@ -27,7 +27,7 @@ internal static class TypeTokenizer
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
-            if (c is '\'' or '`')
+            if (IsQuote(c))
             {
                 int close = QuotedText.EndOfSpan(text, i);
                 if (close < 0)
@@ -87,7 +87,7 @@ internal static class TypeTokenizer
         {
             char c = input[i];
 
-            if (c is '\'' or '`')
+            if (IsQuote(c))
             {
                 int close = QuotedText.EndOfSpan(input, i);
                 i = close < 0 ? input.Length : close + 1;
@@ -208,7 +208,20 @@ internal static class TypeTokenizer
     /// <param name="endIndex">The index after the closing tag.</param>
     /// <returns>True when a terminated heredoc starts here.</returns>
     private static bool TrySkipHeredoc(string input, int startIndex, out int endIndex)
+        => TryReadHeredoc(input, startIndex, out _, out endIndex);
+
+    /// <summary>
+    /// Reads a heredoc starting at a <c>$</c> together with its literal body: the text between the
+    /// opening and closing tags. Returns false when this <c>$</c> does not open a terminated heredoc.
+    /// </summary>
+    /// <param name="input">The type string.</param>
+    /// <param name="startIndex">The index of the dollar sign.</param>
+    /// <param name="content">The literal body, without its tags; null when this is not a heredoc.</param>
+    /// <param name="endIndex">The index after the closing tag.</param>
+    /// <returns>True when a terminated heredoc starts here.</returns>
+    internal static bool TryReadHeredoc(string input, int startIndex, out string content, out int endIndex)
     {
+        content = null;
         endIndex = 0;
 
         if (startIndex > 0 && IsTokenChar(input[startIndex - 1]))
@@ -234,9 +247,16 @@ internal static class TypeTokenizer
             return false;
         }
 
+        content = input[(i + 1)..closeIndex];
         endIndex = closeIndex + tag.Length;
         return true;
     }
+
+    /// <summary>
+    /// Whether a character opens a quoted span the server treats as opaque: a string literal or an
+    /// identifier in single, double, or backtick quotes.
+    /// </summary>
+    private static bool IsQuote(char c) => c is '\'' or '"' or '`';
 
     private static bool IsTagChar(char c) =>
         (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
