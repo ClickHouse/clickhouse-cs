@@ -43,6 +43,23 @@ public class EnumColumnCodecTests
     public void Create_DuplicateOrdinal_Throws()
         => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse("Enum8('a' = 1, 'b' = 1)")));
 
+    [Test]
+    public void Create_NullEscapeAndLiteralBackslashLabels_AreDistinct()
+    {
+        // The server accepts Enum8('a\Nb' = 1, 'a\\Nb' = 2): its labels are 'ab' and 'a\Nb'.
+        var codec = (EnumColumnCodec<sbyte>)Enum8ColumnCodec.Create(TypeParser.Parse(@"Enum8('a\Nb' = 1, 'a\\Nb' = 2)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(codec.OrdinalToLabel[(sbyte)1], Is.EqualTo("ab"));
+            Assert.That(codec.OrdinalToLabel[(sbyte)2], Is.EqualTo(@"a\Nb"));
+        });
+    }
+
+    [Test]
+    public void Create_LabelsThatDecodeToTheSameText_Throws()
+        => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse(@"Enum8('a\Nb' = 1, 'ab' = 2)")));
+
     [TestCase(@"'a\'b' = 1", "a'b")]
     [TestCase(@"'a\\b' = 1", @"a\b")]
     [TestCase(@"'a\nb' = 1", "a\nb")]
@@ -50,6 +67,12 @@ public class EnumColumnCodecTests
     [TestCase(@"'a\0b' = 1", "a\0b")]
     [TestCase(@"'a\x41b' = 1", "aAb")]
     [TestCase(@"'a\zb' = 1", @"a\zb")]
+    // The server decodes \N to no character, drops the backslash before = and before an ASCII control
+    // character (a literal TAB), and keeps it before DEL (0x7F), which is not in 0x00-0x1F.
+    [TestCase(@"'a\Nb' = 1", "ab")]
+    [TestCase(@"'a\=b' = 1", "a=b")]
+    [TestCase("'a\\\tb' = 1", "a\tb")]
+    [TestCase("'a\\\u007Fb' = 1", "a\\\u007Fb")]
     [TestCase("'a''b' = 1", "a'b")]
     [TestCase("'' = 1", "")]
     public void Create_LabelWithAnEscape_DecodesItLikeTheServer(string member, string expected)
