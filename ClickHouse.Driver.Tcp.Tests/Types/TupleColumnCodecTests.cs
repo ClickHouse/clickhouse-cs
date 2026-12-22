@@ -234,6 +234,20 @@ public class TupleColumnCodecTests
     }
 
     [Test]
+    public async Task ReadColumn_BacktickedElementNameWithNullEscape_DecodesToTheNameTheServerHolds()
+    {
+        // The server applies the same escaping to a quoted element name as to a quoted enum label: on 26.9
+        // Tuple(`a\Nb` Int32, c Int32) reports Tuple(ab Int32, c Int32).
+        const string type = @"Tuple(`a\Nb` Int32, c Int32)";
+        IColumnCodec codec = Resolve(type);
+        var column = new TupleColumn<int, int>("c", type, new (int, int)[] { (1, 2) });
+
+        using IColumn read = await CodecTestHarness.RoundTripAsync(codec, column, type, 1);
+
+        Assert.That(((TupleColumnBase)read).FieldNames, Is.EqualTo(new[] { "ab", "c" }));
+    }
+
+    [Test]
     public void CanWrite_NonWritableElement_IsFalse()
     {
         // A tuple over a non-writable element (Nothing) resolves for reads but must report it cannot be written.

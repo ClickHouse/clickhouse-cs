@@ -99,10 +99,26 @@ internal static class QuotedText
             case 't': decoded?.Append('\t'); break;
             case 'v': decoded?.Append('\v'); break;
             case '0': decoded?.Append('\0'); break;
-            case '\\' or '\'' or '"' or '`' or '/': decoded?.Append(c); break;
 
-            // Preserve unknown escapes, matching the server lexer.
-            default: decoded?.Append('\\').Append(c); break;
+            // \N (a capital N) decodes to no character, unlike \n above, which is a newline.
+            case 'N': break;
+
+            // A single-character escape drops its backslash for these characters.
+            case '\\' or '\'' or '"' or '`' or '/' or '=': decoded?.Append(c); break;
+
+            default:
+                // The server also drops the backslash before an ASCII control character (0x00-0x1F); DEL
+                // (0x7F) is not one of them. Every other unknown escape keeps its backslash.
+                if (c <= '\u001F')
+                {
+                    decoded?.Append(c);
+                }
+                else
+                {
+                    decoded?.Append('\\').Append(c);
+                }
+
+                break;
         }
 
         return backslash + 1;
