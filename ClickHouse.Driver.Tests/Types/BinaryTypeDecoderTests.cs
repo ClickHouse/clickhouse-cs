@@ -86,4 +86,36 @@ public class BinaryTypeDecoderTests
         Assert.That(first, Is.TypeOf<DateTimeType>());
         Assert.That(second, Is.Not.SameAs(first));
     }
+
+    [Test]
+    public void FromByteCode_QBitStrided_ReturnsQBitType()
+    {
+        // 0x37 = QBit(T, N, stride). After the tag: element_type (Float32=0x0d), dimension var_uint (16=0x10), stride var_uint (8=0x08)
+        var bytes = new byte[] { 0x37, 0x0d, 0x10, 0x08 };
+        using var stream = new MemoryStream(bytes);
+        using var reader = new ExtendedBinaryReader(stream);
+        var type = BinaryTypeDecoder.FromByteCode(reader, TypeSettings.Default);
+
+        Assert.That(type, Is.TypeOf<QBitType>());
+        var qbit = (QBitType)type;
+        Assert.That(qbit.ElementType, Is.TypeOf<Float32Type>());
+        Assert.That(qbit.Dimension, Is.EqualTo(16));
+        Assert.That(qbit.Stride, Is.EqualTo(8));
+    }
+
+    [Test]
+    public void FromByteCode_QBit_Unstrided_ReturnsQBitType()
+    {
+        // 0x36 = QBit(T, N). After the tag: element_type (Float32=0x0d), dimension var_uint (16=0x10)
+        var bytes = new byte[] { 0x36, 0x0d, 0x10 };
+        using var stream = new MemoryStream(bytes);
+        using var reader = new ExtendedBinaryReader(stream);
+        var type = BinaryTypeDecoder.FromByteCode(reader, TypeSettings.Default);
+
+        Assert.That(type, Is.TypeOf<QBitType>());
+        var qbit = (QBitType)type;
+        Assert.That(qbit.ElementType, Is.TypeOf<Float32Type>());
+        Assert.That(qbit.Dimension, Is.EqualTo(16));
+        Assert.That(qbit.Stride, Is.EqualTo(0));
+    }
 }

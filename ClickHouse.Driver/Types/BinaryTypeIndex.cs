@@ -59,4 +59,5 @@ internal static class BinaryTypeIndex
     public const byte Time = 0x32;
     public const byte Time64 = 0x34;
     public const byte QBit = 0x36;
+    public const byte QBitStrided = 0x37;
 }

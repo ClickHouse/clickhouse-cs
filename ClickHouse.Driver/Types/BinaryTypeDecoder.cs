@@ -193,6 +193,9 @@ internal static class BinaryTypeDecoder
             case BinaryTypeIndex.QBit:
                 return DecodeQBit(reader, typeSettings);
 
+            case BinaryTypeIndex.QBitStrided:
+                return DecodeQBitStrided(reader, typeSettings);
+
             default:
                 break;
         }
@@ -345,6 +348,16 @@ internal static class BinaryTypeDecoder
         var elementType = FromByteCode(reader, typeSettings);
         var dimension = reader.Read7BitEncodedInt();
         return new QBitType { ElementType = elementType, Dimension = dimension };
+    }
+
+    private static QBitType DecodeQBitStrided(ExtendedBinaryReader reader, TypeSettings typeSettings)
+    {
+        // QBit(T, N, stride): 0x37<element_type_encoding><var_uint_dimension><var_uint_stride>
+        // The stride is server-side bit-plane layout metadata; the wire values decode like QBit(T, N).
+        var elementType = FromByteCode(reader, typeSettings);
+        var dimension = reader.Read7BitEncodedInt();
+        var stride = reader.Read7BitEncodedInt();
+        return new QBitType { ElementType = elementType, Dimension = dimension, Stride = stride };
     }
 
     private static JsonType DecodeJson(ExtendedBinaryReader reader, TypeSettings typeSettings)
