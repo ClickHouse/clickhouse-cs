@@ -1056,6 +1056,13 @@ least 24 hours; use `TimeSpan` for the full ClickHouse range.
 
 `IEnumColumn` also exposes the declared label-to-ordinal mapping.
 
+Quoted labels in the type name are decoded with ClickHouse escape rules: `\N` produces no
+character, `\=` produces `=`, and a backslash before an ASCII control character (`0x00`-`0x1F`)
+produces that character. Other unknown escapes keep the backslash, so `\z` stays `\z` and DEL
+(`0x7F`) keeps its backslash. Labels that decode to the same text count as duplicate labels and are
+rejected: `ClickHouseTcpTypes.CanRead` and `CanWrite`, and codec construction, throw
+`FormatException`. Backtick-quoted element names in `Tuple` and `Nested` use the same escape rules.
+
 #### Other scalar types {#type-map-reading-other-scalar}
 
 | ClickHouse type | Default .NET type |
@@ -1218,6 +1225,12 @@ column timezone, or in the session timezone when the column does not declare one
 | `Enum16(...)` | `short`, `string` label |
 
 An unknown label is rejected before data is sent.
+
+Quoted labels in an application-supplied type string use the same ClickHouse escape rules: `\N`
+produces no character, `\=` produces `=`, and a backslash before an ASCII control character
+(`0x00`-`0x1F`) produces that character. Other unknown escapes keep the backslash. Labels that
+decode to the same text count as duplicates and are rejected: `ClickHouseTcpTypes.CanWrite` throws
+`FormatException`.
 
 #### Other scalar types {#type-map-writing-other-scalar}
 
