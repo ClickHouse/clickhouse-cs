@@ -646,4 +646,81 @@ public class DynamicTests : AbstractConnectionTestFixture
         ClassicAssert.IsTrue(reader.Read());
         Assert.That(reader.GetValue(0), Is.EqualTo(DBNull.Value));
     }
+
+    [Test]
+    [RequiredFeature(Feature.QBit)]
+    [FromVersion(26, 7)]
+    public async Task ShouldReadStridedQBitInDynamic_Direct()
+    {
+        using var reader =
+            (ClickHouseDataReader)await connection.ExecuteReaderAsync(
+                "SELECT (CAST(range(1, 17)::Array(Float32) AS QBit(Float32, 16, 8))::Dynamic)");
+
+        ClassicAssert.IsTrue(reader.Read());
+        var result = (float[])reader.GetValue(0);
+        Assert.That(result.Length, Is.EqualTo(16));
+        for (int i = 0; i < 16; i++)
+            Assert.That(result[i], Is.EqualTo((float)(i + 1)));
+        ClassicAssert.IsFalse(reader.Read());
+    }
+
+    [Test]
+    [RequiredFeature(Feature.QBit)]
+    [FromVersion(26, 7)]
+    public async Task ShouldReadStridedQBitInDynamic_ArrayWrapped()
+    {
+        using var reader =
+            (ClickHouseDataReader)await connection.ExecuteReaderAsync(
+                "SELECT ([CAST(range(1, 17)::Array(Float32) AS QBit(Float32, 16, 8))]::Dynamic)");
+
+        ClassicAssert.IsTrue(reader.Read());
+        var result = (float[][])reader.GetValue(0);
+        Assert.That(result, Is.Not.Null);
+        Assert.That(result.Length, Is.EqualTo(1));
+        Assert.That(result[0].Length, Is.EqualTo(16));
+        for (int i = 0; i < 16; i++)
+            Assert.That(result[0][i], Is.EqualTo((float)(i + 1)));
+        ClassicAssert.IsFalse(reader.Read());
+    }
+
+    [Test]
+    [RequiredFeature(Feature.QBit)]
+    [FromVersion(26, 7)]
+    public async Task ShouldReadStridedQBitInDynamic_TableAlignment()
+    {
+        var targetTable = CreateTableName();
+        await connection.ExecuteStatementAsync(
+            $"CREATE OR REPLACE TABLE {targetTable} (k UInt8, d Dynamic) ENGINE = Memory");
+        await connection.ExecuteStatementAsync(
+            $"INSERT INTO {targetTable} VALUES (1, 'x')");
+        await connection.ExecuteStatementAsync(
+            $"INSERT INTO {targetTable} VALUES (2, CAST(range(1, 17)::Array(Float32) AS QBit(Float32, 16, 8)))");
+
+        using var reader =
+            (ClickHouseDataReader)await connection.ExecuteReaderAsync(
+                $"SELECT k, d FROM {targetTable} ORDER BY k");
+        ClassicAssert.IsTrue(reader.Read());
+        Assert.That(reader.GetValue(0), Is.EqualTo((byte)1));
+        Assert.That(reader.GetValue(1), Is.EqualTo("x"));
+        ClassicAssert.IsTrue(reader.Read());
+        Assert.That(reader.GetValue(0), Is.EqualTo((byte)2));
+        var dValue = (float[])reader.GetValue(1);
+        Assert.That(dValue.Length, Is.EqualTo(16));
+        for (int i = 0; i < 16; i++)
+            Assert.That(dValue[i], Is.EqualTo((float)(i + 1)));
+        ClassicAssert.IsFalse(reader.Read());
+
+        using var reader2 =
+            (ClickHouseDataReader)await connection.ExecuteReaderAsync(
+                $"SELECT d, k FROM {targetTable} ORDER BY k");
+        ClassicAssert.IsTrue(reader2.Read());
+        Assert.That(reader2.GetValue(1), Is.EqualTo((byte)1));
+        ClassicAssert.IsTrue(reader2.Read());
+        Assert.That(reader2.GetValue(1), Is.EqualTo((byte)2));
+        var dValue2 = (float[])reader2.GetValue(0);
+        Assert.That(dValue2.Length, Is.EqualTo(16));
+        for (int i = 0; i < 16; i++)
+            Assert.That(dValue2[i], Is.EqualTo((float)(i + 1)));
+        ClassicAssert.IsFalse(reader2.Read());
+    }
 }
