@@ -1958,7 +1958,9 @@ Both representations are accepted on the write path in either mode — see [writ
 | SimpleAggregateFunction | Same as underlying type |
 | Nested(...) | `Tuple[]` |
 | Variant(T1, T2, ...) | See note |
-| QBit(T, dimension) | `T[]` |
+| QBit(T, dimension[, stride]) | `T[]` |
+
+Schema type names reported by `GetDataTypeName`, `GetSchemaTable()` and `GetSchema("Columns")` keep a non-default `stride` as the three-argument form `QBit(T, N, stride)` when `stride` is less than `dimension`, and omit it as `QBit(T, N)` when `stride` equals `dimension`, matching server normalization.
 
 <Note>
 The Dynamic and Variant types will be converted to the corresponding type for the actual underlying type in each row.
@@ -2250,7 +2252,9 @@ Property name matching with column type hints is case-sensitive. A property `Use
 | SimpleAggregateFunction | Types accepted by underlying type | Delegates to underlying type |
 | Nested(...) | `IList` of tuples | Element count must match field count |
 | Variant(T1, T2, ...) | Value matching one of T1, T2, ... | Throws `ArgumentException` if no type match |
-| QBit(T, dim) | `IList` | Delegates to Array; dimension is metadata only |
+| QBit(T, dim[, stride]) | `IList` | Delegates to Array; dimension and stride are metadata only |
+
+Schema type names reported by `GetDataTypeName`, `GetSchemaTable()` and `GetSchema("Columns")` keep a non-default `stride` as the three-argument form `QBit(T, N, stride)` when `stride` is less than `dimension`, and omit it as `QBit(T, N)` when `stride` equals `dimension`, matching server normalization.
 
 ---
 
