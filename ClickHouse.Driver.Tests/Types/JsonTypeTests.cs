@@ -579,6 +579,59 @@ public class JsonTypeTests : AbstractConnectionTestFixture
         Assert.That((long)result["a,b"], Is.EqualTo(2L));
     }
 
+    private class QuotedPathInt64Data
+    {
+        [ClickHouseJsonPath("a.b")]
+        public long Value { get; set; }
+    }
+
+    private class QuotedPathStringData
+    {
+        [ClickHouseJsonPath("a.b")]
+        public string Value { get; set; }
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Json)]
+    [TestCase("`a`.`b`")]
+    [TestCase("`a`.b")]
+    [TestCase("a.`b`")]
+    public async Task InsertBinaryAsync_WithPartiallyQuotedTypedPath_ShouldStoreValuesUnchanged(string path)
+    {
+        // The server reads these three spellings of the typed path as the one path a.b. A POCO
+        // property mapped to a.b must therefore find the hint and keep its type: a lost hint writes
+        // the Int64 through the dynamic path and the value no longer reads back as 5 (#854).
+        using var binaryClient = TestUtilities.GetTestClickHouseClient(jsonWriteMode: JsonWriteMode.Binary, jsonReadMode: JsonReadMode.Binary);
+        binaryClient.RegisterJsonSerializationType<QuotedPathInt64Data>();
+        binaryClient.RegisterJsonSerializationType<QuotedPathStringData>();
+
+        var intTable = CreateTableName("int64");
+        var intType = $"JSON({path} Int64)";
+        await binaryClient.ExecuteNonQueryAsync($"CREATE OR REPLACE TABLE {intTable} (doc {intType}) ENGINE = Memory");
+
+        await binaryClient.InsertBinaryAsync(
+            intTable,
+            ["doc"],
+            [new object[] { new QuotedPathInt64Data { Value = 5L } }],
+            new InsertOptions { ColumnTypes = new Dictionary<string, string> { ["doc"] = intType } });
+
+        var intStored = await binaryClient.ExecuteScalarAsync($"SELECT toJSONString(doc) FROM {intTable}");
+        Assert.That(intStored, Is.EqualTo("{\"a\":{\"b\":5}}"));
+
+        var stringTable = CreateTableName("string");
+        var stringType = $"JSON({path} String)";
+        await binaryClient.ExecuteNonQueryAsync($"CREATE OR REPLACE TABLE {stringTable} (doc {stringType}) ENGINE = Memory");
+
+        await binaryClient.InsertBinaryAsync(
+            stringTable,
+            ["doc"],
+            [new object[] { new QuotedPathStringData { Value = "hello" } }],
+            new InsertOptions { ColumnTypes = new Dictionary<string, string> { ["doc"] = stringType } });
+
+        var stringStored = await binaryClient.ExecuteScalarAsync($"SELECT toJSONString(doc) FROM {stringTable}");
+        Assert.That(stringStored, Is.EqualTo("{\"a\":{\"b\":\"hello\"}}"));
+    }
+
     [Test]
     [TestCase("JSON(a)")]
     [TestCase("JSON(`a b`)")]
