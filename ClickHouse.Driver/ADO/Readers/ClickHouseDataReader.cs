@@ -762,12 +762,16 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
     {
         // A zero-column header leaves the body unconsumed; returning true would produce an unbounded
         // stream of empty rows because the per-column loop (or the registered-type fast path) has
-        // nothing to read and so never advances. Still consult the in-band exception block, so a
-        // zero-column error response is not reported as a complete empty result.
+        // nothing to read and so never advances. Still drain the body and consult the in-band
+        // exception block, so a zero-column error response is not reported as a complete empty
+        // result when the header refill has not yet pulled the block through the exception scanner.
         if (RawTypes.Length == 0)
         {
             if (exceptionTagStream != null)
+            {
+                DrainBody();
                 ThrowIfBodyEndsWithExceptionBlock();
+            }
             return false;
         }
 
@@ -777,6 +781,19 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         if (exceptionTagStream != null)
             ThrowIfBodyEndsWithExceptionBlock();
         return false;
+    }
+
+    // Reads the rest of the body so the exception-tag stream observes every byte of it. The header
+    // refill can stop short of an in-band exception block (for example when the transport returns
+    // short reads), and the scanner only records bytes that pass through it; a server-framed block
+    // found here throws from the read itself.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DrainBody()
+    {
+        var body = reader.BaseStream;
+        while (body.ReadByte() != -1)
+        {
+        }
     }
 
     // The server breaks the body after the exception block, but something between it and the client (for example a

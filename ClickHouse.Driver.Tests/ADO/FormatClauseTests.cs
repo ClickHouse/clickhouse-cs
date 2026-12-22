@@ -140,4 +140,50 @@ public class FormatClauseTests
             Assert.That(ex.Message, Is.EqualTo(message));
         });
     }
+
+    [Test]
+    public async Task FromHttpResponseAsync_WithZeroColumnHeaderAndChunkedTrailingExceptionBlock_ThrowsServerException()
+    {
+        // The transport returns short reads, so the header refill pulls only the zero-column header
+        // byte. The zero-column path must drain the rest of the body through the exception scanner,
+        // or the in-band exception is mistaken for a complete empty result.
+        const string token = "PU1FNUFH98";
+        const string message = "Code: 395. DB::Exception: boom";
+        var block = Encoding.UTF8.GetBytes($"\r\n__exception__\r\n{token}\r\n{message}\n{message.Length + 1} {token}\r\n__exception__\r\n");
+        using var ms = new MemoryStream();
+        ms.WriteByte(0); // zero-column header
+        ms.Write(block, 0, block.Length);
+        using var response = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new ChunkedStream(ms.ToArray(), chunkSize: 1)),
+        };
+        response.Headers.Add("X-ClickHouse-Exception-Tag", token);
+
+        using var reader = await ClickHouseDataReader.FromHttpResponseAsync(response, TypeSettings.Default);
+
+        var ex = Assert.Throws<ClickHouseServerException>(() => reader.Read());
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.ErrorCode, Is.EqualTo(395));
+            Assert.That(ex.Message, Is.EqualTo(message));
+        });
+    }
+
+    /// <summary>A body that returns at most <c>chunkSize</c> bytes per read, like a slow transport.</summary>
+    private sealed class ChunkedStream : MemoryStream
+    {
+        private readonly int chunkSize;
+
+        public ChunkedStream(byte[] data, int chunkSize)
+            : base(data, writable: false)
+        {
+            this.chunkSize = chunkSize;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+            => base.Read(buffer, offset, Math.Min(count, chunkSize));
+
+        public override int Read(Span<byte> buffer)
+            => base.Read(buffer.Slice(0, Math.Min(buffer.Length, chunkSize)));
+    }
 }
