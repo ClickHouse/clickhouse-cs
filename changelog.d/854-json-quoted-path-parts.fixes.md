@@ -1,0 +1,1 @@
+* Fixed reading a JSON typed path that quotes only some of its parts (for example ``JSON(`a`.`b` Int64)``) as the one path the server uses, so a `JsonWriteMode.Binary` POCO insert with `InsertOptions.ColumnTypes` finds the hint for `a.b` ([#854](https://github.com/ClickHouse/clickhouse-cs/issues/854)).

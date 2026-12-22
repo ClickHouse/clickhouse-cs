@@ -84,11 +84,50 @@ internal static class StringExtensions
     }
 
     /// <summary>
-    /// Finds the space separating a leading identifier from the type which follows it, as used by
-    /// named type elements (for example <c>`a b` Int64</c> in a named tuple, a Nested element or a
-    /// JSON typed path). An identifier which needs quoting is enclosed in backticks by the server
-    /// and may itself contain spaces, so the enclosed identifier is skipped before looking for the
-    /// separator.
+    /// Decodes a JSON typed path, for example <c>`a`.`b`</c> in <c>JSON(`a`.`b` Int64)</c>.
+    /// The server joins the parts of a path with a dot and quotes each part only where it needs
+    /// quoting, so the text is split at the dots outside a quoted part and each part is unquoted
+    /// on its own. Text with no quoted part is returned unchanged.
+    /// </summary>
+    /// <param name="str">Path text, which may quote any of its parts</param>
+    /// <returns>Bare path, with the parts joined by dots</returns>
+    public static string DiscloseJsonPath(this string str)
+    {
+        if (string.IsNullOrEmpty(str))
+            return str;
+
+        var builder = new StringBuilder(str.Length);
+        var start = 0;
+        var i = 0;
+
+        while (i < str.Length)
+        {
+            if (str[i] == '`')
+            {
+                i = SkipQuotedIdentifier(str, i);
+                if (i < 0)
+                    return str.DiscloseColumnName(); // unterminated quote: read it as one identifier
+                continue;
+            }
+
+            if (str[i] == '.')
+            {
+                builder.Append(str.Substring(start, i - start).DiscloseColumnName()).Append('.');
+                start = i + 1;
+            }
+
+            i++;
+        }
+
+        return builder.Append(str.Substring(start).DiscloseColumnName()).ToString();
+    }
+
+    /// <summary>
+    /// Finds the space separating the identifier (or dot-separated path of identifiers) from the
+    /// type which follows it, as used by named type elements (for example <c>`a b` Int64</c> in a
+    /// named tuple, a Nested element or a JSON typed path). An identifier which needs quoting is
+    /// enclosed in backticks by the server and may itself contain spaces, so quoted identifiers are
+    /// skipped wherever they appear before looking for the separator.
     /// </summary>
     /// <param name="str">Element declaration, optionally prefixed with an identifier</param>
     /// <returns>Index of the separator, or -1 if there is none (including an unterminated identifier).</returns>
@@ -97,30 +136,48 @@ internal static class StringExtensions
         if (string.IsNullOrEmpty(str))
             return -1;
 
-        var i = 0;
-
-        if (str[0] == '`')
+        for (var i = 0; i < str.Length;)
         {
-            for (i++; i < str.Length; i++)
+            if (str[i] == '`')
             {
-                // The server escapes a backtick inside a quoted identifier as \` ; a hand-written
-                // type name may double it instead, the way SQL does.
-                if (str[i] == '\\' || (str[i] == '`' && i + 1 < str.Length && str[i + 1] == '`'))
-                {
-                    i++;
-                }
-                else if (str[i] == '`')
-                {
-                    i++;
-                    break;
-                }
+                i = SkipQuotedIdentifier(str, i);
+                if (i < 0)
+                    return -1; // unterminated identifier
+                continue;
             }
 
-            if (i >= str.Length)
-                return -1; // unterminated identifier
+            if (str[i] == ' ')
+                return i;
+
+            i++;
         }
 
-        return str.IndexOf(' ', i);
+        return -1;
+    }
+
+    /// <summary>
+    /// Skips a backtick-quoted identifier.
+    /// </summary>
+    /// <param name="str">Text holding the identifier</param>
+    /// <param name="start">Index of the opening backtick</param>
+    /// <returns>Index just past the closing backtick, or -1 if the identifier is unterminated.</returns>
+    private static int SkipQuotedIdentifier(string str, int start)
+    {
+        for (var i = start + 1; i < str.Length; i++)
+        {
+            // The server escapes a backtick inside a quoted identifier as \` ; a hand-written
+            // type name may double it instead, the way SQL does.
+            if (str[i] == '\\' || (str[i] == '`' && i + 1 < str.Length && str[i + 1] == '`'))
+            {
+                i++;
+            }
+            else if (str[i] == '`')
+            {
+                return i + 1;
+            }
+        }
+
+        return -1;
     }
 
     public static string ToSnakeCase(this string str)
