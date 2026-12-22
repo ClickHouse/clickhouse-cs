@@ -729,6 +729,9 @@ SELECT * FROM table WHERE val = {tuple_in_tuple:Tuple(UInt8, Tuple(String, UInt8
 INSERT INTO table VALUES ({val1:Int32}, {val2:Array(UInt8)})
 ```
 
+The type is read as the server reads it: a comment (`/* */`, `--` or `#`) inside the braces is
+whitespace, and a heredoc (`$tag$...$tag$`) is one string literal.
+
 <Note>
 SQL 'bind' parameters are passed as HTTP URI query parameters, so using too many of them may result in a "URL too long" exception. Use `InsertBinaryAsync` for bulk data insertion to avoid this limitation.
 </Note>

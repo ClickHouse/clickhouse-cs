@@ -212,6 +212,12 @@ public class ColumnCodecRegistryTests
     public void Resolve_BareEnumDeclaringNoMembers_ThrowsFormat()
         => Assert.Throws<FormatException>(() => ColumnCodecRegistry.Default.Resolve("Enum()", ResolveContext.ForWrite));
 
+    // Issue #887: the server reads a comment in a type as whitespace, so it is no longer a refusal.
+    [TestCase("Array(/* c */ String)", "Array(String)")]
+    [TestCase("Tuple(a String, /* , */ b String)", "Tuple(a String, b String)")]
+    public void Resolve_ACommentInsideAType_IsIgnored(string written, string expectedTypeName)
+        => Assert.That(ColumnCodecRegistry.Default.Resolve(written, ResolveContext.ForWrite).TypeName, Is.EqualTo(expectedTypeName));
+
     /// <summary>
     /// Verifies the exception type for valid server forms the client intentionally does not support.
     /// </summary>
@@ -220,7 +226,6 @@ public class ColumnCodecRegistryTests
     [TestCase("Decimal", typeof(FormatException), TestName = "Decimal with no precision, which the server defaults to (10, 0)")]
     [TestCase("Decimal(4)", typeof(FormatException), TestName = "Decimal with no scale, which the server defaults to 0")]
     [TestCase("Tuple(UInt8,)", typeof(FormatException), TestName = "A trailing comma")]
-    [TestCase("Array(/* c */ String)", typeof(NotSupportedException), TestName = "A comment inside a type")]
     [TestCase("`Int64`", typeof(NotSupportedException), TestName = "A backticked type name")]
     [TestCase("\"String\"", typeof(NotSupportedException), TestName = "A double-quoted type name")]
     [TestCase("INT(10) UNSIGNED", typeof(FormatException), TestName = "A trailing word after the arguments")]

@@ -221,4 +221,29 @@ public class HttpParameterFormatterTests
             CultureInfo.CurrentUICulture = originalUICulture;
         }
     }
+
+    // Issue #887: the server reads a comment in a parameter type as whitespace and a heredoc as one
+    // string literal, so hint extraction and type parsing must read them the same way.
+    private static IEnumerable<TestCaseData> CommentOrHeredocInTypeHintCases()
+    {
+        yield return new TestCaseData("SELECT {p:String /* c */}", "V").Returns("V").SetName("Comment after the type");
+        yield return new TestCaseData("SELECT {p:Array(String /* ) */)}", new[] { "V" }).Returns("['V']").SetName("Closing parenthesis in a comment");
+        yield return new TestCaseData("SELECT {p:Tuple(a String, /* , */ b String)}", Tuple.Create("V", "W")).Returns("('V','W')").SetName("Comma in a comment");
+        yield return new TestCaseData("SELECT {p:String /* } */}", "V").Returns("V").SetName("Brace in a comment");
+        yield return new TestCaseData("SELECT {p:Enum8($$a)$$ = 1)}", "a)").Returns("a)").SetName("Closing parenthesis in a heredoc");
+        yield return new TestCaseData("SELECT {p:Enum8($t$}$t$ = 1)}", "}").Returns("}").SetName("Brace in a tagged heredoc");
+        yield return new TestCaseData("SELECT {p /* c */ : String}", "V").Returns("V").SetName("Comment before the colon");
+        yield return new TestCaseData("SELECT {p:Array(String -- )\n)}", new[] { "V" }).Returns("['V']").SetName("Double-dash line comment in the type");
+        yield return new TestCaseData("SELECT {p:String # } \n}", "V").Returns("V").SetName("Hash line comment in the type");
+    }
+
+    [TestCaseSource(nameof(CommentOrHeredocInTypeHintCases))]
+    public string Format_CommentOrHeredocInTypeHint_FormatsAsTheServerReadsTheType(string sql, object value)
+    {
+        var hints = SqlParameterTypeExtractor.ExtractTypeHints(sql);
+        Assert.That(hints, Has.Count.EqualTo(1));
+
+        var parameter = new ClickHouseDbParameter { ParameterName = "p", Value = value };
+        return HttpParameterFormatter.Format(parameter, hints["p"], TypeSettings.Default);
+    }
 }

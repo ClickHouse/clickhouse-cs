@@ -224,4 +224,41 @@ public class TypeParserTests
     [TestCase("Tuple( , )")]
     public void Parse_Malformed_ThrowsFormat(string type)
         => Assert.Throws<FormatException>(() => TypeParser.Parse(type));
+
+    // Issue #887: a comment in a type is whitespace to the server, and a heredoc is one string literal,
+    // so neither is type structure.
+    [TestCase("Tuple(a String, /* , */ b String)", 2)]
+    [TestCase("Array(String /* ) */)", 1)]
+    [TestCase("String /* } */", 0)]
+    [TestCase("Enum8($$a)$$ = 1)", 1)]
+    [TestCase("Array(String -- )\n)", 1)]
+    [TestCase("String # }\n", 0)]
+    public void Parse_CommentOrHeredocInsideAType_IsNotStructure(string type, int expectedArgumentCount)
+        => Assert.That(TypeParser.Parse(type).Arguments, Has.Count.EqualTo(expectedArgumentCount));
+
+    // Issue #887: removing a comment between two adjacent characters leaves a single space there,
+    // which is not an argument.
+    [TestCase("Tuple(/* c */)", 0)]
+    [TestCase("Tuple(Array(String)/* c */)", 1)]
+    [TestCase("Array(String) /* c */", 1)]
+    [TestCase("Array( /* c */ String)", 1)]
+    [TestCase("Tuple(Array(String)/* c */, UInt8)", 2)]
+    public void Parse_CommentLeftAnEmptyRun_ProducesNoEmptyArgument(string type, int expectedArgumentCount)
+        => Assert.That(TypeParser.Parse(type).Arguments, Has.Count.EqualTo(expectedArgumentCount));
+
+    // Issue #887: a tuple element name may be double quoted, and a '--' inside it is part of the
+    // name, not a line comment.
+    [TestCase("Tuple(\"a--b\" String)")]
+    [TestCase("Tuple(\"a--b\" String, \"c//d\" UInt8)")]
+    [TestCase("Tuple(\"a/*b*/c\" String)")]
+    public void Parse_DoubleQuotedName_KeepsCommentSequenceAndRoundTrips(string type)
+    {
+        TypeNode node = TypeParser.Parse(type);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(node.Arguments, Is.Not.Empty);
+            Assert.That(node.ToString(), Is.EqualTo(type));
+        });
+    }
 }

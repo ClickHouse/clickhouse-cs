@@ -27,6 +27,25 @@ public class EnumColumnCodecTests
     public void Create_Enum8_OrdinalOutOfRange_Throws()
         => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse("Enum8('a' = 128)")));
 
+    // Issue #887: an enum label may be written as a heredoc, and its body is a literal: the
+    // delimiters are dropped and escapes are not decoded, so it may hold ')' ',' '=' or '--'.
+    [Test]
+    [TestCase("$$a)$$", "a)")]
+    [TestCase("$x$a)$x$", "a)")]
+    [TestCase("$x$a,b=c--d$x$", "a,b=c--d")]
+    [TestCase("'plain'", "plain")]
+    [TestCase(@"'a\'b'", "a'b")]
+    public void Create_HeredocOrQuotedLabel_DecodesTheLabel(string literal, string expectedLabel)
+    {
+        var codec = (EnumColumnCodec<sbyte>)Enum8ColumnCodec.Create(TypeParser.Parse($"Enum8({literal} = 1)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(codec.LabelToOrdinal[expectedLabel], Is.EqualTo((sbyte)1));
+            Assert.That(codec.OrdinalToLabel[(sbyte)1], Is.EqualTo(expectedLabel));
+        });
+    }
+
     [Test]
     public void Create_Enum8_NoMembers_Throws()
         => Assert.Throws<FormatException>(() => Enum8ColumnCodec.Create(TypeParser.Parse("Enum8()")));

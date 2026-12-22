@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 
 namespace ClickHouse.Driver.ADO.Parameters;
 
@@ -114,6 +115,15 @@ internal static class SqlParameterTypeExtractor
                 break;
             }
 
+            if (TrySkipComment(sql, j, out var afterComment))
+            {
+                // A comment is whitespace to the server: it may sit between the name and the colon,
+                // but it still separates the name from anything that follows it.
+                afterName = nameLength > 0;
+                j = afterComment - 1;
+                continue;
+            }
+
             if (char.IsWhiteSpace(nameChar))
             {
                 afterName = nameLength > 0;
@@ -129,7 +139,7 @@ internal static class SqlParameterTypeExtractor
         if (colonIndex < 0)
             return (null, null, 0);
 
-        var paramName = sql.Substring(startIndex + 1, colonIndex - startIndex - 1).Trim();
+        var paramName = RemoveComments(sql, startIndex + 1, colonIndex).Trim();
         if (string.IsNullOrEmpty(paramName))
             return (null, null, 0);
 
@@ -147,6 +157,16 @@ internal static class SqlParameterTypeExtractor
                 // Quoted token within the type, e.g. an Enum value or a named tuple element
                 i = SkipQuotedToken(sql, i);
             }
+            else if (TrySkipComment(sql, i, out var afterComment))
+            {
+                // A comment in the type must not end the parameter, even when it holds a brace
+                i = afterComment;
+            }
+            else if (c == '$' && TrySkipHeredoc(sql, i, out var afterHeredoc))
+            {
+                // A heredoc is one string literal, so structural characters in it are not type syntax
+                i = afterHeredoc;
+            }
             else if (c == '{')
             {
                 // A type definition never contains an opening brace, so this parameter is
@@ -156,7 +176,7 @@ internal static class SqlParameterTypeExtractor
             else if (c == '}')
             {
                 // End of parameter
-                var paramType = sql.Substring(typeStart, i - typeStart).Trim();
+                var paramType = RemoveComments(sql, typeStart, i).Trim();
                 if (!string.IsNullOrEmpty(paramType))
                 {
                     return (paramName, paramType, i + 1);
@@ -180,6 +200,92 @@ internal static class SqlParameterTypeExtractor
     /// </summary>
     private static bool IsParameterNameChar(char c) =>
         (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$';
+
+    /// <summary>
+    /// Tries to skip a comment starting at the given position: a nestable C-style block comment, or a
+    /// line comment introduced by <c>--</c>, <c>//</c>, <c># </c> or <c>#!</c>.
+    /// Returns false when no comment starts here.
+    /// </summary>
+    private static bool TrySkipComment(string sql, int startIndex, out int endIndex)
+    {
+        endIndex = 0;
+
+        if (startIndex + 1 >= sql.Length)
+            return false;
+
+        var c = sql[startIndex];
+        var next = sql[startIndex + 1];
+
+        if (c == '/' && next == '*')
+        {
+            endIndex = SkipBlockComment(sql, startIndex + 2);
+            return true;
+        }
+
+        if ((c == '-' && next == '-') || (c == '/' && next == '/'))
+        {
+            endIndex = SkipToEndOfLine(sql, startIndex + 2);
+            return true;
+        }
+
+        // MySQL-style line comment: only "# " and "#!" start one, a bare "#x" does not
+        if (c == '#' && (next == ' ' || next == '!'))
+        {
+            endIndex = SkipToEndOfLine(sql, startIndex + 2);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Removes comments from a slice of the SQL. A removed comment between two non-whitespace
+    /// characters leaves one space in its place, because the comment acts as whitespace for the
+    /// server. Quoted tokens and heredocs are copied unchanged: a comment marker in them is text.
+    /// </summary>
+    private static string RemoveComments(string sql, int startIndex, int endIndex)
+    {
+        StringBuilder builder = null;
+        var segmentStart = startIndex;
+        var i = startIndex;
+
+        while (i < endIndex)
+        {
+            var c = sql[i];
+
+            if (c == '\'' || c == '`' || c == '"')
+            {
+                i = Math.Min(SkipQuotedToken(sql, i), endIndex);
+            }
+            else if (c == '$' && TrySkipHeredoc(sql, i, out var afterHeredoc))
+            {
+                i = Math.Min(afterHeredoc, endIndex);
+            }
+            else if (TrySkipComment(sql, i, out var afterComment))
+            {
+                builder ??= new StringBuilder(endIndex - startIndex);
+                builder.Append(sql, segmentStart, i - segmentStart);
+                if (i > startIndex && !char.IsWhiteSpace(sql[i - 1])
+                    && afterComment < endIndex && !char.IsWhiteSpace(sql[afterComment]))
+                {
+                    builder.Append(' ');
+                }
+
+                i = Math.Min(afterComment, endIndex);
+                segmentStart = i;
+            }
+            else
+            {
+                i++;
+            }
+        }
+
+        if (builder == null)
+            return sql.Substring(startIndex, endIndex - startIndex);
+
+        builder.Append(sql, segmentStart, endIndex - segmentStart);
+        return builder.ToString();
+    }
 
     /// <summary>
     /// Skips to the end of a line

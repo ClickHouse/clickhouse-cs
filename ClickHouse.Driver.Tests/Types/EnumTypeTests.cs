@@ -107,6 +107,28 @@ public class EnumTypeTests
         Assert.That(type.Lookup(1), Is.EqualTo("a=b"));
     }
 
+    // Issue #887: an enum label may be written as a heredoc, and its body is a literal (delimiters
+    // and the quoted characters are dropped; escapes are not decoded).
+    [Test]
+    [TestCase("$$a)$$", "a)")]
+    [TestCase("$x$a)$x$", "a)")]
+    [TestCase("$x$a,b=c--d$x$", "a,b=c--d")]
+    [TestCase("$$a\\nb$$", "a\\nb")]
+    public void ShouldParseHeredocEnumLabelAsLiteralText(string literal, string expectedLabel)
+    {
+        var type = (EnumType)TypeConverter.ParseClickHouseType($"Enum8({literal} = 1)", TypeSettings.Default);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(type.Lookup(1), Is.EqualTo(expectedLabel));
+            Assert.That(type.Lookup(expectedLabel), Is.EqualTo(1));
+        });
+
+        // The label re-renders as a quoted literal, which parses back to the same members.
+        var reparsed = (EnumType)TypeConverter.ParseClickHouseType(type.ToString(), TypeSettings.Default);
+        Assert.That(reparsed.Values, Is.EqualTo(type.Values));
+    }
+
     [Test]
     public void ToString_WithEscapedEnumLabels_ReturnsParseableTypeDeclaration()
     {
