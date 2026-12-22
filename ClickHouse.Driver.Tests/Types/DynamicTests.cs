@@ -649,6 +649,7 @@ public class DynamicTests : AbstractConnectionTestFixture
 
     [Test]
     [RequiredFeature(Feature.QBit)]
+    [FromVersion(26, 7)]
     public async Task ShouldReadStridedQBitInDynamic_Direct()
     {
         using var reader =
@@ -665,6 +666,7 @@ public class DynamicTests : AbstractConnectionTestFixture
 
     [Test]
     [RequiredFeature(Feature.QBit)]
+    [FromVersion(26, 7)]
     public async Task ShouldReadStridedQBitInDynamic_ArrayWrapped()
     {
         using var reader =
@@ -683,6 +685,7 @@ public class DynamicTests : AbstractConnectionTestFixture
 
     [Test]
     [RequiredFeature(Feature.QBit)]
+    [FromVersion(26, 7)]
     public async Task ShouldReadStridedQBitInDynamic_TableAlignment()
     {
         var targetTable = CreateTableName();
