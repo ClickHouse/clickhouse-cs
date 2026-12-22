@@ -263,7 +263,7 @@ internal class JsonType : ParameterizedType
                 }
 
                 return (
-                    path: childNode.Value.Substring(0, separator).DiscloseColumnName(),
+                    path: childNode.Value.Substring(0, separator).DiscloseJsonPath(),
                     type: parseClickHouseType(hintTypeSyntaxTreeNode));
             })
             .ToDictionary(

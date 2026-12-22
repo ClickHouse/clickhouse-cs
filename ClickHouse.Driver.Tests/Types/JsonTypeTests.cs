@@ -397,6 +397,29 @@ public class JsonTypeTests : AbstractConnectionTestFixture
     }
 
     [Test]
+    [TestCase("JSON(`a`.`b` Int64)", "a.b", "Int64")]
+    [TestCase("JSON(`a`.b Int64)", "a.b", "Int64")]
+    [TestCase("JSON(a.`b` Int64)", "a.b", "Int64")]
+    [TestCase("JSON(a.`b`.`c` Int64)", "a.b.c", "Int64")]
+    [TestCase("JSON(`a.b` Int64)", "a.b", "Int64")]
+    [TestCase("JSON(max_dynamic_paths=4, `a`.`b` Int64)", "a.b", "Int64")]
+    [TestCase("JSON(max_dynamic_paths=4, `a`.`b` Int64, SKIP `x`.`y`)", "a.b", "Int64")]
+    [TestCase("JSON(`a b`.`c d` Int64)", "a b.c d", "Int64")]
+    [TestCase("JSON(a.`b c`.`d` String)", "a.b c.d", "String")]
+    [TestCase("JSON(`a b`.`c.d` Decimal(10, 2))", "a b.c.d", "Decimal64(2)")]
+    [TestCase(@"JSON(`a\`b`.`c` Int64)", "a`b.c", "Int64")]
+    [TestCase("JSON(`a`.`b` Map(String, Array(Int32)))", "a.b", "Map(String, Array(Int32))")]
+    public void ParseShouldJoinQuotedTypedPathPartsIntoOnePath(string typeName, string expectedPath, string expectedHintedType)
+    {
+        // The server reads `a`.`b`, `a`.b and a.`b` all as the one typed path a.b, so the
+        // application-written type name must produce the hint the server-reported name looks up.
+        var type = (JsonType)TypeConverter.ParseClickHouseType(typeName, TypeSettings.Default);
+
+        Assert.That(type.HintedTypes.Keys, Is.EquivalentTo(new[] { expectedPath }));
+        Assert.That(type.HintedTypes[expectedPath].ToString(), Is.EqualTo(expectedHintedType));
+    }
+
+    [Test]
     [RequiredFeature(Feature.Json)]
     public async Task ShouldSelectQuotedTypedPathWhenPathIsNested()
     {
