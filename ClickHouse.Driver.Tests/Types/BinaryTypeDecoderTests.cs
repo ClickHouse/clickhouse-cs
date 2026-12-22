@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using ClickHouse.Driver;
 using ClickHouse.Driver.Formats;
@@ -100,7 +101,40 @@ public class BinaryTypeDecoderTests
         var qbit = (QBitType)type;
         Assert.That(qbit.ElementType, Is.TypeOf<Float32Type>());
         Assert.That(qbit.Dimension, Is.EqualTo(16));
-        Assert.That(qbit.Stride, Is.EqualTo(8));
+        // The stride byte (8) must be consumed so the stream stays aligned.
+        Assert.That(stream.Position, Is.EqualTo(4));
+    }
+
+    [Test]
+    public void FromByteCode_QBitStrided_ReadsFollowingValueBytes()
+    {
+        // 0x37 header (Float32, 16, stride 8) followed by the QBit value bytes:
+        // length prefix 0x10 (16) plus 16 Float32 values 1..16.
+        var header = new byte[] { 0x37, 0x0d, 0x10, 0x08 };
+        var values = new byte[16 * 4];
+        for (var i = 0; i < 16; i++)
+        {
+            var bits = BitConverter.GetBytes((float)(i + 1));
+            Buffer.BlockCopy(bits, 0, values, i * 4, 4);
+        }
+        var bytes = new byte[header.Length + 1 + values.Length];
+        Buffer.BlockCopy(header, 0, bytes, 0, header.Length);
+        bytes[header.Length] = 0x10;
+        Buffer.BlockCopy(values, 0, bytes, header.Length + 1, values.Length);
+
+        using var stream = new MemoryStream(bytes);
+        using var reader = new ExtendedBinaryReader(stream);
+        var type = BinaryTypeDecoder.FromByteCode(reader, TypeSettings.Default);
+
+        Assert.That(type, Is.TypeOf<QBitType>());
+        var qbit = (QBitType)type;
+        var result = (float[])qbit.Read(reader);
+
+        Assert.That(result.Length, Is.EqualTo(16));
+        for (var i = 0; i < 16; i++)
+        {
+            Assert.That(result[i], Is.EqualTo((float)(i + 1)));
+        }
     }
 
     [Test]
@@ -116,6 +150,7 @@ public class BinaryTypeDecoderTests
         var qbit = (QBitType)type;
         Assert.That(qbit.ElementType, Is.TypeOf<Float32Type>());
         Assert.That(qbit.Dimension, Is.EqualTo(16));
-        Assert.That(qbit.Stride, Is.EqualTo(0));
+        // Stride should be 0 for unstrided QBit; stream position should be at end.
+        Assert.That(stream.Position, Is.EqualTo(3));
     }
 }

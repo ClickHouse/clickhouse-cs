@@ -30,8 +30,6 @@ internal class QBitType : ParameterizedType
 
     public int Dimension { get; set; }
 
-    public int Stride { get; set; } = 0;
-
     public override Type FrameworkType => ElementType.FrameworkType.MakeArrayType();
 
     public override string Name => "QBit";
@@ -39,29 +37,17 @@ internal class QBitType : ParameterizedType
     public override ParameterizedType Parse(SyntaxTreeNode node, Func<SyntaxTreeNode, ClickHouseType> parseClickHouseTypeFunc, TypeSettings settings)
     {
         var elementType = parseClickHouseTypeFunc(node.ChildNodes[0]);
-        var dimension = int.Parse(node.ChildNodes[1].Value, CultureInfo.InvariantCulture);
-        var stride = node.ChildNodes.Count > 2
-            ? int.Parse(node.ChildNodes[2].Value, CultureInfo.InvariantCulture)
-            : 0;
         return new QBitType
         {
             ElementType = elementType,
-            Dimension = dimension,
-            Stride = stride,
+            Dimension = int.Parse(node.ChildNodes[1].Value, CultureInfo.InvariantCulture),
         };
     }
 
-    public override string ToString()
-    {
-        if (Stride > 0 && Stride != Dimension)
-            return $"{Name}({ElementType}, {Dimension}, {Stride})";
-        return $"{Name}({ElementType}, {Dimension})";
-    }
+    public override string ToString() => $"{Name}({ElementType}, {Dimension})";
 
     internal override string CacheSignature =>
-        Stride > 0 && Stride != Dimension
-            ? ComposeCacheSignature(children => $"{Name}({children[0]}, {Dimension}, {Stride})", ElementType)
-            : ComposeCacheSignature(children => $"{Name}({children[0]}, {Dimension})", ElementType);
+        ComposeCacheSignature(children => $"{Name}({children[0]}, {Dimension})", ElementType);
 
     public override object Read(ExtendedBinaryReader reader)
     {

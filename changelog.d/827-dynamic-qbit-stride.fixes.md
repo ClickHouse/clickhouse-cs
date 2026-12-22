@@ -1,0 +1,2 @@
+* Fixed reading strided QBit values (`QBit(T, N, stride)`) from Dynamic columns: the binary type decoder now consumes the stride varint so the stream stays aligned.
+  ([#827](https://github.com/ClickHouse/clickhouse-cs/issues/827))
