@@ -18,17 +18,19 @@ public class LeftoverTablesIntegrationTests
         // A prefix of this test only, so that the call cannot drop the tables of other tests.
         string prefix = $"tcp_leftover_test_{Guid.NewGuid():N}_";
         string guid = Guid.NewGuid().ToString("N");
-        string leftover = $"{prefix}{guid}";
+        string[] leftovers = [$"{prefix}{guid}", $"{prefix}area_{Guid.NewGuid():N}"];
         string[] kept =
         [
             $"{prefix}no_guid",
             $"{prefix}{guid[1..]}",
             $"{prefix}{guid}0",
+            $"{prefix}{guid.ToUpperInvariant()}",
+            $"{prefix}Upper_{Guid.NewGuid():N}",
 
             // The suite name of another area, as a table of a running test has it.
             $"tcp_leftover_other_{Guid.NewGuid():N}",
         ];
-        string[] all = [.. kept, leftover];
+        string[] all = [.. kept, .. leftovers];
 
         // The right name and prefix, in another database.
         string otherDatabase = $"tcp_leftover_db_{Guid.NewGuid():N}";
@@ -61,7 +63,7 @@ public class LeftoverTablesIntegrationTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(dropped, Is.EqualTo(new[] { leftover }));
+                Assert.That(dropped, Is.EquivalentTo(leftovers));
                 Assert.That(remaining, Is.EquivalentTo(kept));
                 Assert.That(remainingInOtherDatabase, Is.EqualTo(1UL));
             });

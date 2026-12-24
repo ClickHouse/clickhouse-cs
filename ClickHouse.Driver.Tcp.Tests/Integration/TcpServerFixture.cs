@@ -69,7 +69,7 @@ public sealed class TcpServerFixture
     // The form of the table names that the tests build in their UniqueTableName() helpers: "tcp_", the area, "_", and
     // a Guid in the "N" format, as in "tcp_insert_test_" + Guid.NewGuid().ToString("N"). DropLeftoverTablesAsync
     // drops only a table with a name of this form.
-    private static readonly Regex SuiteTableName = new("^tcp_[a-z0-9_]+_[0-9a-f]{32}$", RegexOptions.CultureInvariant);
+    private static readonly Regex SuiteTableName = new(@"^tcp_[a-z0-9_]+_[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
 
     // The longest that the cleanup of leftover tables can take, before the run and after it.
     private static readonly TimeSpan LeftoverCleanupTimeout = TimeSpan.FromMinutes(2);
@@ -262,14 +262,18 @@ public sealed class TcpServerFixture
     /// <param name="moment">Where the call stands in the run, for the report.</param>
     private static async Task TryDropLeftoverTablesAsync(string moment)
     {
+        using var timeout = new CancellationTokenSource(LeftoverCleanupTimeout);
         try
         {
-            using var timeout = new CancellationTokenSource(LeftoverCleanupTimeout);
             IReadOnlyList<string> dropped = await DropLeftoverTablesAsync(cancellationToken: timeout.Token);
             if (dropped.Count > 0)
             {
                 TestContext.Progress.WriteLine($"Dropped {dropped.Count} leftover test tables {moment}: {string.Join(", ", dropped)}");
             }
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            TestContext.Progress.WriteLine($"Stopped dropping the leftover test tables {moment} after {LeftoverCleanupTimeout.TotalMinutes} minutes.");
         }
         catch (Exception exception)
         {
