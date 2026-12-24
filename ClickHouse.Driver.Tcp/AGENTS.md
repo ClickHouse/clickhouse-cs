@@ -133,7 +133,9 @@ Do not set it to a version other than that of the server you point the suite at.
 ### Suite conventions
 - **Table names**: give each test its own name with a `Guid` suffix, as the fixtures'
   `UniqueTableName()` helpers do (`$"tcp_insert_test_{Guid.NewGuid():N}"`), and drop it in a
-  `finally`. Keep the form `tcp_<area>_<Guid:N>`, with an area of lower-case letters, digits and
+  `finally`. A test with more than one table, or with a connection that can break, drops them with
+  `TcpServerFixture.DropTablesAsync(...)`: it uses a connection of its own, drops each table, and
+  does not throw. Keep the form `tcp_<area>_<Guid:N>`, with an area of lower-case letters, digits and
   `_`. On Cloud, `TcpServerFixture` drops the tables of this form that earlier runs left behind, before
   and after the run. It drops no other table.
 - **Server version gating**: `[RequiresServerFeature(TcpFeature.X)]`. `TcpFeature` mirrors the HTTP

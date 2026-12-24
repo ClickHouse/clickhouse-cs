@@ -282,14 +282,7 @@ public class PublicSurfaceIntegrationTests
         }
         finally
         {
-            try
-            {
-                await client.ExecuteAsync($"DROP TABLE IF EXISTS {source}", cancellationToken: None);
-            }
-            finally
-            {
-                await client.ExecuteAsync($"DROP TABLE IF EXISTS {destination}", cancellationToken: None);
-            }
+            await TcpServerFixture.DropTablesAsync(source, destination);
         }
     }
 

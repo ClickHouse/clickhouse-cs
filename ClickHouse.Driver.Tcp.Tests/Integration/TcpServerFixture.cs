@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -231,26 +232,60 @@ public sealed class TcpServerFixture
         }
 
         var dropped = new List<string>();
-        var failures = new List<Exception>();
-        foreach (string name in leftovers)
-        {
-            try
-            {
-                await client.ExecuteAsync($"DROP TABLE IF EXISTS `{name}`", cancellationToken: cancellationToken);
-                dropped.Add(name);
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                failures.Add(exception);
-            }
-        }
-
+        var failures = await DropEachAsync(client, leftovers, dropped, cancellationToken);
         if (failures.Count > 0)
         {
-            throw new AggregateException($"Could not drop {failures.Count} of {leftovers.Count} leftover tables.", failures);
+            throw new AggregateException(
+                $"Could not drop {failures.Count} of {leftovers.Count} leftover tables: {string.Join(", ", failures.Select(failure => failure.Table))}.",
+                failures.Select(failure => failure.Error));
         }
 
         return dropped;
+    }
+
+    /// <summary>
+    /// Drops tables on a connection of its own, and never throws. Use it in the <c>finally</c> block of a test
+    /// that has more than one table, or a connection that can break. A DROP on such a connection fails, and a
+    /// failed DROP must neither skip the next table nor hide the result of the test. A table that this cannot
+    /// drop is reported. On Cloud, the sweep of <see cref="DropLeftoverTablesAsync"/> drops it later.
+    /// </summary>
+    /// <param name="tables">The names of the tables, as the tests build them. A table that does not exist is skipped.</param>
+    internal static async Task DropTablesAsync(params string[] tables)
+    {
+        await using var client = CreateClient();
+        foreach ((string table, Exception error) in await DropEachAsync(client, tables, new List<string>(), CancellationToken.None))
+        {
+            TestContext.Progress.WriteLine($"Could not drop the test table {table}: {error.Message}");
+        }
+    }
+
+    /// <summary>Drops each table, also when the DROP of an earlier one fails.</summary>
+    /// <param name="client">The client to drop with.</param>
+    /// <param name="tables">The names of the tables.</param>
+    /// <param name="dropped">Receives the name of each table that was dropped.</param>
+    /// <param name="cancellationToken">A token to observe for cancellation. It stops the work.</param>
+    /// <returns>The tables whose DROP failed, with their exceptions.</returns>
+    private static async Task<List<(string Table, Exception Error)>> DropEachAsync(
+        ClickHouseTcpClient client,
+        IEnumerable<string> tables,
+        ICollection<string> dropped,
+        CancellationToken cancellationToken)
+    {
+        var failures = new List<(string Table, Exception Error)>();
+        foreach (string table in tables)
+        {
+            try
+            {
+                await client.ExecuteAsync($"DROP TABLE IF EXISTS `{table}`", cancellationToken: cancellationToken);
+                dropped.Add(table);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                failures.Add((table, exception));
+            }
+        }
+
+        return failures;
     }
 
     /// <summary>

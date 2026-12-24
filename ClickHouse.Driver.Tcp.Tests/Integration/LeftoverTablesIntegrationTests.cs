@@ -12,6 +12,9 @@ public class LeftoverTablesIntegrationTests
 {
     private static readonly CancellationToken None = CancellationToken.None;
 
+    // A quoted identifier: ClickHouse reads \n inside backticks as a newline.
+    private static string Quote(string name) => $"`{name.Replace("\n", "\\n")}`";
+
     [Test]
     public async Task DropLeftoverTablesAsync_MixedTables_DropsOnlyTheSuiteNameWithThePrefixInTheCurrentDatabase()
     {
@@ -24,7 +27,8 @@ public class LeftoverTablesIntegrationTests
             $"{prefix}no_guid",
             $"{prefix}{guid[1..]}",
             $"{prefix}{guid}0",
-            $"{prefix}{guid.ToUpperInvariant()}",
+            $"{prefix}{guid}\n",
+            $"{prefix}ABCDEF{guid[6..]}",
             $"{prefix}Upper_{Guid.NewGuid():N}",
 
             // The suite name of another area, as a table of a running test has it.
@@ -41,7 +45,7 @@ public class LeftoverTablesIntegrationTests
         {
             foreach (string table in all)
             {
-                await client.ExecuteAsync($"CREATE TABLE {table} (value UInt8) ENGINE = Memory", cancellationToken: None);
+                await client.ExecuteAsync($"CREATE TABLE {Quote(table)} (value UInt8) ENGINE = Memory", cancellationToken: None);
             }
 
             await client.ExecuteAsync($"CREATE DATABASE {otherDatabase}", cancellationToken: None);
@@ -51,7 +55,7 @@ public class LeftoverTablesIntegrationTests
 
             var remaining = new List<string>();
             await foreach (object[] row in client.QueryAsync(
-                $"SELECT name FROM system.tables WHERE database = currentDatabase() AND name IN ({string.Join(", ", all.Select(table => $"'{table}'"))})",
+                $"SELECT name FROM system.tables WHERE database = currentDatabase() AND name IN ({string.Join(", ", all.Select(table => $"'{table.Replace("\n", "\\n")}'"))})",
                 cancellationToken: None))
             {
                 remaining.Add((string)row[0]);
@@ -76,8 +80,28 @@ public class LeftoverTablesIntegrationTests
             }
             finally
             {
-                await client.ExecuteAsync($"DROP TABLE IF EXISTS {string.Join(", ", all)}", cancellationToken: None);
+                await client.ExecuteAsync($"DROP TABLE IF EXISTS {string.Join(", ", all.Select(Quote))}", cancellationToken: None);
             }
+        }
+    }
+
+    [Test]
+    public async Task DropTablesAsync_TheFirstDropFails_DropsTheOtherTablesAndDoesNotThrow()
+    {
+        string table = $"tcp_leftover_drop_{Guid.NewGuid():N}";
+        await using var client = TcpServerFixture.CreateClient();
+        await client.ExecuteAsync($"CREATE TABLE {table} (value UInt8) ENGINE = Memory", cancellationToken: None);
+        try
+        {
+            // A name with a backtick makes the statement a syntax error, so that the server rejects the first DROP.
+            Assert.DoesNotThrowAsync(async () => await TcpServerFixture.DropTablesAsync("not`a`name", table));
+
+            object exists = await client.ExecuteScalarAsync($"EXISTS TABLE {table}", cancellationToken: None);
+            Assert.That(exists, Is.EqualTo((byte)0));
+        }
+        finally
+        {
+            await client.ExecuteAsync($"DROP TABLE IF EXISTS {table}", cancellationToken: None);
         }
     }
 }
