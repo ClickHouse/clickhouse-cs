@@ -133,7 +133,8 @@ Do not set it to a version other than that of the server you point the suite at.
 ### Suite conventions
 - **Table names**: give each test its own name with a `Guid` suffix, as the fixtures'
   `UniqueTableName()` helpers do (`$"tcp_insert_test_{Guid.NewGuid():N}"`), and drop it in a
-  `finally`.
+  `finally`. Keep the form `tcp_<area>_<Guid:N>`: on Cloud, `TcpServerFixture` drops the tables of
+  this form that an earlier run left behind (before and after the run), and no other table.
 - **Server version gating**: `[RequiresServerFeature(TcpFeature.X)]`. `TcpFeature` mirrors the HTTP
   client's `ClickHouse.Driver.ADO.Feature`; keep the shared versions aligned.
 - **`system.query_log`**: `Utilities/QueryLog.cs` (`QueryLog.ScalarAsync`). In the lookup SQL, write

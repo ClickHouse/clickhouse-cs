@@ -101,8 +101,14 @@ public class NestedArrayInsertIntegrationTests
         }
         finally
         {
-            await ExecuteAsync(source, $"DROP TABLE IF EXISTS {seedTable}");
-            await ExecuteAsync(sink, $"DROP TABLE IF EXISTS {splitTable}");
+            try
+            {
+                await ExecuteAsync(source, $"DROP TABLE IF EXISTS {seedTable}");
+            }
+            finally
+            {
+                await ExecuteAsync(sink, $"DROP TABLE IF EXISTS {splitTable}");
+            }
         }
     }
 
