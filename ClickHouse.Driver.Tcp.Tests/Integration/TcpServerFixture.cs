@@ -71,6 +71,9 @@ public sealed class TcpServerFixture
     // drops only a table with a name of this form.
     private static readonly Regex SuiteTableName = new("^tcp_[a-z0-9_]+_[0-9a-f]{32}$", RegexOptions.CultureInvariant);
 
+    // The longest that the cleanup of leftover tables can take, before the run and after it.
+    private static readonly TimeSpan LeftoverCleanupTimeout = TimeSpan.FromMinutes(2);
+
     private static ClickHouseContainer container;
     private static TcpConnectionFactory factory;
     private static ClickHouseTcpClientOptions serverOptions;
@@ -253,13 +256,16 @@ public sealed class TcpServerFixture
     /// <summary>
     /// Drops the leftover tables of an earlier run, and reports a failure instead of throwing it. A failed
     /// cleanup must not fail the whole run. When the service is down, the tests fail and show the real problem.
+    /// The cleanup also stops after <see cref="LeftoverCleanupTimeout"/>, so that a service that does not answer
+    /// cannot hold the run until its job limit.
     /// </summary>
     /// <param name="moment">Where the call stands in the run, for the report.</param>
     private static async Task TryDropLeftoverTablesAsync(string moment)
     {
         try
         {
-            IReadOnlyList<string> dropped = await DropLeftoverTablesAsync();
+            using var timeout = new CancellationTokenSource(LeftoverCleanupTimeout);
+            IReadOnlyList<string> dropped = await DropLeftoverTablesAsync(cancellationToken: timeout.Token);
             if (dropped.Count > 0)
             {
                 TestContext.Progress.WriteLine($"Dropped {dropped.Count} leftover test tables {moment}: {string.Join(", ", dropped)}");
