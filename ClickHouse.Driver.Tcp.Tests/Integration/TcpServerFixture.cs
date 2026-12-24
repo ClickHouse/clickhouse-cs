@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using ClickHouse.Driver.Tcp.Client;
@@ -64,6 +66,14 @@ public sealed class TcpServerFixture
           </zookeeper>
         </clickhouse>
         """;
+
+    // The form of the table names that the tests build in their UniqueTableName() helpers: "tcp_", the area, "_", and
+    // a Guid in the "N" format, as in "tcp_insert_test_" + Guid.NewGuid().ToString("N"). DropLeftoverTablesAsync
+    // drops only a table with a name of this form.
+    private static readonly Regex SuiteTableName = new(@"^tcp_[a-z0-9_]+_[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
+
+    // The longest that the cleanup of leftover tables can take, before the run and after it.
+    private static readonly TimeSpan LeftoverCleanupTimeout = TimeSpan.FromMinutes(2);
 
     private static ClickHouseContainer container;
     private static TcpConnectionFactory factory;
@@ -158,16 +168,152 @@ public sealed class TcpServerFixture
         // One factory for the whole run, disposed last. It owns the TLS configuration, so a per-connection
         // factory would release the certificate authorities while later connections still need them.
         factory = new TcpConnectionFactory(serverOptions);
+
+        if (IsCloud)
+        {
+            await TryDropLeftoverTablesAsync("before the run");
+        }
     }
 
     [OneTimeTearDown]
     public async Task StopAsync()
     {
+        if (IsCloud && factory is not null)
+        {
+            await TryDropLeftoverTablesAsync("after the run");
+        }
+
         factory?.Dispose();
 
         if (container is not null)
         {
             await container.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// Drops the tables of the suite that an earlier run left in the current database. A test drops its own
+    /// tables in a <c>finally</c> block, but a connection that broke during the test cannot run that statement.
+    /// On a Cloud service that every run shares, such a table stays until someone drops it. It then fails the
+    /// HTTP suite: <c>GetSchema("Columns")</c> reads the columns of every table, and the HTTP client cannot parse
+    /// a column type such as <c>IntervalDay</c>.
+    /// </summary>
+    /// <remarks>
+    /// Only a name of the form <c>tcp_&lt;area&gt;_&lt;32 hex digits&gt;</c> is dropped. Call this only when no other
+    /// run of the suite uses the server. The Cloud job has the concurrency group <c>tests-cloud-tcp</c>, so that
+    /// one run at a time uses the Cloud service.
+    /// </remarks>
+    /// <param name="prefix">Only a table whose name starts with this text is dropped. The default covers the whole
+    /// suite. A test of this method passes a prefix of its own, so that it does not drop the tables of other tests.</param>
+    /// <param name="cancellationToken">A token to observe for cancellation.</param>
+    /// <returns>The names of the tables that were dropped.</returns>
+    /// <exception cref="AggregateException">Some tables could not be dropped. The others were dropped.</exception>
+    internal static async Task<IReadOnlyList<string>> DropLeftoverTablesAsync(
+        string prefix = "tcp_",
+        CancellationToken cancellationToken = default)
+    {
+        await using var client = CreateClient();
+        var options = new ClickHouseTcpQueryOptions
+        {
+            Parameters = new ClickHouseTcpParameterCollection { { "prefix", prefix } },
+        };
+
+        var leftovers = new List<string>();
+        await foreach (object[] row in client.QueryAsync(
+            "SELECT name FROM system.tables WHERE database = currentDatabase() AND startsWith(name, {prefix:String})",
+            options,
+            cancellationToken))
+        {
+            var name = (string)row[0];
+            if (SuiteTableName.IsMatch(name))
+            {
+                leftovers.Add(name);
+            }
+        }
+
+        var dropped = new List<string>();
+        var failures = await DropEachAsync(client, leftovers, dropped, cancellationToken);
+        if (failures.Count > 0)
+        {
+            throw new AggregateException(
+                $"Could not drop {failures.Count} of {leftovers.Count} leftover tables: {string.Join(", ", failures.Select(failure => failure.Table))}.",
+                failures.Select(failure => failure.Error));
+        }
+
+        return dropped;
+    }
+
+    /// <summary>
+    /// Drops tables on a connection of its own, and does not throw when a DROP fails. Use it in the
+    /// <c>finally</c> block of a test that has more than one table, or a connection that can break. A DROP on
+    /// the test's own connection then fails, and it must neither skip the next table nor hide the result of the
+    /// test. This method writes each failure to <c>TestContext.Progress</c>. On Cloud, the sweep of
+    /// <see cref="DropLeftoverTablesAsync"/> drops the table later.
+    /// </summary>
+    /// <param name="tables">The names of the tables, without a database. A table that does not exist is skipped.</param>
+    internal static async Task DropTablesAsync(params string[] tables)
+    {
+        await using var client = CreateClient();
+        foreach ((string table, Exception error) in await DropEachAsync(client, tables, dropped: null, CancellationToken.None))
+        {
+            TestContext.Progress.WriteLine($"Could not drop the test table {table}: {error.Message}");
+        }
+    }
+
+    /// <summary>Drops each table, also when the DROP of an earlier one fails.</summary>
+    /// <param name="client">The client to drop with.</param>
+    /// <param name="tables">The names of the tables.</param>
+    /// <param name="dropped">Receives the name of each table that was dropped, or null when the caller does not need them.</param>
+    /// <param name="cancellationToken">A token to observe for cancellation. It stops the work.</param>
+    /// <returns>The tables whose DROP failed, with their exceptions.</returns>
+    private static async Task<List<(string Table, Exception Error)>> DropEachAsync(
+        ClickHouseTcpClient client,
+        IEnumerable<string> tables,
+        ICollection<string> dropped,
+        CancellationToken cancellationToken)
+    {
+        var failures = new List<(string Table, Exception Error)>();
+        foreach (string table in tables)
+        {
+            try
+            {
+                await client.ExecuteAsync($"DROP TABLE IF EXISTS `{table}`", cancellationToken: cancellationToken);
+                dropped?.Add(table);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                failures.Add((table, exception));
+            }
+        }
+
+        return failures;
+    }
+
+    /// <summary>
+    /// Drops the leftover tables of an earlier run, and reports a failure instead of throwing it. A failed
+    /// cleanup must not fail the whole run. When the service is down, the tests fail and show the real problem.
+    /// The cleanup also stops after <see cref="LeftoverCleanupTimeout"/>, so that a service that does not answer
+    /// cannot hold the run until its job limit.
+    /// </summary>
+    /// <param name="moment">Where the call stands in the run, for the report.</param>
+    private static async Task TryDropLeftoverTablesAsync(string moment)
+    {
+        using var timeout = new CancellationTokenSource(LeftoverCleanupTimeout);
+        try
+        {
+            IReadOnlyList<string> dropped = await DropLeftoverTablesAsync(cancellationToken: timeout.Token);
+            if (dropped.Count > 0)
+            {
+                TestContext.Progress.WriteLine($"Dropped {dropped.Count} leftover test tables {moment}: {string.Join(", ", dropped)}");
+            }
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            TestContext.Progress.WriteLine($"Stopped dropping the leftover test tables {moment} after {LeftoverCleanupTimeout.TotalMinutes} minutes.");
+        }
+        catch (Exception exception)
+        {
+            TestContext.Progress.WriteLine($"Could not drop the leftover test tables {moment}: {exception.Message}");
         }
     }
 

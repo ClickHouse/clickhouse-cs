@@ -91,8 +91,7 @@ public class ClickHouseTcpConnectionInsertIntegrationTests
         }
         finally
         {
-            await ExecuteAsync(source, $"DROP TABLE IF EXISTS {seedTable}");
-            await ExecuteAsync(sink, $"DROP TABLE IF EXISTS {denseTable}");
+            await TcpServerFixture.DropTablesAsync(seedTable, denseTable);
         }
     }
 
@@ -563,10 +562,7 @@ public class ClickHouseTcpConnectionInsertIntegrationTests
         }
         finally
         {
-            // Use a separate cleanup connection because failed writes terminate theirs.
-            await using ClickHouseTcpConnection cleanup = await TcpServerFixture.ConnectAsync(None);
-            await ExecuteAsync(cleanup, $"DROP TABLE IF EXISTS {source}");
-            await ExecuteAsync(cleanup, $"DROP TABLE IF EXISTS {target}");
+            await TcpServerFixture.DropTablesAsync(source, target);
         }
     }
 
@@ -613,10 +609,7 @@ public class ClickHouseTcpConnectionInsertIntegrationTests
         }
         finally
         {
-            // Use a separate cleanup connection because failed writes terminate theirs.
-            await using ClickHouseTcpConnection cleanup = await TcpServerFixture.ConnectAsync(None);
-            await ExecuteAsync(cleanup, $"DROP TABLE IF EXISTS {source}");
-            await ExecuteAsync(cleanup, $"DROP TABLE IF EXISTS {target}");
+            await TcpServerFixture.DropTablesAsync(source, target);
         }
     }
 
