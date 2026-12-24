@@ -244,16 +244,17 @@ public sealed class TcpServerFixture
     }
 
     /// <summary>
-    /// Drops tables on a connection of its own, and never throws. Use it in the <c>finally</c> block of a test
-    /// that has more than one table, or a connection that can break. A DROP on such a connection fails, and a
-    /// failed DROP must neither skip the next table nor hide the result of the test. A table that this cannot
-    /// drop is reported. On Cloud, the sweep of <see cref="DropLeftoverTablesAsync"/> drops it later.
+    /// Drops tables on a connection of its own, and does not throw when a DROP fails. Use it in the
+    /// <c>finally</c> block of a test that has more than one table, or a connection that can break. A DROP on
+    /// the test's own connection then fails, and it must neither skip the next table nor hide the result of the
+    /// test. This method writes each failure to <c>TestContext.Progress</c>. On Cloud, the sweep of
+    /// <see cref="DropLeftoverTablesAsync"/> drops the table later.
     /// </summary>
-    /// <param name="tables">The names of the tables, as the tests build them. A table that does not exist is skipped.</param>
+    /// <param name="tables">The names of the tables, without a database. A table that does not exist is skipped.</param>
     internal static async Task DropTablesAsync(params string[] tables)
     {
         await using var client = CreateClient();
-        foreach ((string table, Exception error) in await DropEachAsync(client, tables, new List<string>(), CancellationToken.None))
+        foreach ((string table, Exception error) in await DropEachAsync(client, tables, dropped: null, CancellationToken.None))
         {
             TestContext.Progress.WriteLine($"Could not drop the test table {table}: {error.Message}");
         }
@@ -262,7 +263,7 @@ public sealed class TcpServerFixture
     /// <summary>Drops each table, also when the DROP of an earlier one fails.</summary>
     /// <param name="client">The client to drop with.</param>
     /// <param name="tables">The names of the tables.</param>
-    /// <param name="dropped">Receives the name of each table that was dropped.</param>
+    /// <param name="dropped">Receives the name of each table that was dropped, or null when the caller does not need them.</param>
     /// <param name="cancellationToken">A token to observe for cancellation. It stops the work.</param>
     /// <returns>The tables whose DROP failed, with their exceptions.</returns>
     private static async Task<List<(string Table, Exception Error)>> DropEachAsync(
@@ -277,7 +278,7 @@ public sealed class TcpServerFixture
             try
             {
                 await client.ExecuteAsync($"DROP TABLE IF EXISTS `{table}`", cancellationToken: cancellationToken);
-                dropped.Add(table);
+                dropped?.Add(table);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
