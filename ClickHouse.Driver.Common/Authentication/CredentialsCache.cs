@@ -53,8 +53,6 @@ internal sealed class CredentialsCache : IDisposable
     // All the fields below are guarded by `gate`.
     private ClickHouseCredentials cached;
     private DateTimeOffset cachedAt;
-    private ClickHouseCredentials lastFetched;
-    private ClickHouseCredentials lastRejected;
     private Task<ClickHouseCredentials> refresh;
     private int refreshStartedAtRejection;
     private int rejections;
@@ -171,10 +169,9 @@ internal sealed class CredentialsCache : IDisposable
     /// and the cache drops <paramref name="rejected"/> if it holds them.
     /// </summary>
     /// <remarks>
-    /// Many requests can fail with the same credentials: those that used the cache, and those that waited
-    /// for one provider call. They cause one refresh. Credentials with a known expiry are ignored when a newer
-    /// provider call replaced them. Credentials without one are not cached, so a newer call does not show that
-    /// they are replaced: they are ignored only when they are the last rejected ones.
+    /// Many requests can fail at the same time, with the credentials of one or more provider calls. They cause one
+    /// refresh. A rejection is ignored when the cache holds newer credentials, and when another rejection came
+    /// after the provider call that returned <paramref name="rejected"/>: the refresh for that one covers it.
     /// </remarks>
     internal void Invalidate(ClickHouseCredentials rejected)
     {
@@ -185,23 +182,13 @@ internal sealed class CredentialsCache : IDisposable
 
         lock (gate)
         {
-            var isLast = ReferenceEquals(rejected, lastFetched);
-            if (!isLast && (rejected.EffectiveExpiresAt is not null || ReferenceEquals(rejected, lastRejected)))
+            var isReplaced = cached is not null && !ReferenceEquals(cached, rejected);
+            if (isReplaced || rejected.RejectionsAtFetch != rejections)
             {
                 return;
             }
 
-            lastRejected = rejected;
-            if (isLast)
-            {
-                lastFetched = null;
-            }
-
-            if (ReferenceEquals(cached, rejected))
-            {
-                cached = null;
-            }
-
+            cached = null;
             nextReason = ClickHouseCredentialsRefreshReason.Rejected;
             rejections++;
         }
@@ -275,6 +262,7 @@ internal sealed class CredentialsCache : IDisposable
         try
         {
             credentials = await provider.GetCredentialsAsync(new ClickHouseCredentialsRequest(run.Reason), disposal.Token).ConfigureAwait(false);
+            credentials = credentials?.ForCache(run.StartedAtRejection);
         }
         catch (Exception ex)
         {
@@ -315,7 +303,6 @@ internal sealed class CredentialsCache : IDisposable
             // give it to the waiters of this call, but do not keep it.
             if (run.StartedAtRejection == rejections)
             {
-                lastFetched = credentials;
                 nextReason = ClickHouseCredentialsRefreshReason.Expiring;
                 if (!disposed && credentials?.EffectiveExpiresAt is not null)
                 {

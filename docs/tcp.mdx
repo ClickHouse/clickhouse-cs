@@ -324,8 +324,9 @@ sealed class IdentityProviderCredentials : IClickHouseCredentialsProvider
 With Azure.Identity, call `TokenCredential.GetTokenAsync` in `GetCredentialsAsync` and return
 `ClickHouseCredentials.CreateBearer(accessToken.Token)`. Azure.Identity keeps tokens in memory, so
 after a rejection it can return the rejected token again. When `request.Reason` is `Rejected`, create a
-new `TokenCredential` instance first: it starts with an empty cache. This does not clear the cache of
-`ManagedIdentityCredential`, which its instances share.
+new `TokenCredential` instance first: it starts with an empty cache. This does not work for a
+managed identity (`ManagedIdentityCredential`, also when `DefaultAzureCredential` uses it): all
+instances in the process share one cache.
 
 The [token refresh example](https://github.com/ClickHouse/clickhouse-cs/blob/main/examples/Tcp/Connection/Tcp_005_TokenRefresh.cs)
 does an OAuth 2.0 refresh-token grant with `HttpClient`.

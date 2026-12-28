@@ -405,31 +405,71 @@ public class CredentialsCacheTests
         });
     }
 
-    // Parallel callers share one provider call, and so one instance, also when the expiry is not known.
-    [Test]
-    public async Task Invalidate_ParallelRejectionsOfOneSharedPassword_CauseOneRefresh()
+    // Requests in flight hold the credentials of several provider calls when the expiry is not known.
+    [TestCase(new[] { 0, 0, 0, 0 }, TestName = "Invalidate_ParallelRejectionsOfOneProviderCall_CauseOneRefresh")]
+    [TestCase(new[] { 0, 0, 1, 1 }, TestName = "Invalidate_ParallelRejectionsOfTwoProviderCalls_CauseOneRefresh")]
+    [TestCase(new[] { 0, 1, 0, 1 }, TestName = "Invalidate_AlternatingRejectionsOfTwoProviderCalls_CauseOneRefresh")]
+    public async Task Invalidate_PasswordRotates_CausesOneRefresh(int[] rejectionOrder)
     {
-        var gates = Enumerable.Range(0, 12).Select(_ => new TaskCompletionSource<ClickHouseCredentials>(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
-        var provider = new FakeProvider { Next = (n, _) => gates[n - 1].Task };
+        var provider = new FakeProvider { Next = (n, _) => Task.FromResult(ClickHouseCredentials.CreateBasic("user", n <= 2 ? "old" : "new")) };
         using var cache = CreateCache(provider);
-        var first = Enumerable.Range(0, 10).Select(_ => cache.GetAsync(CancellationToken.None).AsTask()).ToArray();
-        gates[0].SetResult(ClickHouseCredentials.CreateBasic("user", "old"));
-        var rejected = await Task.WhenAll(first);
+        var old = new[] { await cache.GetAsync(CancellationToken.None), await cache.GetAsync(CancellationToken.None) };
 
-        // Each caller reports the rejection and asks again before the next one does.
-        var second = new List<Task<ClickHouseCredentials>>();
-        foreach (var credentials in rejected)
+        // Each request reports its rejection and asks again before the next one does.
+        foreach (var index in rejectionOrder)
         {
-            cache.Invalidate(credentials);
-            second.Add(cache.GetAsync(CancellationToken.None).AsTask());
+            cache.Invalidate(old[index]);
+            await cache.GetAsync(CancellationToken.None);
         }
 
-        foreach (var gate in gates.Skip(1))
-            gate.SetResult(ClickHouseCredentials.CreateBasic("user", "new"));
-        await Task.WhenAll(second);
+        Assert.That(provider.Reasons.Count(reason => reason == ClickHouseCredentialsRefreshReason.Rejected), Is.EqualTo(1));
+    }
 
-        Assert.That(rejected.Distinct().Count(), Is.EqualTo(1), "shared instance");
-        Assert.That(provider.Calls, Is.EqualTo(2));
+    [Test]
+    public async Task Invalidate_ReplacementIsRejectedToo_CausesAnotherRefresh([Values] bool expiryKnown, [Values] bool sameInstance)
+    {
+        ClickHouseCredentials Create() => ClickHouseCredentials.CreateBearer("revoked", expiryKnown ? now.AddHours(1) : null);
+        var shared = Create();
+        var provider = new FakeProvider { Next = (_, _) => Task.FromResult(sameInstance ? shared : Create()) };
+        using var cache = CreateCache(provider);
+        var first = await cache.GetAsync(CancellationToken.None);
+
+        cache.Invalidate(first);
+        var second = await cache.GetAsync(CancellationToken.None);
+        cache.Invalidate(first);
+        cache.Invalidate(second);
+        await cache.GetAsync(CancellationToken.None);
+
+        Assert.That(provider.Reasons, Is.EqualTo(new[]
+        {
+            ClickHouseCredentialsRefreshReason.Initial,
+            ClickHouseCredentialsRefreshReason.Rejected,
+            ClickHouseCredentialsRefreshReason.Rejected,
+        }));
+    }
+
+    [Test]
+    public async Task Invalidate_TokenThatABackgroundRefreshReplaced_KeepsTheNewToken()
+    {
+        var provider = new FakeProvider { Next = (n, _) => Task.FromResult(Bearer(n, TimeSpan.FromHours(1))) };
+        using var cache = CreateCache(provider);
+        var replaced = await cache.GetAsync(CancellationToken.None);
+        now = replaced.EffectiveExpiresAt.Value - TimeSpan.FromSeconds(30);
+        cache.RefreshIfExpiring();
+        Assert.That(() => cache.GetAsync(CancellationToken.None).AsTask().Result.BearerToken, Is.EqualTo("token-2").After(10_000, 10));
+        var current = await cache.GetAsync(CancellationToken.None);
+
+        cache.Invalidate(replaced);
+        Assert.That(await cache.GetAsync(CancellationToken.None), Is.SameAs(current));
+
+        cache.Invalidate(current);
+        await cache.GetAsync(CancellationToken.None);
+        Assert.That(provider.Reasons, Is.EqualTo(new[]
+        {
+            ClickHouseCredentialsRefreshReason.Initial,
+            ClickHouseCredentialsRefreshReason.Expiring,
+            ClickHouseCredentialsRefreshReason.Rejected,
+        }));
     }
 
     [Test]
@@ -545,12 +585,12 @@ public class CredentialsCacheTests
             return Bearer(n, TimeSpan.FromHours(1));
         };
         using var cache = CreateCache(provider);
-        await cache.GetAsync(CancellationToken.None);
+        var rejected = await cache.GetAsync(CancellationToken.None);
         now = first.EffectiveExpiresAt.Value - TimeSpan.FromSeconds(30);
         await cache.GetAsync(CancellationToken.None); // starts the background refresh (call 2)
         await refreshStarted.Task.WaitAsync(Timeout);
 
-        cache.Invalidate(first);
+        cache.Invalidate(rejected);
         release.SetResult(true);
         await refreshReturned.Task.WaitAsync(Timeout);
         await Task.Delay(100); // let call 2 finish
@@ -558,7 +598,7 @@ public class CredentialsCacheTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(current, Is.Not.SameAs(first));
+            Assert.That(current.BearerToken, Is.EqualTo("token-3"));
             Assert.That(provider.Reasons.Last(), Is.EqualTo(ClickHouseCredentialsRefreshReason.Rejected));
         });
     }

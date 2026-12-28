@@ -23,6 +23,16 @@ public sealed class ClickHouseCredentials
         EffectiveExpiresAt = expiresAt ?? (bearerToken is null ? null : JwtExpiry.TryRead(bearerToken));
     }
 
+    private ClickHouseCredentials(ClickHouseCredentials source, int rejectionsAtFetch)
+    {
+        Username = source.Username;
+        Password = source.Password;
+        BearerToken = source.BearerToken;
+        ExpiresAt = source.ExpiresAt;
+        EffectiveExpiresAt = source.EffectiveExpiresAt;
+        RejectionsAtFetch = rejectionsAtFetch;
+    }
+
     /// <summary>
     /// Gets the username, or <see langword="null"/> for a bearer token.
     /// </summary>
@@ -50,6 +60,12 @@ public sealed class ClickHouseCredentials
     /// bearer token, else <see langword="null"/> (unknown).
     /// </summary>
     internal DateTimeOffset? EffectiveExpiresAt { get; }
+
+    /// <summary>
+    /// Gets the number of rejections that the <see cref="CredentialsCache"/> had counted when it called the
+    /// provider for these credentials.
+    /// </summary>
+    internal int RejectionsAtFetch { get; }
 
     internal bool IsBearer => BearerToken is not null;
 
@@ -85,6 +101,12 @@ public sealed class ClickHouseCredentials
 
         return new ClickHouseCredentials(username: null, password: null, token, expiresAt);
     }
+
+    /// <summary>
+    /// Copies the credentials for one <see cref="CredentialsCache"/>. A provider can return the same instance
+    /// again, and to several clients.
+    /// </summary>
+    internal ClickHouseCredentials ForCache(int rejectionsAtFetch) => new(this, rejectionsAtFetch);
 
     /// <inheritdoc />
     public override string ToString()
