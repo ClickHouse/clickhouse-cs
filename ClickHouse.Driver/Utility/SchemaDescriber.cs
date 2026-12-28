@@ -128,7 +128,19 @@ internal static class SchemaDescriber
 
         foreach (var row in result.Rows.Cast<DataRow>())
         {
-            var clickHouseType = TypeConverter.ParseClickHouseType((string)row["ProviderType"], connection.ClickHouseClient.TypeSettings);
+            ClickHouseType clickHouseType;
+            try
+            {
+                clickHouseType = TypeConverter.ParseClickHouseType((string)row["ProviderType"], connection.ClickHouseClient.TypeSettings);
+            }
+            catch (ArgumentException)
+            {
+                // The server can have types that this client does not support. Such a column keeps the
+                // type name from the server, so that the other columns can still be described.
+                row["DataType"] = nameof(Object);
+                continue;
+            }
+
             row["ProviderType"] = clickHouseType.ToString();
             // TODO: this should return actual framework type like other implementations do
             row["DataType"] = clickHouseType.FrameworkType.ToString().Replace("System.", string.Empty);
