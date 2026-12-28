@@ -54,6 +54,7 @@ internal sealed class CredentialsCache : IDisposable
     private ClickHouseCredentials cached;
     private DateTimeOffset cachedAt;
     private ClickHouseCredentials lastFetched;
+    private ClickHouseCredentials lastRejected;
     private Task<ClickHouseCredentials> refresh;
     private int refreshStartedAtRejection;
     private int rejections;
@@ -170,9 +171,10 @@ internal sealed class CredentialsCache : IDisposable
     /// and the cache drops <paramref name="rejected"/> if it holds them.
     /// </summary>
     /// <remarks>
-    /// Cached credentials (those with a known expiry) that a newer provider call already replaced are
-    /// ignored, so many requests that fail with the same cached credentials cause one refresh. Credentials
-    /// without a known expiry are new for each request, so each rejection of them counts.
+    /// Many requests can fail with the same credentials: those that used the cache, and those that waited
+    /// for one provider call. They cause one refresh. Credentials with a known expiry are ignored when a newer
+    /// provider call replaced them. Credentials without one are not cached, so a newer call does not show that
+    /// they are replaced: they are ignored only when they are the last rejected ones.
     /// </remarks>
     internal void Invalidate(ClickHouseCredentials rejected)
     {
@@ -184,11 +186,12 @@ internal sealed class CredentialsCache : IDisposable
         lock (gate)
         {
             var isLast = ReferenceEquals(rejected, lastFetched);
-            if (!isLast && rejected.EffectiveExpiresAt is not null)
+            if (!isLast && (rejected.EffectiveExpiresAt is not null || ReferenceEquals(rejected, lastRejected)))
             {
                 return;
             }
 
+            lastRejected = rejected;
             if (isLast)
             {
                 lastFetched = null;

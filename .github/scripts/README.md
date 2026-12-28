@@ -11,8 +11,7 @@ Each job signs two new tokens for each run with `jwt.cs`: a valid one in the
 `CLICKHOUSE_CLOUD_JWT` environment variable, and one that expired 5 minutes ago (`--expired`) in
 `CLICKHOUSE_CLOUD_JWT_EXPIRED`. The token refresh tests give the expired token first, and check that
 the client asks its credentials provider again after the rejection. If the `JWT_PKEY` secret is not
-set, the job shows a warning and the JWT tests are skipped. A TCP run that the `tests:run-cloud`
-label starts does not get `JWT_PKEY`, so its JWT tests are skipped.
+set, the job shows a warning and the JWT tests are skipped.
 
 The parts:
 

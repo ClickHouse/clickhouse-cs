@@ -405,6 +405,33 @@ public class CredentialsCacheTests
         });
     }
 
+    // Parallel callers share one provider call, and so one instance, also when the expiry is not known.
+    [Test]
+    public async Task Invalidate_ParallelRejectionsOfOneSharedPassword_CauseOneRefresh()
+    {
+        var gates = Enumerable.Range(0, 12).Select(_ => new TaskCompletionSource<ClickHouseCredentials>(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        var provider = new FakeProvider { Next = (n, _) => gates[n - 1].Task };
+        using var cache = CreateCache(provider);
+        var first = Enumerable.Range(0, 10).Select(_ => cache.GetAsync(CancellationToken.None).AsTask()).ToArray();
+        gates[0].SetResult(ClickHouseCredentials.CreateBasic("user", "old"));
+        var rejected = await Task.WhenAll(first);
+
+        // Each caller reports the rejection and asks again before the next one does.
+        var second = new List<Task<ClickHouseCredentials>>();
+        foreach (var credentials in rejected)
+        {
+            cache.Invalidate(credentials);
+            second.Add(cache.GetAsync(CancellationToken.None).AsTask());
+        }
+
+        foreach (var gate in gates.Skip(1))
+            gate.SetResult(ClickHouseCredentials.CreateBasic("user", "new"));
+        await Task.WhenAll(second);
+
+        Assert.That(rejected.Distinct().Count(), Is.EqualTo(1), "shared instance");
+        Assert.That(provider.Calls, Is.EqualTo(2));
+    }
+
     [Test]
     public async Task Invalidate_CredentialsWithoutExpiry_NextCallAsksWithReasonRejected()
     {

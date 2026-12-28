@@ -20,8 +20,7 @@ on:
         required: true
       CLICKHOUSE_CLOUD_PASSWORD:
         required: true
-      # Without it, the Sign JWT step shows a warning and the JWT tests are skipped. tests-cloud-label.yml does not
-      # pass it.
+      # Without it, the Sign JWT step shows a warning and the JWT tests are skipped.
       JWT_PKEY:
         required: false
 
