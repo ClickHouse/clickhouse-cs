@@ -1,0 +1,71 @@
+name: Cloud Tests by label
+
+# Runs tests-cloud.yml and tests-cloud-tcp.yml on a pull request from this repository when a maintainer adds the
+# tests:run-cloud label. The two suites use one ClickHouse Cloud service, so cloud-tcp runs after cloud. The run
+# removes the label when it ends, so to run the tests again, add the label again.
+on:
+  pull_request:
+    types: [labeled]
+    branches: [main, tcp-client, "tcp/**"]
+
+permissions: {}
+
+jobs:
+  cloud:
+    name: Cloud
+    if: >-
+      github.triggering_actor != 'dependabot[bot]' &&
+      github.event.label.name == 'tests:run-cloud' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: $/.github/workflows/tests-cloud.yml
+    permissions:
+      contents: read
+    secrets:
+      CLICKHOUSE_CLOUD_HOST: ${{ secrets.CLICKHOUSE_CLOUD_HOST }}
+      CLICKHOUSE_CLOUD_USER: ${{ secrets.CLICKHOUSE_CLOUD_USER }}
+      CLICKHOUSE_CLOUD_PASSWORD: ${{ secrets.CLICKHOUSE_CLOUD_PASSWORD }}
+      JWT_PKEY: ${{ secrets.JWT_PKEY }}
+    with:
+      # The merge commit of the label event. Without it, the checkout uses github.ref (refs/pull/<N>/merge),
+      # which moves when the branch or its base gets a new commit while a job waits for the Cloud service.
+      ref: ${{ github.sha }}
+
+  cloud-tcp:
+    name: Cloud (TCP)
+    needs: cloud
+    # always(): the TCP suite runs also when the HTTP suite fails.
+    if: >-
+      always() &&
+      github.triggering_actor != 'dependabot[bot]' &&
+      github.event.label.name == 'tests:run-cloud' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: $/.github/workflows/tests-cloud-tcp.yml
+    permissions:
+      contents: read
+    secrets:
+      CLICKHOUSE_CLOUD_HOST: ${{ secrets.CLICKHOUSE_CLOUD_HOST }}
+      CLICKHOUSE_CLOUD_USER: ${{ secrets.CLICKHOUSE_CLOUD_USER }}
+      CLICKHOUSE_CLOUD_PASSWORD: ${{ secrets.CLICKHOUSE_CLOUD_PASSWORD }}
+    with:
+      # The same commit as the cloud job.
+      ref: ${{ github.sha }}
+
+  remove-label:
+    name: Remove the tests:run-cloud label
+    needs: [cloud, cloud-tcp]
+    if: >-
+      always() &&
+      github.event.label.name == 'tests:run-cloud' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # A separate job, so that the pull request code in the test jobs never gets a token that can write.
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Remove the label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api -X DELETE "repos/$REPO/issues/$NUMBER/labels/tests%3Arun-cloud" || true

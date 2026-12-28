@@ -52,6 +52,9 @@ on:
         description: "Branch, tag, or commit SHA to run on"
         required: false
         type: string
+  # Every night on main, one hour after tests.yml (see there for why).
+  schedule:
+    - cron: "23 1 * * *"
 
 permissions:
   contents: read
@@ -133,20 +136,14 @@ jobs:
 
   cloud-tcp:
     name: Cloud (TCP)
-    # On a pull request only when its branch is in this repository, which needs write access to push. Dependabot
-    # pull requests do not get the Actions secrets. A fork gets a run from the tests:run-cloud label
-    # (tests-cloud-tcp-label.yml).
-    if: >-
-      github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'pull_request'
-          && github.event.pull_request.head.repo.full_name == github.repository
-          && github.event.pull_request.user.login != 'dependabot[bot]')
+    # On pull requests, tests-cloud-label.yml runs this suite when the tests:run-cloud label is added.
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     uses: $/.github/workflows/tests-cloud-tcp.yml
     secrets:
       CLICKHOUSE_CLOUD_HOST: ${{ secrets.CLICKHOUSE_CLOUD_HOST }}
       CLICKHOUSE_CLOUD_USER: ${{ secrets.CLICKHOUSE_CLOUD_USER }}
       CLICKHOUSE_CLOUD_PASSWORD: ${{ secrets.CLICKHOUSE_CLOUD_PASSWORD }}
-      # Signs the tokens of the JWT tests. tests-cloud-tcp-label.yml does not pass it: a fork's code never gets it.
+      # Signs the tokens of the JWT tests. tests-cloud-label.yml does not pass it to this suite.
       JWT_PKEY: ${{ secrets.JWT_PKEY }}
     with:
       ref: ${{ inputs.ref }}

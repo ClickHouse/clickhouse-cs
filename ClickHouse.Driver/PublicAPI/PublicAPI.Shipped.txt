@@ -597,3 +597,11 @@ ClickHouse.Driver.InsertQueryPlacement.Body = 0 -> ClickHouse.Driver.InsertQuery
 ClickHouse.Driver.InsertQueryPlacement.Url = 1 -> ClickHouse.Driver.InsertQueryPlacement
 ClickHouse.Driver.Copy.ClickHouseBulkCopySerializationException.ClickHouseBulkCopySerializationException(int rowIndex, object[] row, System.Exception innerException) -> void
 ClickHouse.Driver.Copy.ClickHouseBulkCopySerializationException.RowIndex.get -> int
+ClickHouse.Driver.JsonNullPathMode
+ClickHouse.Driver.JsonNullPathMode.Include = 0 -> ClickHouse.Driver.JsonNullPathMode
+ClickHouse.Driver.JsonNullPathMode.Omit = 1 -> ClickHouse.Driver.JsonNullPathMode
+ClickHouse.Driver.ADO.ClickHouseClientSettings.JsonNullPathMode.get -> ClickHouse.Driver.JsonNullPathMode
+ClickHouse.Driver.ADO.ClickHouseClientSettings.JsonNullPathMode.init -> void
+ClickHouse.Driver.ADO.ClickHouseConnectionStringBuilder.JsonNullPathMode.get -> ClickHouse.Driver.JsonNullPathMode
+ClickHouse.Driver.ADO.ClickHouseConnectionStringBuilder.JsonNullPathMode.set -> void
+const ClickHouse.Driver.ADO.ClickHouseDefaults.JsonNullPathMode = ClickHouse.Driver.JsonNullPathMode.Include -> ClickHouse.Driver.JsonNullPathMode

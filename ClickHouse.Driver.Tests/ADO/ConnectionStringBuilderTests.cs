@@ -152,11 +152,22 @@ public class ConnectionStringBuilderTests
     [TestCase("JsonReadMode=42", "JsonReadMode")]
     [TestCase("JsonWriteMode=xyz", "JsonWriteMode")]
     [TestCase("MapReadMode=nonsense", "MapReadMode")]
+    [TestCase("JsonNullPathMode=drop", "JsonNullPathMode")]
     public void ConnectionStringBuilder_UnparseableValue_ShouldThrowNamingTheKey(string pair, string key)
     {
         var ex = Assert.Throws<ArgumentException>(() => new ClickHouseClient($"Host=localhost;{pair}"));
 
         Assert.That(ex.Message, Does.Contain($"'{key}'"));
+    }
+
+    [Test]
+    public void ConnectionStringBuilder_JsonNullPathMode_ShouldReadAndWriteTheKey()
+    {
+        Assert.That(new ClickHouseConnectionStringBuilder("Host=localhost").JsonNullPathMode, Is.EqualTo(JsonNullPathMode.Include));
+        Assert.That(new ClickHouseConnectionStringBuilder("Host=localhost;JsonNullPathMode=Omit").JsonNullPathMode, Is.EqualTo(JsonNullPathMode.Omit));
+
+        var settings = new ClickHouseClientSettings("Host=localhost") { JsonNullPathMode = JsonNullPathMode.Omit };
+        Assert.That(ClickHouseConnectionStringBuilder.FromSettings(settings).ToSettings().JsonNullPathMode, Is.EqualTo(JsonNullPathMode.Omit));
     }
 
     [Test]
