@@ -123,10 +123,9 @@ internal sealed class TcpConnectionFactory : IConnectionFactory
                     }
                 }
 
-                // A provider that returned null selected the static credentials, which the pool does not track.
-                if (used is not null)
+                if (used?.EffectiveExpiresAt is { } expiresAt)
                 {
-                    connection.Credentials = new ConnectionCredentials(credentials, used);
+                    connection.CredentialsExpiry = new CredentialsExpiry(credentials, expiresAt);
                 }
             }
 

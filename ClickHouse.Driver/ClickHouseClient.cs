@@ -1223,14 +1223,16 @@ public sealed class ClickHouseClient : IClickHouseClient
         => new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}")));
 
     /// <summary>
-    /// Invalidates <paramref name="credentials"/> from the provider when the server rejected them
-    /// (<see cref="CredentialsCache.IsRejection"/>): the code in the <c>X-ClickHouse-Exception-Code</c> header
-    /// or, when there is no such header, in the error body. The next request gets new credentials.
+    /// Invalidates <paramref name="credentials"/> from the provider when the server rejected them, so that the next
+    /// request gets new ones. The server then answers with a login error (<see cref="CredentialsCache.IsRejection"/>)
+    /// and without an <c>X-ClickHouse-Query-Id</c> header. It sets that header for every query that it starts, also
+    /// one that fails: with it, a login error comes from another server that the query uses, for example in
+    /// <c>remote()</c>, and new credentials do not help.
     /// </summary>
     private void InvalidateIfRejected(HttpResponseMessage response, ClickHouseServerException error, ClickHouseCredentials credentials)
     {
         var code = TryGetExceptionCodeHeader(response) ?? error.ErrorCode;
-        if (!CredentialsCache.IsRejection(code))
+        if (!CredentialsCache.IsRejection(code) || response.Headers.Contains(QueryResult.QueryIdHeader))
         {
             return;
         }
@@ -1312,9 +1314,7 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// </summary>
     /// <param name="credentials">
     /// The credentials from the provider that the request carried, or <see langword="null"/>. When the server
-    /// rejected them, they are invalidated before the server error is thrown. The request is not sent again:
-    /// the server can reject credentials after the query has written data (for example a materialized view
-    /// that reads from <c>remote()</c>), so a resend can write the data twice.
+    /// rejected them, they are invalidated before the server error is thrown. The request is not sent again.
     /// </param>
     private async Task<HttpResponseMessage> HandleError(HttpResponseMessage response, string query, Activity activity, ClickHouseCredentials credentials = null)
     {
@@ -1329,9 +1329,7 @@ public sealed class ClickHouseClient : IClickHouseClient
 
         var ex = await CreateServerExceptionAsync(response, query, exceptionCode).ConfigureAwait(false);
 
-        // Status 200 with an exception code is an error after the start of the response. The server authenticates a
-        // request before it starts the response, so such an error is not a rejection of the request's credentials.
-        if (credentials != null && !response.IsSuccessStatusCode)
+        if (credentials != null)
         {
             InvalidateIfRejected(response, ex, credentials);
         }

@@ -71,9 +71,9 @@ public sealed class ClickHouseCredentials
     /// </summary>
     /// <param name="token">The token, as the server expects it.</param>
     /// <param name="expiresAt">
-    /// The time at which the token expires. When it is <see langword="null"/>, the client reads the
-    /// <c>exp</c> claim of a JWT (without a signature check). If the expiry is not known, the client
-    /// does not cache the token and calls the provider again for each use.
+    /// The time at which the token expires. Leave it <see langword="null"/> for a JWT: the client reads the
+    /// <c>exp</c> claim (without a signature check). If the expiry is not known, the client does not cache
+    /// the token and calls the provider again for each use.
     /// </param>
     /// <returns>The credentials.</returns>
     public static ClickHouseCredentials CreateBearer(string token, DateTimeOffset? expiresAt = null)

@@ -107,4 +107,41 @@ public class CredentialsProviderIntegrationTests
             await admin.ExecuteAsync($"DROP USER IF EXISTS {user}", cancellationToken: None);
         }
     }
+
+    [Test]
+    public async Task ExecuteScalarAsync_RemoteServerRejectsTheLoginOfTheQuery_ThrowsAndKeepsTheCredentials()
+    {
+        if (TcpServerFixture.IsCloud)
+        {
+            Assert.Ignore("A Cloud service does not accept remote() to its own local port.");
+        }
+
+        ClickHouseTcpClientOptions server = TcpServerFixture.Options();
+        var reasons = new ConcurrentQueue<ClickHouseCredentialsRefreshReason>();
+        await using var client = new ClickHouseTcpClient(server with
+        {
+            CredentialsProvider = new FuncCredentialsProvider((request, _) =>
+            {
+                reasons.Enqueue(request.Reason);
+                return new ValueTask<ClickHouseCredentials>(ClickHouseCredentials.CreateBasic(server.Username, server.Password));
+            }),
+        });
+
+        // prefer_localhost_replica = 0 makes remote() open a connection.
+        var thrown = Assert.ThrowsAsync<ClickHouseTcpServerException>(async () => await client.ExecuteScalarAsync(
+            "SELECT dummy FROM remote('localhost', system.one, 'no_such_user', 'wrong') SETTINGS prefer_localhost_replica = 0", cancellationToken: None));
+        await client.ExecuteScalarAsync("SELECT 1", cancellationToken: None);
+
+        // The error closed the connection, so the second query opened one. Its provider call has the reason of
+        // credentials without an expiry, not Rejected.
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown.Code, Is.EqualTo(ClickHouseErrorCode.AuthenticationFailed));
+            Assert.That(reasons, Is.EqualTo(new[]
+            {
+                ClickHouseCredentialsRefreshReason.Initial,
+                ClickHouseCredentialsRefreshReason.Expiring,
+            }));
+        });
+    }
 }

@@ -331,9 +331,9 @@ internal sealed class ConnectionPool : IConnectionSource
         }
 
         // The factory owns what outlives a single connection: the TLS certificate authorities and the credentials
-        // cache. Established connections do not need it (a returned one can still tell the disposed cache about
-        // rejected credentials, which is harmless), so a timed-out lease does not delay this release. A dial that ignored the
-        // shutdown token does: it is counted separately and the last such dial performs the release as it leaves.
+        // cache. A leased connection does not need them, so a timed-out lease does not delay this release. A dial
+        // that ignored the shutdown token does: it is counted separately and the last such dial performs the
+        // release as it leaves.
         RequestFactoryDisposal();
 
         // Neither the semaphore nor the shutdown source is disposed, for the same reason. Neither holds an
@@ -438,10 +438,9 @@ internal sealed class ConnectionPool : IConnectionSource
 
     /// <summary>
     /// Closes every idle connection that has expired, by lifetime, idle timeout or the expiry of its credentials,
-    /// whatever the count, then tops
-    /// the pool back up to <see cref="ClickHouseTcpClientOptions.MinPoolSize"/> in the background. Runs on the sweep
-    /// timer, and is called directly by tests. Only one sweep runs at a time: a call made while another is in
-    /// progress returns without doing anything.
+    /// whatever the count, then tops the pool back up to <see cref="ClickHouseTcpClientOptions.MinPoolSize"/> in the
+    /// background. Runs on the sweep timer, and is called directly by tests. Only one sweep runs at a time: a call
+    /// made while another is in progress returns without doing anything.
     /// </summary>
     internal void Sweep()
     {
@@ -784,6 +783,7 @@ internal sealed class ConnectionPool : IConnectionSource
             // Tested outside the lock, because closing a socket must not hold up another caller's checkout.
             if (candidate.CanBeRented(options))
             {
+                candidate.RefreshCredentialsIfExpiring();
                 return candidate;
             }
 
@@ -835,13 +835,6 @@ internal sealed class ConnectionPool : IConnectionSource
             // here, the connection having just carried an operation, but it is part of the one shared predicate
             // rather than a case this path has to remember to leave out.
             bool reusable = connection.CanBeRented(options);
-            bool rejected = connection.HasRejectedCredentials;
-            if (rejected)
-            {
-                // Before the permit is released, so a waiter woken by the release dials with new credentials. The
-                // operation that failed is not run again.
-                connection.Connection.Credentials.Reject();
-            }
 
             bool pooled = false;
             lock (gate)
@@ -865,14 +858,7 @@ internal sealed class ConnectionPool : IConnectionSource
                 // Reusable but not pooled means disposal got there first, and the drain line already reports that.
                 if (!reusable && logger is not null)
                 {
-                    if (rejected)
-                    {
-                        PoolLog.CredentialsRejected(logger, connection.UsageCount);
-                    }
-                    else
-                    {
-                        PoolLog.Discarded(logger, connection.UsageCount);
-                    }
+                    PoolLog.Discarded(logger, connection.UsageCount);
                 }
 
                 connection.Close();

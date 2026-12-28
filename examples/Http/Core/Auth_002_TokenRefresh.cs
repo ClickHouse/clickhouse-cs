@@ -108,8 +108,6 @@ public static class TokenRefresh
 
             tokenRequest.Content = new FormUrlEncodedContent(form);
 
-            // expires_in counts from the response; take the time before the request, so the expiry is not late.
-            var requestedAt = DateTimeOffset.UtcNow;
             using var response = await _http.SendAsync(tokenRequest, cancellationToken);
             response.EnsureSuccessStatusCode();
             var token = await response.Content.ReadFromJsonAsync<TokenResponse>(cancellationToken)
@@ -128,9 +126,8 @@ public static class TokenRefresh
             }
 
             // ClickHouse Cloud accepts only a JWT access token, from the identity provider of its JWT provider.
-            // expires_in is the lifetime in seconds. Without it, the client reads the exp claim of the JWT.
-            DateTimeOffset? expiresAt = token.ExpiresIn > 0 ? requestedAt.AddSeconds(token.ExpiresIn.Value) : null;
-            return ClickHouseCredentials.CreateBearer(token.AccessToken, expiresAt);
+            // The client reads the expiry from the exp claim of the JWT.
+            return ClickHouseCredentials.CreateBearer(token.AccessToken);
         }
     }
 
@@ -141,9 +138,6 @@ public static class TokenRefresh
 
         [JsonPropertyName("token_type")]
         public string? TokenType { get; set; }
-
-        [JsonPropertyName("expires_in")]
-        public int? ExpiresIn { get; set; }
 
         [JsonPropertyName("refresh_token")]
         public string? RefreshToken { get; set; }

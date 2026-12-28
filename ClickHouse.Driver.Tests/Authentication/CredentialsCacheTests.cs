@@ -332,6 +332,38 @@ public class CredentialsCacheTests
         });
     }
 
+    [TestCase(3539, 1, TestName = "RefreshIfExpiring_ExpiryMoreThan60SecondsAway_DoesNotCallTheProvider")]
+    [TestCase(3540, 2, TestName = "RefreshIfExpiring_ExpiryIn60Seconds_CallsTheProviderOnce")]
+    [TestCase(3590, 1, TestName = "RefreshIfExpiring_AlreadyExpired_LeavesTheCallToTheNextUse")]
+    public async Task RefreshIfExpiring(int secondsAfterFetch, int expectedCalls)
+    {
+        var release = new TaskCompletionSource<ClickHouseCredentials>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new FakeProvider();
+        provider.Next = (n, _) => n == 1 ? Task.FromResult(Bearer(n, TimeSpan.FromHours(1))) : release.Task;
+        using var cache = CreateCache(provider);
+        await cache.GetAsync(CancellationToken.None);
+
+        now = Start.AddSeconds(secondsAfterFetch);
+        cache.RefreshIfExpiring();
+        cache.RefreshIfExpiring();
+
+        Assert.That(() => provider.Calls, Is.EqualTo(expectedCalls).After(expectedCalls == 1 ? 200 : 10_000, 10));
+        release.SetResult(Bearer(2, TimeSpan.FromHours(1)));
+    }
+
+    [Test]
+    public void RefreshIfExpiring_NothingCachedOrDisposed_DoesNothing()
+    {
+        var provider = new FakeProvider { Next = (n, _) => Task.FromResult(Bearer(n, TimeSpan.FromHours(1))) };
+        var cache = CreateCache(provider);
+
+        cache.RefreshIfExpiring();
+        cache.Dispose();
+        cache.RefreshIfExpiring();
+
+        Assert.That(provider.Calls, Is.Zero);
+    }
+
     [Test]
     public async Task Invalidate_SameInstance_NextCallAsksWithReasonRejected()
     {

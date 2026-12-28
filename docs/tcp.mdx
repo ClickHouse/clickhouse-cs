@@ -290,10 +290,13 @@ tokens, set a `CredentialsProvider`.
 
 #### Token refresh {#jwt-token-refresh}
 
-Set `ClickHouseTcpClientOptions.CredentialsProvider` to give the client new credentials when they
-expire or when the server rejects them. It is the same interface, `IClickHouseCredentialsProvider`, as
-in the HTTP client (see [Token refresh](./http#jwt-token-refresh)): its method `GetCredentialsAsync`
-returns `ClickHouseCredentials.CreateBearer(token, expiresAt)` or
+Set `ClickHouseTcpClientOptions.CredentialsProvider` to let the client refresh its token. The client
+reads the expiry from the token, keeps it with the token, and calls the provider for a new one from
+1 minute before the token expires. Your application does not check the expiry.
+
+It is the same interface, `IClickHouseCredentialsProvider`, as in the HTTP client (see
+[Token refresh](./http#jwt-token-refresh)): its method `GetCredentialsAsync` returns
+`ClickHouseCredentials.CreateBearer(token)` or
 `ClickHouseCredentials.CreateBasic(username, password)`, or `null` to use `BearerToken` or
 `Username` and `Password` of the options. The provider has no connection string key.
 
@@ -311,24 +314,25 @@ sealed class IdentityProviderCredentials : IClickHouseCredentialsProvider
     public async ValueTask<ClickHouseCredentials> GetCredentialsAsync(
         ClickHouseCredentialsRequest request, CancellationToken cancellationToken)
     {
-        // GetTokenAsync is your code (a method of this class): it gets a JWT and its expiry from your identity provider.
-        // request.Reason is Initial, Expiring or Rejected.
-        (string accessToken, DateTimeOffset expiresAt) = await GetTokenAsync(request.Reason, cancellationToken);
-        return ClickHouseCredentials.CreateBearer(accessToken, expiresAt);
+        // GetTokenAsync is your code (a method of this class): it gets a new JWT from your identity provider.
+        string accessToken = await GetTokenAsync(cancellationToken);
+        return ClickHouseCredentials.CreateBearer(accessToken);
     }
 }
 ```
 
 With Azure.Identity, call `TokenCredential.GetTokenAsync` in `GetCredentialsAsync` and return
-`ClickHouseCredentials.CreateBearer(accessToken.Token, accessToken.ExpiresOn)`. The
+`ClickHouseCredentials.CreateBearer(accessToken.Token)`. The
 [token refresh example](https://github.com/ClickHouse/clickhouse-cs/blob/main/examples/Tcp/Connection/Tcp_005_TokenRefresh.cs)
 does an OAuth 2.0 refresh-token grant with `HttpClient`.
 
 The client gets credentials when it opens a connection, and the connection keeps them:
 
-- **Caching.** The client caches credentials with a known expiry (`expiresAt`, else the `exp` claim
-  of a JWT) and gets new ones before they expire, with the same rules as the HTTP client. It calls
-  the provider for each new connection when the expiry is unknown. At most one call runs at a time.
+- **Refresh before the expiry.** The client reads the `exp` claim of a JWT once, when the provider
+  returns it, and caches the token. The first operation in the last 60 seconds before the expiry (or
+  in the last half of the lifetime, if that is shorter) starts a call to the provider in the
+  background. Operations use the open connections and the cached token meanwhile. When the expiry is
+  unknown, the client calls the provider for each new connection. At most one call runs at a time.
 - **Pool.** The pool closes an idle connection whose credentials expire in 10 seconds or less, when
   an operation asks for a connection and in the sweep. With a `CredentialsProvider`, the sweep runs
   also when `MaxConnectionLifetime`, `IdleTimeout` and `MinPoolSize` are all zero: every 30
@@ -339,12 +343,12 @@ The client gets credentials when it opens a connection, and the connection keeps
   query, so the second connect does not run anything twice. A second rejection fails the operation,
   and the next connection calls the provider again. Credentials from `BearerToken` or `Username`
   and `Password` get no second connect.
-- **Rejection in an operation.** When an operation fails with error 516 or 194 on a connection that
-  opened with credentials from the provider, the client closes the connection and drops those
-  credentials from the cache, if they are still there. A new connection then gets new credentials.
-  The operation is not run again: it can have written data before the error. Retry it in your code
-  only when it is safe to repeat (see [Retrying operations](#error-handling-retries)); the codes
-  are `ClickHouseErrorCode.AuthenticationFailed` and `ClickHouseErrorCode.RequiredPassword`.
+- **Error 516 or 194 in an operation.** It does not cause a refresh. The connection has already
+  authenticated, so the error is about another login, for example in `remote()`. As after every server
+  error, the client closes the connection. If the credentials did stop working, the handshake of the
+  next connection finds that. The operation is not run again: it can have written data before the
+  error. Retry it in your code only when it is safe to repeat (see
+  [Retrying operations](#error-handling-retries)).
 - **Timeout.** `DialTimeout` covers the wait for the provider, the handshake, and the second
   connect.
 - **Errors.** An exception from the provider fails the operation that needs the connection. When a

@@ -20,8 +20,8 @@ namespace ClickHouse.Driver.Tests.Authentication;
 /// How the HTTP client uses <see cref="ClickHouseClientSettings.CredentialsProvider"/>. A fake handler
 /// answers each request, so that a rejection can be set up for chosen credentials. The rejection has the
 /// shape that the server sends for wrong credentials (HTTP 403, <c>X-ClickHouse-Exception-Code: 516</c>,
-/// a <c>Code: 516</c> body; HTTP 401 and code 194 for the user <c>default</c> with HTTP Basic);
-/// <see cref="CredentialsProviderIntegrationTests"/> gets both from a real server.
+/// a <c>Code: 516</c> body; HTTP 401 and code 194 for the user <c>default</c> with HTTP Basic), without an
+/// <c>X-ClickHouse-Query-Id</c> header. <see cref="CredentialsProviderIntegrationTests"/> gets both from a real server.
 /// </summary>
 public class CredentialsProviderHttpTests
 {
@@ -197,30 +197,37 @@ public class CredentialsProviderHttpTests
         });
     }
 
-    [Test]
-    public async Task ExecuteNonQueryAsync_OtherServerErrorWithProviderToken_ThrowsAndKeepsTheCachedToken()
+    // With a query ID, the server had accepted the login of the request before the error. The integration tests get such
+    // a 516 from a real server, but only with a password, which the client does not cache.
+    [TestCase(60, false, TestName = "ExecuteNonQueryAsync_OtherServerErrorWithProviderToken_ThrowsAndKeepsTheCachedToken")]
+    [TestCase(516, true, TestName = "ExecuteNonQueryAsync_516WithQueryIdHeader_ThrowsAndKeepsTheCachedToken")]
+    [TestCase(194, true, TestName = "ExecuteNonQueryAsync_194WithQueryIdHeader_ThrowsAndKeepsTheCachedToken")]
+    public async Task ExecuteNonQueryAsync_ErrorThatIsNotARejection_ThrowsAndKeepsTheCachedToken(int code, bool queryId)
     {
         var expiresAt = DateTimeOffset.UtcNow.AddHours(1);
         var provider = new ScriptedProvider(ClickHouseCredentials.CreateBearer("token", expiresAt), ClickHouseCredentials.CreateBearer("other-token", expiresAt));
         var requests = 0;
         var (client, handler) = CreateClient(
             provider,
-            r => ++requests == 1
-                ? new HttpResponseMessage(HttpStatusCode.NotFound)
-                {
-                    Content = new StringContent("Code: 60. DB::Exception: Unknown table expression identifier 'missing'. (UNKNOWN_TABLE)"),
-                    Headers = { { "X-ClickHouse-Exception-Code", "60" } },
-                }
-                : Respond(r));
+            r =>
+            {
+                if (++requests > 1)
+                    return Respond(r);
+
+                var response = new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent($"Code: {code}. DB::Exception: failed.") };
+                response.Headers.Add("X-ClickHouse-Exception-Code", code.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                if (queryId)
+                    response.Headers.Add("X-ClickHouse-Query-Id", "b1e04729-ea15-4493-a32f-ed4e8589ebb9");
+                return response;
+            });
         using var _ = client;
 
-        var ex = Assert.ThrowsAsync<ClickHouseServerException>(() => client.ExecuteNonQueryAsync("SELECT * FROM missing"));
+        var ex = Assert.ThrowsAsync<ClickHouseServerException>(() => client.ExecuteNonQueryAsync("SELECT 1"));
         await client.ExecuteNonQueryAsync("SELECT 1");
 
         Assert.Multiple(() =>
         {
-            Assert.That(ex.ErrorCode, Is.EqualTo(60));
-            Assert.That(ex.Message, Does.Contain("UNKNOWN_TABLE"));
+            Assert.That(ex.ErrorCode, Is.EqualTo(code));
             Assert.That(Tokens(handler), Is.EqualTo(new[] { "token", "token" }));
             Assert.That(provider.Reasons, Is.EqualTo(new[] { ClickHouseCredentialsRefreshReason.Initial }));
         });

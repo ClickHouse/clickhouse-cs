@@ -9,16 +9,16 @@ namespace ClickHouse.Driver;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A client calls the provider at most once at a time. It caches credentials that have a known expiry
-/// (<see cref="ClickHouseCredentials.ExpiresAt"/>, or the <c>exp</c> claim of a JWT) and asks for new
-/// ones before they expire. It calls the provider again each time for credentials without a known
-/// expiry.
+/// The client decides when to refresh: the provider only gets new credentials. The client reads the expiry of a
+/// JWT from its <c>exp</c> claim (or takes <see cref="ClickHouseCredentials.ExpiresAt"/>), caches the credentials,
+/// and calls the provider again from one minute before they expire. Operations use the cached credentials
+/// meanwhile. At most one call runs at a time. Credentials without a known expiry are not cached: the client calls
+/// the provider each time it needs them.
 /// </para>
 /// <para>
-/// When the server rejects the credentials from the provider, the operation fails with the server error, and the
-/// next call has <see cref="ClickHouseCredentialsRefreshReason.Rejected"/>. The HTTP client does not send a request
-/// again; the native TCP client connects once more only when the server rejects the credentials in the handshake,
-/// before it sends a query.
+/// The server can also reject credentials before they expire, for example a revoked token. The next call then has
+/// <see cref="ClickHouseCredentialsRefreshReason.Rejected"/>. In the HTTP client, the rejected request fails with the
+/// server error and is not sent again. The native TCP client connects once more, because it has not sent a query yet.
 /// </para>
 /// <para>
 /// An exception from the provider goes to the operation that waits for the credentials. When the client

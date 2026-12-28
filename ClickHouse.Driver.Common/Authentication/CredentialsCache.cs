@@ -18,6 +18,12 @@ namespace ClickHouse.Driver.Authentication;
 /// background refresh starts.
 /// </para>
 /// <para>
+/// The expiry is the normal reason for a refresh. <see cref="Invalidate"/> covers credentials that stop working
+/// earlier. An error code alone does not show that: a query also fails with
+/// <see cref="AuthenticationFailedErrorCode"/> when another server rejects a login of the query, for example in
+/// <c>remote()</c>. So a client calls it only for an error that the server sent instead of a login.
+/// </para>
+/// <para>
 /// At most one provider call runs at a time, on a thread-pool thread. It gets a token that
 /// <see cref="Dispose"/> cancels; the token of a caller cancels only the wait of that caller.
 /// </para>
@@ -73,9 +79,9 @@ internal sealed class CredentialsCache : IDisposable
     }
 
     /// <summary>
-    /// Returns <see langword="true"/> when a server error with this code means that the server rejected the
-    /// credentials of the request or the connection: <see cref="AuthenticationFailedErrorCode"/> or
-    /// <see cref="RequiredPasswordErrorCode"/>. Both clients use this rule.
+    /// Returns <see langword="true"/> when the server fails a login with this error code:
+    /// <see cref="AuthenticationFailedErrorCode"/> or <see cref="RequiredPasswordErrorCode"/>. A query can fail with
+    /// the same codes after its own login succeeded, so the caller must also know that the login failed.
     /// </summary>
     internal static bool IsRejection(int errorCode)
         => errorCode is AuthenticationFailedErrorCode or RequiredPasswordErrorCode;
@@ -112,10 +118,7 @@ internal sealed class CredentialsCache : IDisposable
             if (cached is not null && !IsExpired(cached.EffectiveExpiresAt, now))
             {
                 usable = cached;
-                if (refresh is null && now >= noBackgroundRefreshBefore && IsExpiring(cached.EffectiveExpiresAt.Value, cachedAt, now))
-                {
-                    started = BeginRefreshLocked(background: true);
-                }
+                started = BeginRefreshIfExpiringLocked(now);
             }
             else
             {
@@ -130,15 +133,7 @@ internal sealed class CredentialsCache : IDisposable
             }
         }
 
-        if (started is not null)
-        {
-            // Run the provider off the caller's thread. A provider that blocks before its first await must not
-            // delay a request that has usable credentials, and must not keep a waiting caller from stopping at
-            // its cancellation token (the HTTP client) or at DialTimeout (the TCP client). A thread-pool thread
-            // also has no SynchronizationContext, so a provider that awaits without ConfigureAwait(false)
-            // cannot deadlock a caller that blocks on the operation (the synchronous ADO.NET methods).
-            _ = Task.Run(() => RunRefreshAsync(started), CancellationToken.None);
-        }
+        Run(started);
 
         if (usable is not null)
         {
@@ -147,6 +142,26 @@ internal sealed class CredentialsCache : IDisposable
 
         return new ValueTask<ClickHouseCredentials>(
             cancellationToken.CanBeCanceled ? pending.WaitAsync(cancellationToken) : pending);
+    }
+
+    /// <summary>
+    /// Starts the background refresh when the cached credentials expire soon, without a use of the credentials.
+    /// The native TCP client calls it when it reuses a connection: a pool that opens no connection does not call
+    /// <see cref="GetAsync"/>.
+    /// </summary>
+    internal void RefreshIfExpiring()
+    {
+        Refresh started = null;
+        lock (gate)
+        {
+            var now = utcNow();
+            if (!disposed && cached is not null && !IsExpired(cached.EffectiveExpiresAt, now))
+            {
+                started = BeginRefreshIfExpiringLocked(now);
+            }
+        }
+
+        Run(started);
     }
 
     /// <summary>
@@ -217,12 +232,32 @@ internal sealed class CredentialsCache : IDisposable
         return now + window >= expiry;
     }
 
+    private Refresh BeginRefreshIfExpiringLocked(DateTimeOffset now)
+        => refresh is null && now >= noBackgroundRefreshBefore && IsExpiring(cached.EffectiveExpiresAt.Value, cachedAt, now)
+            ? BeginRefreshLocked(background: true)
+            : null;
+
     private Refresh BeginRefreshLocked(bool background)
     {
         var started = new Refresh(nextReason, rejections, background, previous: refresh);
         refresh = started.Completion.Task;
         refreshStartedAtRejection = rejections;
         return started;
+    }
+
+    private void Run(Refresh started)
+    {
+        if (started is null)
+        {
+            return;
+        }
+
+        // Run the provider off the caller's thread. A provider that blocks before its first await must not
+        // delay a request that has usable credentials, and must not keep a waiting caller from stopping at
+        // its cancellation token (the HTTP client) or at DialTimeout (the TCP client). A thread-pool thread
+        // also has no SynchronizationContext, so a provider that awaits without ConfigureAwait(false)
+        // cannot deadlock a caller that blocks on the operation (the synchronous ADO.NET methods).
+        _ = Task.Run(() => RunRefreshAsync(started), CancellationToken.None);
     }
 
     private async Task RunRefreshAsync(Refresh run)

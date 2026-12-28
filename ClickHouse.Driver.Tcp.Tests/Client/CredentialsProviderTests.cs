@@ -33,8 +33,7 @@ public class CredentialsProviderTests
 
     private static readonly CancellationToken None = CancellationToken.None;
 
-    // Precedence: the provider, then BearerToken, then Username and Password. Only credentials from the provider are
-    // tracked on the connection.
+    // Precedence: the provider, then BearerToken, then Username and Password.
     private static IEnumerable<TestCaseData> HelloCases()
     {
         yield return new TestCaseData("static-token", false, null, JwtMarker, "static-token")
@@ -71,8 +70,39 @@ public class CredentialsProviderTests
         {
             Assert.That(server.Hellos, Is.EqualTo(new[] { (expectedUsername, expectedPassword) }));
             Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
-            Assert.That(connection.Credentials?.Credentials, Is.SameAs(provided));
         });
+    }
+
+    // Only an expiry that the client can act on is kept: a new connection would send a static token again.
+    [TestCase(true, true, TestName = "CreateAsync_ProviderReturnsAJwtWithAnExpClaim_KeepsTheExpiryOnTheConnection")]
+    [TestCase(true, false, TestName = "CreateAsync_ProviderReturnsATokenWithoutAnExpiry_KeepsNoExpiry")]
+    [TestCase(false, true, TestName = "CreateAsync_StaticJwtWithAnExpClaim_KeepsNoExpiry")]
+    public async Task CreateAsync_TokenExpiry_IsKeptOnlyForTheProvidersCredentials(bool fromProvider, bool hasExpiry)
+    {
+        DateTimeOffset expiry = DateTimeOffset.FromUnixTimeSeconds(1900000000);
+        string token = hasExpiry ? $"e30.{Convert.ToBase64String(Encoding.UTF8.GetBytes("{\"exp\":1900000000}")).TrimEnd('=')}.c2ln" : "opaque";
+        await using var server = new HandshakeServer(Hello);
+        ClickHouseTcpClientOptions options = Options(server) with
+        {
+            BearerToken = fromProvider ? null : token,
+            CredentialsProvider = fromProvider ? new FuncCredentialsProvider((_, _) => new(ClickHouseCredentials.CreateBearer(token))) : null,
+        };
+        using var factory = new TcpConnectionFactory(options);
+
+        using ClickHouseTcpConnection connection = await factory.CreateAsync(None);
+
+        if (fromProvider && hasExpiry)
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(connection.CredentialsExpiry.IsExpired(expiry - TimeSpan.FromSeconds(11)), Is.False);
+                Assert.That(connection.CredentialsExpiry.IsExpired(expiry - TimeSpan.FromSeconds(10)), Is.True);
+            });
+        }
+        else
+        {
+            Assert.That(connection.CredentialsExpiry, Is.Null);
+        }
     }
 
     [TestCase(AuthenticationFailed, TestName = "CreateAsync_HandshakeRejectsTheProvidersCredentialsWith516_ConnectsOnceMoreWithNewCredentials")]
@@ -100,7 +130,6 @@ public class CredentialsProviderTests
             Assert.That(server.Hellos, Is.EqualTo(new[] { (JwtMarker, "token-1"), (JwtMarker, "token-2") }));
             Assert.That(reasons, Is.EqualTo(new[] { ClickHouseCredentialsRefreshReason.Initial, ClickHouseCredentialsRefreshReason.Rejected }));
             Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
-            Assert.That(connection.Credentials.Credentials.BearerToken, Is.EqualTo("token-2"));
             Assert.That(logs.Logger(ClickHouseTcpDiagnostics.ConnectionLogCategory).WithEventId(2004), Has.Count.EqualTo(1));
         });
     }
@@ -161,7 +190,6 @@ public class CredentialsProviderTests
                 ClickHouseCredentialsRefreshReason.Rejected,
                 ClickHouseCredentialsRefreshReason.Rejected,
             }));
-            Assert.That(connection.Credentials.Credentials.BearerToken, Is.EqualTo("token-3"));
         });
     }
 
@@ -340,7 +368,7 @@ public class CredentialsProviderTests
     public async Task RentAsync_IdleConnectionWithCredentialsExpiry(int secondsLater, int expectedConnections)
     {
         var time = new ControlledTimeProvider();
-        var connections = new FakeConnectionFactory { Credentials = () => ExpiringCredentials(time, TimeSpan.FromSeconds(60)) };
+        var connections = new FakeConnectionFactory { CredentialsExpiry = () => ExpiresAfter(time, TimeSpan.FromSeconds(60)) };
         await using var pool = new ConnectionPool(new ClickHouseTcpClientOptions(), connections, time);
         await using (IConnectionLease first = await pool.RentAsync(None))
         {
@@ -360,7 +388,7 @@ public class CredentialsProviderTests
     public async Task Sweep_IdleConnectionWhoseCredentialsExpired_ClosesIt()
     {
         var time = new ControlledTimeProvider();
-        var connections = new FakeConnectionFactory { Credentials = () => ExpiringCredentials(time, TimeSpan.FromSeconds(60)) };
+        var connections = new FakeConnectionFactory { CredentialsExpiry = () => ExpiresAfter(time, TimeSpan.FromSeconds(60)) };
         await using var pool = new ConnectionPool(new ClickHouseTcpClientOptions(), connections, time);
         await using (IConnectionLease lease = await pool.RentAsync(None))
         {
@@ -393,27 +421,74 @@ public class CredentialsProviderTests
         Assert.That(pool.IdleCount, Is.EqualTo(1));
     }
 
-    [TestCase(AuthenticationFailed, true, true, 3008, TestName = "DisposeAsync_OperationFailedWith516_InvalidatesTheProvidersCredentials")]
-    [TestCase(RequiredPassword, true, true, 3008, TestName = "DisposeAsync_OperationFailedWith194_InvalidatesTheProvidersCredentials")]
-    [TestCase(60, true, false, 3002, TestName = "DisposeAsync_OperationFailedWithAnotherError_KeepsTheProvidersCredentials")]
-    [TestCase(AuthenticationFailed, false, false, 3002, TestName = "DisposeAsync_OperationFailedWith516OnStaticCredentials_OnlyDiscardsTheConnection")]
-    public async Task DisposeAsync_OperationFailedWithAServerError(int code, bool fromProvider, bool expectInvalidated, int expectedEventId)
+    // The pool opens one connection and reuses it until its token expires in 10 s, so no dial asks for a new token
+    // before that. The token expires after an hour.
+    [Test]
+    public async Task RentAsync_ReusedConnectionWhoseTokenExpiresIn60Seconds_GetsOneNewTokenInTheBackground()
     {
+        var time = new ControlledTimeProvider();
         var reasons = new ConcurrentQueue<ClickHouseCredentialsRefreshReason>();
-        using var cache = new CredentialsCache(new FuncCredentialsProvider((request, _) =>
+        var refreshed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cache = new CredentialsCache(
+            new FuncCredentialsProvider((request, _) =>
+            {
+                reasons.Enqueue(request.Reason);
+                var token = ClickHouseCredentials.CreateBearer($"token-{reasons.Count}", time.GetUtcNow() + TimeSpan.FromHours(1));
+                if (request.Reason == ClickHouseCredentialsRefreshReason.Expiring)
+                {
+                    refreshed.TrySetResult();
+                }
+
+                return new(token);
+            }),
+            utcNow: time.GetUtcNow);
+        ClickHouseCredentials first = await cache.GetAsync(None);
+        var connections = new FakeConnectionFactory { CredentialsExpiry = () => new CredentialsExpiry(cache, first.EffectiveExpiresAt.Value) };
+        await using var pool = new ConnectionPool(new ClickHouseTcpClientOptions { IdleTimeout = TimeSpan.Zero, MaxConnectionLifetime = TimeSpan.Zero }, connections, time);
+        await RentAndReturnAsync();
+
+        time.Advance(TimeSpan.FromMinutes(59) - TimeSpan.FromSeconds(1));
+        await RentAndReturnAsync();
+        int callsBeforeTheWindow = reasons.Count;
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await RentAndReturnAsync();
+        await refreshed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await RentAndReturnAsync();
+
+        // The provider has returned, but the cache can still be storing the token.
+        Assert.That(async () => (await cache.GetAsync(None)).BearerToken, Is.EqualTo("token-2").After(10_000, 10));
+        Assert.Multiple(() =>
         {
-            reasons.Enqueue(request.Reason);
+            Assert.That(callsBeforeTheWindow, Is.EqualTo(1));
+            Assert.That(reasons, Is.EqualTo(new[] { ClickHouseCredentialsRefreshReason.Initial, ClickHouseCredentialsRefreshReason.Expiring }));
+            Assert.That(connections.CreateCount, Is.EqualTo(1), "the pool kept the connection while the client got a new token");
+        });
+
+        async Task RentAndReturnAsync()
+        {
+            await using IConnectionLease lease = await pool.RentAsync(None);
+        }
+    }
+
+    // The connection has authenticated, so error 516 or 194 in an operation is about another login of the query.
+    [TestCase(AuthenticationFailed, TestName = "DisposeAsync_OperationFailedWith516_ClosesTheConnectionAndKeepsTheCachedToken")]
+    [TestCase(RequiredPassword, TestName = "DisposeAsync_OperationFailedWith194_ClosesTheConnectionAndKeepsTheCachedToken")]
+    public async Task DisposeAsync_OperationFailedWithALoginError_KeepsTheCachedToken(int code)
+    {
+        int calls = 0;
+        using var cache = new CredentialsCache(new FuncCredentialsProvider((_, _) =>
+        {
+            Interlocked.Increment(ref calls);
             return new(ClickHouseCredentials.CreateBearer("token", DateTimeOffset.UtcNow.AddHours(1)));
         }));
         ClickHouseCredentials used = await cache.GetAsync(None);
-        using var logs = new CapturingLoggerFactory();
         var connections = new FakeConnectionFactory
         {
             Trailing = await ExceptionPacketAsync(code),
-            Credentials = () => fromProvider ? new ConnectionCredentials(cache, used) : null,
+            CredentialsExpiry = () => new CredentialsExpiry(cache, used.EffectiveExpiresAt.Value),
         };
-        var options = new ClickHouseTcpClientOptions { LoggerFactory = logs };
-        await using var pool = new ConnectionPool(options, connections, new ControlledTimeProvider());
+        await using var pool = new ConnectionPool(new ClickHouseTcpClientOptions(), connections, TimeProvider.System);
 
         await using (IConnectionLease lease = await pool.RentAsync(None))
         {
@@ -429,10 +504,9 @@ public class CredentialsProviderTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(pool.IdleCount, Is.Zero, "the failed operation terminated the connection");
-            Assert.That(ReferenceEquals(next, used), Is.EqualTo(!expectInvalidated));
-            Assert.That(reasons.Last(), Is.EqualTo(expectInvalidated ? ClickHouseCredentialsRefreshReason.Rejected : ClickHouseCredentialsRefreshReason.Initial));
-            Assert.That(logs.Logger(ClickHouseTcpDiagnostics.PoolLogCategory).WithEventId(expectedEventId), Has.Count.EqualTo(1));
+            Assert.That(pool.IdleCount, Is.Zero);
+            Assert.That(next, Is.SameAs(used));
+            Assert.That(calls, Is.EqualTo(1));
         });
     }
 
@@ -446,11 +520,11 @@ public class CredentialsProviderTests
     private static ClickHouseTcpClientOptions Options(HandshakeServer server)
         => new() { Host = "127.0.0.1", Port = server.Port, DialTimeout = TimeSpan.FromSeconds(10) };
 
-    // Credentials with a known expiry, `lifetime` after the current time of `time`.
-    private static ConnectionCredentials ExpiringCredentials(ControlledTimeProvider time, TimeSpan lifetime)
+    // The expiry of credentials that expire `lifetime` after the current time of `time`.
+    private static CredentialsExpiry ExpiresAfter(ControlledTimeProvider time, TimeSpan lifetime)
     {
         var cache = new CredentialsCache(new FuncCredentialsProvider((_, _) => default));
-        return new ConnectionCredentials(cache, ClickHouseCredentials.CreateBearer("token", time.GetUtcNow() + lifetime));
+        return new CredentialsExpiry(cache, time.GetUtcNow() + lifetime);
     }
 
     private static async Task<byte[]> ExceptionPacketAsync(int code)

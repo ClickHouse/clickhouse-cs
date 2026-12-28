@@ -162,16 +162,15 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
     public string BearerToken { get; init; }
 
     /// <summary>
-    /// Gets or sets a provider of credentials: a token that expires (refresh it in the provider), or a
-    /// password that rotates. The client asks it for the credentials of each request, and caches
-    /// credentials that have a known expiry until shortly before they expire.
+    /// Gets or sets a provider of credentials: a token that expires, or a password that rotates. The client
+    /// reads the expiry of a JWT from the token, caches it, and calls the provider for a new one from one
+    /// minute before it expires. It calls the provider for each request when the expiry is not known.
     /// Precedence: a non-empty <see cref="QueryOptions.BearerToken"/> (or <see cref="ClickHouseCommand.BearerToken"/>),
     /// then the provider, then <see cref="BearerToken"/>, then <see cref="Username"/> and <see cref="Password"/>.
     /// A provider that returns <see langword="null"/> selects the static credentials.
-    /// When the server rejects the credentials from the provider (error 516, or 194 for the user
-    /// <c>default</c> with a password), the request fails with the server error, and the next request gets
-    /// new credentials, with <see cref="ClickHouseCredentialsRefreshReason.Rejected"/>. The client does not
-    /// send a request again.
+    /// When the server rejects the credentials before they expire, the request fails with the server error,
+    /// and the next request gets new credentials, with
+    /// <see cref="ClickHouseCredentialsRefreshReason.Rejected"/>. The client does not send a request again.
     /// The provider has no connection string key: a connection that is made again from its
     /// <see cref="ClickHouseConnection.ConnectionString"/> has no provider.
     /// Default: null

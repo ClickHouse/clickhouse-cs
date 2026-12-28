@@ -100,9 +100,9 @@ public sealed record ClickHouseTcpClientOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The client gets credentials before it opens a connection. It keeps credentials with a known expiry (the
-    /// <see cref="ClickHouseCredentials.ExpiresAt"/> value, else the <c>exp</c> claim of a JWT) and calls the
-    /// provider again when they are about to expire. When the expiry is unknown, it calls the provider for each new
+    /// The client gets credentials before it opens a connection. It reads the expiry of a JWT from its <c>exp</c>
+    /// claim (or takes <see cref="ClickHouseCredentials.ExpiresAt"/>), caches the credentials, and calls the provider
+    /// for new ones from one minute before they expire. When the expiry is unknown, it calls the provider for each new
     /// connection. A provider that returns null selects <see cref="BearerToken"/>, else <see cref="Username"/> and
     /// <see cref="Password"/>.
     /// </para>
@@ -110,8 +110,9 @@ public sealed record ClickHouseTcpClientOptions
     /// Each connection keeps the credentials it opened with. The pool does not hand out a connection whose
     /// credentials expire in 10 seconds or less. If the server rejects the credentials during the handshake (error
     /// 516, <c>AUTHENTICATION_FAILED</c>, or 194, <c>REQUIRED_PASSWORD</c>), the client calls the provider once
-    /// more, with <see cref="ClickHouseCredentialsRefreshReason.Rejected"/>, and connects again. If an operation fails
-    /// with one of these errors, the next connection gets new credentials; the operation is not run again.
+    /// more, with <see cref="ClickHouseCredentialsRefreshReason.Rejected"/>, and connects again. An operation that
+    /// fails with one of these errors does not cause a refresh: its connection has already authenticated, so the
+    /// error is about another login, for example in <c>remote()</c>.
     /// </para>
     /// <para>
     /// A session (<c>OpenSessionAsync</c>) keeps its connection, and so the credentials that it opened with: it is not

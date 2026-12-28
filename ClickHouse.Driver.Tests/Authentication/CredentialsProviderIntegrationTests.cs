@@ -154,7 +154,45 @@ public class CredentialsProviderIntegrationTests : AbstractConnectionTestFixture
     }
 
     [Test]
-    public async Task ExecuteNonQueryAsync_InsertRejectedAfterTheRowIsStored_SendsTheInsertOnce()
+    public async Task ExecuteScalarAsync_RemoteServerRejectsTheLoginOfTheQuery_ThrowsAndKeepsTheCredentials()
+    {
+        if (TestUtilities.TestEnvironment != TestEnv.LocalSingleNode)
+        {
+            Assert.Ignore("Requires local_single_node environment: remote() connects to the native port of the server itself");
+        }
+
+        var builder = TestUtilities.GetConnectionStringBuilder();
+        var reasons = new ConcurrentQueue<ClickHouseCredentialsRefreshReason>();
+        var settings = new ClickHouseClientSettings(builder)
+        {
+            CredentialsProvider = new FuncCredentialsProvider((request, _) =>
+            {
+                reasons.Enqueue(request.Reason);
+                return new ValueTask<ClickHouseCredentials>(ClickHouseCredentials.CreateBasic(builder.Username, builder.Password));
+            }),
+        };
+        using var providerClient = new ClickHouseClient(settings);
+
+        // prefer_localhost_replica = 0 makes remote() open a connection.
+        var ex = Assert.ThrowsAsync<ClickHouseServerException>(() => providerClient.ExecuteScalarAsync(
+            "SELECT dummy FROM remote('localhost', system.one, 'no_such_user', 'wrong') SETTINGS prefer_localhost_replica = 0"));
+        await providerClient.ExecuteScalarAsync("SELECT 1");
+
+        // The same code as for a rejected login of the request, but not a rejection: the next provider call has the
+        // reason of credentials without an expiry, not Rejected.
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.ErrorCode, Is.EqualTo(516));
+            Assert.That(reasons.ToArray(), Is.EqualTo(new[]
+            {
+                ClickHouseCredentialsRefreshReason.Initial,
+                ClickHouseCredentialsRefreshReason.Expiring,
+            }));
+        });
+    }
+
+    [Test]
+    public async Task ExecuteNonQueryAsync_InsertFailsWith516AfterTheRowIsStored_SendsTheInsertOnceAndKeepsTheCredentials()
     {
         if (TestUtilities.TestEnvironment != TestEnv.LocalSingleNode)
         {
@@ -174,12 +212,12 @@ public class CredentialsProviderIntegrationTests : AbstractConnectionTestFixture
         try
         {
             var builder = TestUtilities.GetConnectionStringBuilder();
-            var calls = 0;
+            var reasons = new ConcurrentQueue<ClickHouseCredentialsRefreshReason>();
             var settings = new ClickHouseClientSettings(builder)
             {
-                CredentialsProvider = new FuncCredentialsProvider((_, _) =>
+                CredentialsProvider = new FuncCredentialsProvider((request, _) =>
                 {
-                    Interlocked.Increment(ref calls);
+                    reasons.Enqueue(request.Reason);
                     return new ValueTask<ClickHouseCredentials>(ClickHouseCredentials.CreateBasic(builder.Username, builder.Password));
                 }),
             };
@@ -187,14 +225,19 @@ public class CredentialsProviderIntegrationTests : AbstractConnectionTestFixture
 
             var ex = Assert.ThrowsAsync<ClickHouseServerException>(
                 () => providerClient.ExecuteNonQueryAsync($"INSERT INTO {source} SETTINGS prefer_localhost_replica = 0 VALUES (1)"));
-            var rows = await client.ExecuteScalarAsync($"SELECT count() FROM {source}");
+            var rows = await providerClient.ExecuteScalarAsync($"SELECT count() FROM {source}");
 
-            // Credentials without an expiry are not cached: one provider call is one request.
+            // Credentials without an expiry are not cached: one provider call is one request, first the INSERT and then
+            // the count. The second call has the reason of such credentials, not Rejected.
             Assert.Multiple(() =>
             {
                 Assert.That(ex.ErrorCode, Is.EqualTo(516));
-                Assert.That(calls, Is.EqualTo(1));
                 Assert.That(rows, Is.EqualTo(1UL));
+                Assert.That(reasons.ToArray(), Is.EqualTo(new[]
+                {
+                    ClickHouseCredentialsRefreshReason.Initial,
+                    ClickHouseCredentialsRefreshReason.Expiring,
+                }));
             });
         }
         finally

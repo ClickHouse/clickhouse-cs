@@ -1,6 +1,7 @@
-* Added `CredentialsProvider` to `ClickHouseClientSettings` (HTTP) and `ClickHouseTcpClientOptions` (TCP): an
-  implementation of the new interface `IClickHouseCredentialsProvider` that gives the client new credentials, for
-  example a refreshed JWT, before they expire, and for the next request or connection after the server rejects them
+* Added `CredentialsProvider` to `ClickHouseClientSettings` (HTTP) and `ClickHouseTcpClientOptions` (TCP), for tokens
+  that expire and passwords that rotate. The client reads the expiry of a JWT from its `exp` claim and calls the
+  provider, an implementation of the new interface `IClickHouseCredentialsProvider`, for a new token from 1 minute
+  before the token expires. It also asks for new credentials after the server rejects the current ones
   (ClickHouse/clickhouse-java#3145).
 * Added JWT authentication to the native TCP client: `ClickHouseTcpClientOptions.BearerToken` and the
   `BearerToken` connection string key.
