@@ -733,63 +733,28 @@ public class CredentialsCacheTests
     }
 
     // Nobody waits for the call that a rejection overtook: its only caller stopped waiting, or it is a background
-    // refresh. The error of the next call then must not reach TaskScheduler.UnobservedTaskException. The control
-    // task shows that the garbage collection of the test reports an unobserved error.
+    // refresh. The error of the next call then must not reach TaskScheduler.UnobservedTaskException.
     [TestCase(false, TestName = "GetAsync_RejectionOvertakesACallWhoseCallerStoppedWaiting_NextCallFails_ErrorIsObserved")]
     [TestCase(true, TestName = "GetAsync_RejectionOvertakesABackgroundRefresh_NextCallFails_ErrorIsObserved")]
     public async Task GetAsync_RejectionOvertakesACallThatNobodyWaitsFor_NextCallFails_ErrorIsObserved(bool background)
     {
         string providerError = $"provider failed {Guid.NewGuid():N}";
-        string controlError = $"control {Guid.NewGuid():N}";
-        var unobserved = new ConcurrentQueue<string>();
-        void OnUnobserved(object sender, UnobservedTaskExceptionEventArgs e)
-        {
-            foreach (var inner in e.Exception.InnerExceptions)
-                unobserved.Enqueue(inner.Message);
-        }
-
-        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var secondCallStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var thirdCallStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var provider = new FakeProvider();
-        provider.Next = async (n, _) =>
-        {
-            if (n == 2)
-            {
-                secondCallStarted.TrySetResult(true);
-                await release.Task;
-            }
+        var calls = new OvertakenCall(this, provider, thirdCall: () => throw new InvalidOperationException(providerError));
 
-            if (n == 3)
-            {
-                thirdCallStarted.TrySetResult(true);
-                throw new InvalidOperationException(providerError);
-            }
-
-            return Bearer(n, TimeSpan.FromHours(1));
-        };
-
-        TaskScheduler.UnobservedTaskException += OnUnobserved;
-        try
+        var unobserved = await UnobservedErrorsAsync(async () =>
         {
-            await RunUntilTheNextCallFailsAsync();
-            DropAFaultedTask(controlError);
-            for (int i = 0; i < 50 && !unobserved.Contains(controlError); i++)
-            {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                await Task.Delay(10);
-            }
-        }
-        finally
-        {
-            TaskScheduler.UnobservedTaskException -= OnUnobserved;
-        }
+            using var cache = CreateCache(provider, onBackgroundRefreshFailed: _ => { });
+            await calls.RunAsync(cache, background, dispose: false);
+            await calls.ThirdCallStarted.WaitAsync(Timeout);
+
+            // The error goes from call 3 to the waiters of call 2 after the provider returns.
+            await Task.Delay(200);
+        });
 
         Assert.Multiple(() =>
         {
-            Assert.That(unobserved, Has.Member(controlError));
-            Assert.That(unobserved, Has.No.Member(providerError));
+            Assert.That(unobserved, Has.None.Contains(providerError));
             Assert.That(provider.Reasons, Is.EqualTo(new[]
             {
                 ClickHouseCredentialsRefreshReason.Initial,
@@ -797,21 +762,78 @@ public class CredentialsCacheTests
                 ClickHouseCredentialsRefreshReason.Rejected,
             }));
         });
+    }
 
-        async Task RunUntilTheNextCallFailsAsync()
+    // As above, but the cache is disposed before the overtaken call returns: its ObjectDisposedException must not
+    // reach TaskScheduler.UnobservedTaskException either.
+    [TestCase(false, TestName = "GetAsync_RejectionOvertakesACallWhoseCallerStoppedWaiting_CacheIsDisposed_ErrorIsObserved")]
+    [TestCase(true, TestName = "GetAsync_RejectionOvertakesABackgroundRefresh_CacheIsDisposed_ErrorIsObserved")]
+    public async Task GetAsync_RejectionOvertakesACallThatNobodyWaitsFor_CacheIsDisposed_ErrorIsObserved(bool background)
+    {
+        var provider = new FakeProvider();
+        var calls = new OvertakenCall(this, provider, thirdCall: () => throw new InvalidOperationException("no third call"));
+
+        var unobserved = await UnobservedErrorsAsync(async () =>
         {
-            using var cache = CreateCache(provider, onBackgroundRefreshFailed: _ => { });
+            var cache = CreateCache(provider, onBackgroundRefreshFailed: _ => { });
+            await calls.RunAsync(cache, background, dispose: true);
+            await Task.Delay(200);
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(unobserved, Has.None.Contains(typeof(CredentialsCache).FullName));
+            Assert.That(provider.Calls, Is.EqualTo(2));
+        });
+    }
+
+    // Call 1 gives credentials with a known expiry. Call 2 starts in the background, or for a caller that then stops
+    // waiting, and returns only after the rejection of call 1 (and, with dispose, after the cache is disposed).
+    // A later call runs `thirdCall`.
+    private sealed class OvertakenCall
+    {
+        private readonly TaskCompletionSource<bool> release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> secondCallStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> thirdCallStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly CredentialsCacheTests test;
+
+        // `test` has the clock of the cache.
+        internal OvertakenCall(CredentialsCacheTests test, FakeProvider provider, Func<ClickHouseCredentials> thirdCall)
+        {
+            this.test = test;
+            provider.Next = async (n, _) =>
+            {
+                if (n == 2)
+                {
+                    secondCallStarted.TrySetResult(true);
+                    await release.Task; // does not stop at the cancellation token of the provider call
+                }
+
+                if (n >= 3)
+                {
+                    thirdCallStarted.TrySetResult(true);
+                    return thirdCall();
+                }
+
+                return test.Bearer(n, TimeSpan.FromHours(1));
+            };
+        }
+
+        internal Task ThirdCallStarted => thirdCallStarted.Task;
+
+        internal async Task RunAsync(CredentialsCache cache, bool background, bool dispose)
+        {
             var rejected = await cache.GetAsync(CancellationToken.None);
             using var stopWaiting = new CancellationTokenSource();
             Task waiting = null;
             if (background)
             {
-                now = rejected.EffectiveExpiresAt.Value - TimeSpan.FromSeconds(30);
+                test.now = rejected.EffectiveExpiresAt.Value - TimeSpan.FromSeconds(30);
                 cache.RefreshIfExpiring(); // starts call 2 in the background
             }
             else
             {
-                now = rejected.EffectiveExpiresAt.Value - TimeSpan.FromSeconds(5);
+                test.now = rejected.EffectiveExpiresAt.Value - TimeSpan.FromSeconds(5);
                 waiting = cache.GetAsync(stopWaiting.Token).AsTask(); // starts call 2 and waits for it
             }
 
@@ -823,12 +845,45 @@ public class CredentialsCacheTests
                 Assert.CatchAsync<OperationCanceledException>(async () => await waiting);
             }
 
+            if (dispose)
+                cache.Dispose();
             release.SetResult(true);
-            await thirdCallStarted.Task.WaitAsync(Timeout);
-
-            // The error goes from call 3 to the waiters of call 2 after the provider returns.
-            await Task.Delay(200);
         }
+    }
+
+    // Runs `scenario`, then collects garbage until a control error is reported. Returns each error that reached
+    // TaskScheduler.UnobservedTaskException meanwhile, as "<type>: <message>". The control shows that the
+    // collection reports an unobserved error.
+    private static async Task<IReadOnlyList<string>> UnobservedErrorsAsync(Func<Task> scenario)
+    {
+        string controlMessage = $"control {Guid.NewGuid():N}";
+        string control = $"{nameof(InvalidOperationException)}: {controlMessage}";
+        var unobserved = new ConcurrentQueue<string>();
+        void OnUnobserved(object sender, UnobservedTaskExceptionEventArgs e)
+        {
+            foreach (var inner in e.Exception.InnerExceptions)
+                unobserved.Enqueue($"{inner.GetType().Name}: {inner.Message}");
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            await scenario();
+            DropAFaultedTask(controlMessage);
+            for (int i = 0; i < 50 && !unobserved.Contains(control); i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                await Task.Delay(10);
+            }
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+
+        Assert.That(unobserved, Has.Member(control), "the garbage collection reports an unobserved error");
+        return unobserved.ToArray();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
