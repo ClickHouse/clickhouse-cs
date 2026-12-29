@@ -228,8 +228,7 @@ public sealed class ClickHouseClient : IClickHouseClient
             // credentials from the provider. The error-body reader decodes a compressed body.
             if (credentials != null && !response.IsSuccessStatusCode)
             {
-                var error = await CreateServerExceptionAsync(response, query: null, TryGetExceptionCodeHeader(response)).ConfigureAwait(false);
-                InvalidateIfRejected(response, error, credentials);
+                await ReadErrorAndInvalidateIfRejectedAsync(response, query: null, TryGetExceptionCodeHeader(response), credentials).ConfigureAwait(false);
             }
 
             return response.IsSuccessStatusCode;
@@ -724,7 +723,7 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// and <see cref="InsertBinaryAsync{T}(string, IEnumerable{T}, InsertOptions, CancellationToken)"/>.
     /// </summary>
     private async Task<InsertPlan> PrepareInsertAsync(
-        string table, IEnumerable<string> columns, InsertOptions options)
+        string table, IEnumerable<string> columns, InsertOptions options, CancellationToken cancellationToken)
     {
         options ??= new InsertOptions();
 
@@ -751,7 +750,7 @@ public sealed class ClickHouseClient : IClickHouseClient
         var logger = GetLogger(ClickHouseLogCategories.Client);
         logger?.LogDebug("Loading metadata for table {Table}.", table);
 
-        var (columnNames, columnTypes) = await schemaResolver.ResolveAsync(table, columns, options).ConfigureAwait(false);
+        var (columnNames, columnTypes) = await schemaResolver.ResolveAsync(table, columns, options, cancellationToken).ConfigureAwait(false);
         if (columnNames == null || columnTypes == null)
             throw new InvalidOperationException("Column names not initialized. Initialization failed.");
 
@@ -781,7 +780,7 @@ public sealed class ClickHouseClient : IClickHouseClient
         CancellationToken cancellationToken)
         where T : class
     {
-        var plan = await PrepareInsertAsync(table, properties.Select(x => x.ColumnName), options).ConfigureAwait(false);
+        var plan = await PrepareInsertAsync(table, properties.Select(x => x.ColumnName), options, cancellationToken).ConfigureAwait(false);
         var serializer = PocoBatchSerializer.GetByRowBinaryFormat(plan.Options.Format);
 
         // The RowBinary fast path writes each column through a compiled, box-free delegate. The
@@ -904,7 +903,7 @@ public sealed class ClickHouseClient : IClickHouseClient
         if (rows is null)
             throw new ArgumentNullException(nameof(rows));
 
-        var plan = await PrepareInsertAsync(table, columns, options).ConfigureAwait(false);
+        var plan = await PrepareInsertAsync(table, columns, options, cancellationToken).ConfigureAwait(false);
         var serializer = BatchSerializer.GetByRowBinaryFormat(plan.Options.Format);
         int queryIdCounter = 0;
 
@@ -1229,9 +1228,8 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// one that fails: with it, a login error comes from another server that the query uses, for example in
     /// <c>remote()</c>, and new credentials do not help.
     /// </summary>
-    private void InvalidateIfRejected(HttpResponseMessage response, ClickHouseServerException error, ClickHouseCredentials credentials)
+    private void InvalidateIfRejected(HttpResponseMessage response, int code, ClickHouseCredentials credentials)
     {
-        var code = TryGetExceptionCodeHeader(response) ?? error.ErrorCode;
         if (!CredentialsCache.IsRejection(code) || response.Headers.Contains(QueryResult.QueryIdHeader))
         {
             return;
@@ -1327,15 +1325,31 @@ public sealed class ClickHouseClient : IClickHouseClient
             return response;
         }
 
-        var ex = await CreateServerExceptionAsync(response, query, exceptionCode).ConfigureAwait(false);
-
-        if (credentials != null)
-        {
-            InvalidateIfRejected(response, ex, credentials);
-        }
-
+        var ex = await ReadErrorAndInvalidateIfRejectedAsync(response, query, exceptionCode, credentials).ConfigureAwait(false);
         activity?.SetException(ex);
         throw ex;
+    }
+
+    /// <summary>
+    /// Reads the error body of a response and builds its exception, and invalidates <paramref name="credentials"/>
+    /// when the server rejected them (<see cref="InvalidateIfRejected"/>).
+    /// </summary>
+    /// <param name="credentials">The credentials from the provider that the request carried, or <see langword="null"/>.</param>
+    private async Task<ClickHouseServerException> ReadErrorAndInvalidateIfRejectedAsync(HttpResponseMessage response, string query, int? exceptionCode, ClickHouseCredentials credentials)
+    {
+        if (credentials == null)
+            return await CreateServerExceptionAsync(response, query, exceptionCode).ConfigureAwait(false);
+
+        // With the code in the header, the rejection is known before the body is read: invalidate first, so that a
+        // body that cannot be read does not keep the rejected credentials in use.
+        if (exceptionCode is int headerCode)
+            InvalidateIfRejected(response, headerCode, credentials);
+
+        var ex = await CreateServerExceptionAsync(response, query, exceptionCode).ConfigureAwait(false);
+        if (exceptionCode == null)
+            InvalidateIfRejected(response, ex.ErrorCode, credentials);
+
+        return ex;
     }
 
     /// <summary>

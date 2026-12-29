@@ -233,6 +233,96 @@ public class CredentialsProviderHttpTests
         });
     }
 
+    /// <summary>A body whose read fails, as when the connection breaks while the client reads it.</summary>
+    private sealed class BrokenBodyStream : MemoryStream
+    {
+        public override int Read(byte[] buffer, int offset, int count) => throw Broken();
+
+        public override int Read(Span<byte> buffer) => throw Broken();
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => Task.FromException<int>(Broken());
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+            => ValueTask.FromException<int>(Broken());
+
+        private static IOException Broken() => new("The connection was closed while the body was read.");
+    }
+
+    // The X-ClickHouse-Exception-Code header shows the rejection before the client reads the body, so a body that
+    // cannot be read must not keep the rejected token in use.
+    [TestCase(516, TestName = "ExecuteNonQueryAsync_RejectionHeader516AndTheBodyReadFails_ThrowsAndNextCallGetsNewToken")]
+    [TestCase(194, TestName = "ExecuteNonQueryAsync_RejectionHeader194AndTheBodyReadFails_ThrowsAndNextCallGetsNewToken")]
+    public async Task ExecuteNonQueryAsync_RejectionHeaderAndTheBodyReadFails_ThrowsAndNextCallGetsNewToken(int code)
+    {
+        var expiresAt = DateTimeOffset.UtcNow.AddHours(1);
+        var provider = new ScriptedProvider(ClickHouseCredentials.CreateBearer(RejectedToken, expiresAt), ClickHouseCredentials.CreateBearer("new-token", expiresAt));
+        var (client, handler) = CreateClient(provider, r =>
+        {
+            if (r.Headers.Authorization?.Parameter != RejectedToken)
+                return Respond(r);
+
+            var response = new HttpResponseMessage(code == 194 ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden)
+            {
+                Content = new StreamContent(new BrokenBodyStream()),
+            };
+            response.Headers.Add("X-ClickHouse-Exception-Code", code.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return response;
+        });
+        using var _ = client;
+
+        var thrown = Assert.CatchAsync(() => client.ExecuteNonQueryAsync("SELECT 1"));
+        await client.ExecuteNonQueryAsync("SELECT 1");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown, Is.InstanceOf<IOException>());
+            Assert.That(Tokens(handler), Is.EqualTo(new[] { RejectedToken, "new-token" }));
+            Assert.That(provider.Reasons, Is.EqualTo(new[] { ClickHouseCredentialsRefreshReason.Initial, ClickHouseCredentialsRefreshReason.Rejected }));
+        });
+    }
+
+    private sealed class InsertRow
+    {
+        public int Value { get; set; }
+    }
+
+    private static IEnumerable<TestCaseData> InsertsThatLoadTheSchema()
+    {
+        yield return new TestCaseData(false, false).SetName("InsertBinaryAsync_CancelledWhileTheSchemaQueryWaitsForTheProvider_StopsWaiting");
+        yield return new TestCaseData(true, false).SetName("InsertBinaryAsync_SchemaCacheAndCancelledWhileTheSchemaQueryWaitsForTheProvider_StopsWaiting");
+        yield return new TestCaseData(false, true).SetName("InsertBinaryAsyncPoco_CancelledWhileTheSchemaQueryWaitsForTheProvider_StopsWaiting");
+    }
+
+    [TestCaseSource(nameof(InsertsThatLoadTheSchema))]
+    public async Task InsertBinaryAsync_CancelledWhileTheSchemaQueryWaitsForTheProvider_StopsWaiting(bool useSchemaCache, bool poco)
+    {
+        var providerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (client, handler) = CreateClient(new FuncCredentialsProvider(async (_, token) =>
+        {
+            providerStarted.TrySetResult();
+            await Task.Delay(System.Threading.Timeout.Infinite, token);
+            return null;
+        }));
+        using var _ = client;
+        client.RegisterBinaryInsertType<InsertRow>();
+        using var cancellation = new CancellationTokenSource();
+        var options = new InsertOptions { UseSchemaCache = useSchemaCache };
+
+        var insert = poco
+            ? client.InsertBinaryAsync("events", new[] { new InsertRow { Value = 1 } }, options, cancellation.Token)
+            : client.InsertBinaryAsync("events", new[] { "Value" }, new[] { new object[] { 1 } }, options, cancellation.Token);
+        await providerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cancellation.Cancel();
+
+        Assert.That(await Task.WhenAny(insert, Task.Delay(TimeSpan.FromSeconds(5))), Is.SameAs(insert));
+        Assert.Multiple(() =>
+        {
+            Assert.CatchAsync<OperationCanceledException>(() => insert);
+            Assert.That(handler.RequestCount, Is.Zero);
+        });
+    }
+
     [Test]
     public void ExecuteNonQueryAsync_StaticBearerTokenRejected_ThrowsWithoutRetry()
     {
