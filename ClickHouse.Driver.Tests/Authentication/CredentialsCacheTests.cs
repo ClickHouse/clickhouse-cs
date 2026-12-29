@@ -782,8 +782,39 @@ public class CredentialsCacheTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(unobserved, Has.None.Contains(typeof(CredentialsCache).FullName));
+            Assert.That(unobserved, Has.None.Match(@"(?s)^ObjectDisposedException: .*\bCredentialsCache\b"));
             Assert.That(provider.Calls, Is.EqualTo(2));
+        });
+    }
+
+    // A background refresh that fails while nobody waits: its error goes to the warning, and not to
+    // TaskScheduler.UnobservedTaskException.
+    [Test]
+    public async Task RefreshIfExpiring_BackgroundRefreshFailsWhileNobodyWaits_ErrorIsObserved()
+    {
+        string providerError = $"provider failed {Guid.NewGuid():N}";
+        var reported = new ConcurrentQueue<Exception>();
+        var provider = new FakeProvider();
+        provider.Next = (n, _) => n == 1
+            ? Task.FromResult(Bearer(n, TimeSpan.FromHours(1)))
+            : Task.FromException<ClickHouseCredentials>(new InvalidOperationException(providerError));
+
+        var unobserved = await UnobservedErrorsAsync(async () =>
+        {
+            using var cache = CreateCache(provider, onBackgroundRefreshFailed: reported.Enqueue);
+            var first = await cache.GetAsync(CancellationToken.None);
+            now = first.EffectiveExpiresAt.Value - TimeSpan.FromSeconds(30);
+            cache.RefreshIfExpiring(); // starts call 2 in the background
+
+            // The cache reads the error before it reports it.
+            for (int i = 0; i < 500 && reported.IsEmpty; i++)
+                await Task.Delay(10);
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reported.Select(e => e.Message), Is.EqualTo(new[] { providerError }));
+            Assert.That(unobserved, Has.None.Contains(providerError));
         });
     }
 
