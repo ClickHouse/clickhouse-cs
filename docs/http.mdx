@@ -572,6 +572,8 @@ The setting is independent of `Compressor`: the body is encoded the same way in 
 
 Use `ExecuteReaderAsync` to execute SELECT queries. The returned `ClickHouseDataReader` provides typed access to result columns via methods like `GetInt64()`, `GetString()`, and `GetFieldValue<T>()`.
 
+`ExecuteReaderAsync`, `ExecuteScalarAsync`, `QueryAsync<T>` and the ADO.NET reader decode the response as `RowBinaryWithNamesAndTypes`, the format the driver requests. A `FORMAT` clause in the SQL text overrides that request, so if the server reports a different format in `X-ClickHouse-Format`, these APIs throw an `InvalidOperationException` naming the format instead of decoding the body as rows. Remove the `FORMAT` clause, or use [`ExecuteRawResultAsync`](#raw-streaming) when you need another format.
+
 Call `Read()` to advance to the next row. It returns `false` when there are no more rows. Access columns by index (0-based) or by column name.
 
 ```csharp
@@ -1006,7 +1008,7 @@ The converter works with the ADO.NET `ClickHouseConnection` path — the setting
 
 ### Raw streaming {#raw-streaming}
 
-Use `ExecuteRawResultAsync` to stream query results in a specific format directly, bypassing the data reader. This is useful for exporting data to files or passing through to other systems:
+Use `ExecuteRawResultAsync` to stream query results in a specific format directly, bypassing the data reader. This is useful for exporting data to files or passing through to other systems. It is also the way to read a response in a format other than `RowBinaryWithNamesAndTypes`: put the `FORMAT` clause in the query and read the raw bytes. The reader APIs reject such responses with an `InvalidOperationException`.
 
 ```csharp
 using var result = await client.ExecuteRawResultAsync(

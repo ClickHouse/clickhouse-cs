@@ -84,6 +84,24 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         Stream decompressingStream = null;
         try
         {
+            // A FORMAT clause in the query text overrides the default_format parameter the client sends, so
+            // the server may return a body in a different format. The server reports the format it actually
+            // used in X-ClickHouse-Format; this reader only decodes RowBinaryWithNamesAndTypes, so fail with
+            // an actionable error instead of misreading the body as RowBinary headers.
+            if (httpResponse.Headers.TryGetValues("X-ClickHouse-Format", out var formatValues))
+            {
+                foreach (var actualFormat in formatValues)
+                {
+                    if (!string.IsNullOrEmpty(actualFormat) &&
+                        !string.Equals(actualFormat, "RowBinaryWithNamesAndTypes", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(
+                            $"The server returned format '{actualFormat}', but ExecuteReader over HTTP only decodes RowBinaryWithNamesAndTypes. " +
+                            "Remove the FORMAT clause from the query, or use ExecuteRawResultAsync/ClickHouseRawResult to read the raw bytes.");
+                    }
+                }
+            }
+
             var rawStream = await httpResponse.Content.ReadAsStreamAsync().ConfigureAwait(false);
 
             // Decompression sits INNERMOST, directly on the transport stream, so that everything layered
@@ -696,6 +714,7 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
         // Clear before the per-column loop so a mid-row throw cannot leave a stale
         // row visible to MapTo<T> if the caller catches and continues.
         hasCurrentRow = false;
+
         try
         {
             // HasNextRow is inside the try: a mid-stream failure truncates the body at a row
@@ -741,12 +760,40 @@ public class ClickHouseDataReader : DbDataReader, IEnumerator<IDataReader>, IEnu
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool HasNextRow()
     {
+        // A zero-column header leaves the body unconsumed; returning true would produce an unbounded
+        // stream of empty rows because the per-column loop (or the registered-type fast path) has
+        // nothing to read and so never advances. Still drain the body and consult the in-band
+        // exception block, so a zero-column error response is not reported as a complete empty
+        // result when the header refill has not yet pulled the block through the exception scanner.
+        if (RawTypes.Length == 0)
+        {
+            if (exceptionTagStream != null)
+            {
+                DrainBody();
+                ThrowIfBodyEndsWithExceptionBlock();
+            }
+            return false;
+        }
+
         if (reader.PeekChar() != -1)
             return true;
 
         if (exceptionTagStream != null)
             ThrowIfBodyEndsWithExceptionBlock();
         return false;
+    }
+
+    // Reads the rest of the body so the exception-tag stream observes every byte of it. The header
+    // refill can stop short of an in-band exception block (for example when the transport returns
+    // short reads), and the scanner only records bytes that pass through it; a server-framed block
+    // found here throws from the read itself.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DrainBody()
+    {
+        var body = reader.BaseStream;
+        while (body.ReadByte() != -1)
+        {
+        }
     }
 
     // The server breaks the body after the exception block, but something between it and the client (for example a
