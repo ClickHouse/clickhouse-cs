@@ -1,0 +1,1 @@
+* Fixed reading a `SimpleAggregateFunction(...)` value held in a `Dynamic` value (also in a `Variant` or `JSON` type that a `Dynamic` value holds), which threw `NotImplementedException` instead of returning the value (issue #505). Reading an `AggregateFunction(...)` state from a `Dynamic` value now throws `AggregateFunctionException`, which points at `finalizeAggregation()`.

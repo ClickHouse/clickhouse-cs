@@ -3450,4 +3450,12 @@ To select:
 SELECT uniqMerge(c) FROM t;
 ```
 
+A state held in a `Dynamic` value can't be read directly either, and `-Merge` does not accept a
+`Dynamic` argument. `finalizeAggregation()` gives the value of each state. A `Dynamic` column can
+also hold other types, so select the states first:
+
+```sql
+SELECT finalizeAggregation(d) FROM t WHERE dynamicType(d) LIKE 'AggregateFunction(%';
+```
+
 ---

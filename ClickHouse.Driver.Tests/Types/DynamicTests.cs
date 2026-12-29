@@ -631,6 +631,59 @@ public class DynamicTests : AbstractConnectionTestFixture
         Assert.That(reader.GetValue(1), Is.EqualTo(true));
     }
 
+    public static IEnumerable<TestCaseData> SimpleAggregateFunctionInDynamicCases
+    {
+        get
+        {
+            yield return new TestCaseData("42", "SimpleAggregateFunction(sum, UInt64)", 42UL).SetName("Saf_Scalar");
+            yield return new TestCaseData("1.25", "SimpleAggregateFunction(anyLast, Decimal(18, 4))", new ClickHouseDecimal(1.25m)).SetName("Saf_Decimal");
+            yield return new TestCaseData("[1, 2]", "SimpleAggregateFunction(groupArrayArray, Array(UInt32))", new uint[] { 1, 2 }).SetName("Saf_Array");
+            yield return new TestCaseData("map(1, 2)", "SimpleAggregateFunction(sumMap, Map(UInt32, UInt64))", new Dictionary<uint, ulong> { [1] = 2 }).SetName("Saf_Map");
+            yield return new TestCaseData("[1, 2]", "SimpleAggregateFunction(groupArrayArray(5), Array(UInt32))", new uint[] { 1, 2 }).SetName("Saf_ParameterizedFunction");
+        }
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Dynamic)]
+    [TestCaseSource(typeof(DynamicTests), nameof(SimpleAggregateFunctionInDynamicCases))]
+    public async Task Read_SimpleAggregateFunctionInDynamic_ReturnsUnderlyingValue(string valueSql, string clickHouseType, object expectedValue)
+    {
+        // The trailing column is read from the same stream, so it only decodes correctly if the
+        // SimpleAggregateFunction type header consumed exactly its own bytes.
+        using var reader = await connection.ExecuteReaderAsync(
+            $"SELECT CAST(CAST({valueSql}, '{clickHouseType}') AS Dynamic) AS value, 7::Int32 AS tail");
+
+        ClassicAssert.IsTrue(reader.Read());
+        TestUtilities.AssertEqual(expectedValue, reader.GetValue(0));
+        Assert.That(reader.GetValue(1), Is.EqualTo(7));
+        ClassicAssert.IsFalse(reader.Read());
+    }
+
+    [Test]
+    [RequiredFeature(Feature.Dynamic)]
+    [TestCase("sumState(number)", "sum", 1UL)]
+    [TestCase("quantilesState(0.5, 0.9)(number)", "quantiles", new[] { 0.5, 0.9 })]
+    // A non-zero state serialization version leaves the header layout unchanged, so it decodes too,
+    // also when the version does not fit in 32 bits.
+    [TestCase("CAST(uniqExactState(number), 'AggregateFunction(1, uniqExact, UInt64)')", "uniqExact", 2UL)]
+    [TestCase("CAST(uniqExactState(number), 'AggregateFunction(4294967296, uniqExact, UInt64)')", "uniqExact", 2UL)]
+    public async Task Read_AggregateFunctionInDynamic_ThrowsAggregateFunctionException(string stateSql, string expectedFunction, object expectedFinalized)
+    {
+        var query = $"SELECT CAST({stateSql} AS Dynamic) AS value FROM numbers(2)";
+        using var reader = await connection.ExecuteReaderAsync(query);
+
+        var exception = Assert.Throws<AggregateFunctionType.AggregateFunctionException>(() =>
+        {
+            reader.Read();
+            reader.GetValue(0);
+        });
+        Assert.That(exception.Message, Does.Contain($"AggregateFunction({expectedFunction})"));
+        Assert.That(exception.Message, Does.Contain("finalizeAggregation()"));
+
+        // The function that the error names reads the state from the Dynamic column.
+        TestUtilities.AssertEqual(expectedFinalized, await connection.ExecuteScalarAsync($"SELECT finalizeAggregation(value) FROM ({query})"));
+    }
+
     [Test]
     [RequiredFeature(Feature.Dynamic)]
     public async Task Write_Null_ShouldRoundTrip()
