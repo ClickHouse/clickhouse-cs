@@ -858,8 +858,7 @@ public class PocoWriteIntegrationTests
         }
         finally
         {
-            await client.ExecuteAsync($"DROP TABLE IF EXISTS {source}", cancellationToken: None);
-            await client.ExecuteAsync($"DROP TABLE IF EXISTS {copy}", cancellationToken: None);
+            await TcpServerFixture.DropTablesAsync(source, copy);
         }
     }
 
