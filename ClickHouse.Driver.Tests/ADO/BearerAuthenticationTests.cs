@@ -154,6 +154,7 @@ public class BearerAuthenticationTests
         var reasons = new ConcurrentQueue<ClickHouseCredentialsRefreshReason>();
         var settings = new ClickHouseClientSettings(connectionString)
         {
+            CustomHeaders = TestUtilities.GetTestCustomHeaders(),
             CredentialsProvider = new FuncCredentialsProvider((request, _) =>
             {
                 reasons.Enqueue(request.Reason);

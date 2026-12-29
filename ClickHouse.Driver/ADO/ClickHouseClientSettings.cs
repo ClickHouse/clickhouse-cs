@@ -163,8 +163,10 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
 
     /// <summary>
     /// Gets or sets a provider of credentials: a token that expires, or a password that rotates. The client
-    /// reads the expiry of a JWT from the token, caches it, and calls the provider for a new one from one
-    /// minute before it expires. It calls the provider for each request when the expiry is not known.
+    /// reads the expiry of a JWT from the token, caches it, and calls the provider for a new one up to one
+    /// minute before it expires. It does not cache credentials whose expiry is not known, but requests that need
+    /// credentials at the same time share one call: the provider gives the credentials of one identity for the
+    /// whole client.
     /// Precedence: a non-empty <see cref="QueryOptions.BearerToken"/> (or <see cref="ClickHouseCommand.BearerToken"/>),
     /// then the provider, then <see cref="BearerToken"/>, then <see cref="Username"/> and <see cref="Password"/>.
     /// A provider that returns <see langword="null"/> selects the static credentials.

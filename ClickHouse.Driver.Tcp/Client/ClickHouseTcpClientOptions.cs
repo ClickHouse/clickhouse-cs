@@ -102,8 +102,8 @@ public sealed record ClickHouseTcpClientOptions
     /// <para>
     /// The client gets credentials before it opens a connection. It reads the expiry of a JWT from its <c>exp</c>
     /// claim (or takes <see cref="ClickHouseCredentials.ExpiresAt"/>), caches the credentials, and calls the provider
-    /// for new ones from one minute before they expire. When the expiry is unknown, it calls the provider for each new
-    /// connection. A provider that returns null selects <see cref="BearerToken"/>, else <see cref="Username"/> and
+    /// for new ones up to one minute before they expire. When the expiry is unknown, it calls the provider for each new
+    /// connection; connections that it opens at the same time share one call. A provider that returns null selects <see cref="BearerToken"/>, else <see cref="Username"/> and
     /// <see cref="Password"/>.
     /// </para>
     /// <para>

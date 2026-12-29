@@ -11,9 +11,10 @@ namespace ClickHouse.Driver;
 /// <para>
 /// The client decides when to refresh: the provider only gets new credentials. The client reads the expiry of a
 /// JWT from its <c>exp</c> claim (or takes <see cref="ClickHouseCredentials.ExpiresAt"/>), caches the credentials,
-/// and calls the provider again from one minute before they expire. Operations use the cached credentials
+/// and calls the provider again up to one minute before they expire. Operations use the cached credentials
 /// meanwhile. At most one call runs at a time. Credentials without a known expiry are not cached: the client calls
-/// the provider each time it needs them.
+/// the provider when it needs them and no call runs. Operations that need credentials at the same time share one
+/// call, so the provider gives the credentials of one identity for the whole client.
 /// </para>
 /// <para>
 /// The server can also reject credentials before they expire, for example a revoked token. The next call then has
