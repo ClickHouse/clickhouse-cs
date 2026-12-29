@@ -1,11 +1,19 @@
 ﻿using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace ClickHouse.Driver.Utility;
 
 internal static class StringExtensions
 {
+    /// <summary>
+    /// The start of a table function target, <c>FUNCTION name(</c> (also after <c>TABLE</c>): SQL, not a name.
+    /// </summary>
+    private static readonly Regex TableFunction = new(
+        @"\A[ \t\n\r\f\v]*(?:TABLE[ \t\n\r\f\v]+)?FUNCTION[ \t\n\r\f\v]+[A-Za-z_][A-Za-z0-9_]*[ \t\n\r\f\v]*\(",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     public static string Escape(this string str) => str.Replace("\\", "\\\\").Replace("\'", "\\\'").Replace("\n", "\\n").Replace("\t", "\\t");
 
     [SuppressMessage("Performance", "CA1865:Use char overload", Justification = "Not available in net462")]
@@ -43,6 +51,123 @@ internal static class StringExtensions
         builder.Append('`');
         return builder.ToString();
     }
+
+    /// <summary>
+    /// Encloses a possibly database-qualified name (<c>database.table</c>) in backticks, one part at a
+    /// time, so that a part which is not a legal unquoted identifier still reaches the server as a
+    /// single identifier. Parts that are already enclosed are left as they are, which keeps a name
+    /// that a caller pre-quoted from being quoted twice. Whitespace around a part is not a part of the
+    /// name, as in SQL. An empty part stays empty, so the server rejects the name. A table function
+    /// (<c>FUNCTION name(...)</c>) is SQL, not a name, so it is kept as written.
+    /// </summary>
+    /// <param name="str">Possibly qualified, possibly already enclosed name</param>
+    /// <returns>Name with every part enclosed</returns>
+    public static string EncloseQualifiedName(this string str) =>
+        string.IsNullOrEmpty(str) || TableFunction.IsMatch(str) ? str : EncloseParts(str);
+
+    /// <summary>
+    /// Encloses a column name of an INSERT column list in backticks, one part at a time, by the rules of
+    /// <see cref="EncloseQualifiedName"/>: a dotted name such as a Nested subcolumn (<c>n.a</c>) can be
+    /// quoted as a whole or part by part. A column name cannot be a table function.
+    /// </summary>
+    /// <param name="str">Column name, possibly dotted, possibly already enclosed</param>
+    /// <returns>Name with every part enclosed</returns>
+    public static string EncloseInsertColumnName(this string str) =>
+        string.IsNullOrEmpty(str) ? str : EncloseParts(str);
+
+    private static string EncloseParts(string str)
+    {
+        var builder = new StringBuilder(str.Length + 4);
+        var position = 0;
+        while (true)
+        {
+            var end = FindPartEnd(str, position);
+            builder.Append(EnclosePart(TrimWhitespace(str, position, end)));
+            if (end >= str.Length)
+                return builder.ToString();
+            builder.Append('.');
+            position = end + 1; // Skip the separator
+        }
+    }
+
+    /// <summary>
+    /// Encloses one part of a qualified name. A part the caller already enclosed is left as it is —
+    /// in backticks, or in the double quotes ClickHouse equally accepts around an identifier, which
+    /// is how a caller can have worked around the name not being enclosed at all.
+    /// </summary>
+    private static string EnclosePart(string part) =>
+        part.Length == 0 || ((part[0] == '`' || part[0] == '"') && FindQuotedEnd(part, 0) == part.Length)
+            ? part
+            : EncloseBareName(part);
+
+    /// <summary>
+    /// Encloses a name that is not quoted. Every character is a part of the name, so backslashes are
+    /// escaped too.
+    /// </summary>
+    private static string EncloseBareName(string name) => $"`{name.Replace("\\", "\\\\").Replace("`", "\\`")}`";
+
+    /// <summary>
+    /// Returns the index of the separator that ends the part starting at <paramref name="start"/>, or
+    /// the length of <paramref name="str"/> for the last part. A separator inside an enclosed part
+    /// belongs to the name, so it does not end the part.
+    /// </summary>
+    private static int FindPartEnd(string str, int start)
+    {
+        var i = start;
+        while (i < str.Length && IsWhitespace(str[i]))
+            i++;
+
+        if (i < str.Length && (str[i] == '`' || str[i] == '"'))
+        {
+            // An unterminated quote is a character of a name that is not enclosed
+            var quotedEnd = FindQuotedEnd(str, i);
+            if (quotedEnd > 0)
+                i = quotedEnd;
+        }
+
+        while (i < str.Length && str[i] != '.')
+            i++;
+
+        return i;
+    }
+
+    /// <summary>
+    /// Returns the index of the first character after the closing quote of the quoted identifier that
+    /// starts at <paramref name="start"/>, or -1 if it is not closed. A backslash escape and a doubled
+    /// quote do not close it, as in <see cref="ADO.Parameters.SqlTextScanner.SkipQuoted"/>.
+    /// </summary>
+    private static int FindQuotedEnd(string str, int start)
+    {
+        var quote = str[start];
+        for (var i = start + 1; i < str.Length; i++)
+        {
+            if (str[i] == '\\')
+            {
+                i++; // The escaped character cannot close the identifier
+            }
+            else if (str[i] == quote)
+            {
+                if (i + 1 >= str.Length || str[i + 1] != quote)
+                    return i + 1;
+
+                i++; // A doubled quote stands for the quote itself
+            }
+        }
+
+        return -1;
+    }
+
+    private static string TrimWhitespace(string str, int start, int end)
+    {
+        while (start < end && IsWhitespace(str[start]))
+            start++;
+        while (end > start && IsWhitespace(str[end - 1]))
+            end--;
+
+        return str[start..end];
+    }
+
+    private static bool IsWhitespace(char c) => c is ' ' or '\t' or '\n' or '\r' or '\f' or '\v';
 
     /// <summary>
     /// Removes the enclosing backticks (`) from an identifier and unescapes the escape sequences
