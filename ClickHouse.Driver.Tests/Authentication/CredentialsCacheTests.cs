@@ -638,6 +638,57 @@ public class CredentialsCacheTests
         });
     }
 
+    // The result of a call that a rejection overtook can be the rejected credentials, so its waiters do not get it:
+    // they get the result of the next call, which has the reason Rejected. With anotherCallerFirst, a caller that came
+    // after the rejection has already started that call, and the waiters join it.
+    [Test]
+    public async Task GetAsync_RejectionWhileACallerWaits_CallerGetsTheResultOfTheNextCall([Values] bool expiryKnown, [Values] bool anotherCallerFirst)
+    {
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondCallStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ClickHouseCredentials first = null;
+        var provider = new FakeProvider();
+        provider.Next = async (n, _) =>
+        {
+            if (n == 2)
+            {
+                // A provider with its own cache: it gives the same credentials until it is told they were rejected.
+                secondCallStarted.TrySetResult(true);
+                await release.Task;
+                return first;
+            }
+
+            var credentials = expiryKnown ? Bearer(n, TimeSpan.FromHours(1)) : ClickHouseCredentials.CreateBasic("user", $"password-{n}");
+            first ??= credentials;
+            return credentials;
+        };
+        using var cache = CreateCache(provider);
+        var rejected = await cache.GetAsync(CancellationToken.None);
+        if (expiryKnown)
+            now = rejected.EffectiveExpiresAt.Value - TimeSpan.FromSeconds(5); // expired: a caller waits for a new token
+        var waiting = cache.GetAsync(CancellationToken.None).AsTask(); // starts call 2 and waits for it
+        await secondCallStarted.Task.WaitAsync(Timeout);
+
+        cache.Invalidate(rejected);
+        var later = anotherCallerFirst ? cache.GetAsync(CancellationToken.None).AsTask() : null;
+        release.SetResult(true);
+        var result = await waiting.WaitAsync(Timeout);
+        var laterResult = later is null ? null : await later.WaitAsync(Timeout);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(expiryKnown ? result.BearerToken : result.Password, Is.EqualTo(expiryKnown ? "token-3" : "password-3"));
+            if (anotherCallerFirst)
+                Assert.That(laterResult, Is.SameAs(result));
+            Assert.That(provider.Reasons, Is.EqualTo(new[]
+            {
+                ClickHouseCredentialsRefreshReason.Initial,
+                ClickHouseCredentialsRefreshReason.Expiring,
+                ClickHouseCredentialsRefreshReason.Rejected,
+            }));
+        });
+    }
+
     private sealed class RecordingSynchronizationContext : SynchronizationContext
     {
     }

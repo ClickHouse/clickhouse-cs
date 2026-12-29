@@ -10,7 +10,9 @@ namespace ClickHouse.Driver.Authentication;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Credentials without a known expiry are not cached: each <see cref="GetAsync"/> calls the provider.
+/// Credentials without a known expiry are not cached: a <see cref="GetAsync"/> that comes while no provider call runs
+/// starts one. Callers that come while a call runs share its result, so the provider gives the credentials of one
+/// identity for the whole client.
 /// Credentials with a known expiry (<see cref="ClickHouseCredentials.EffectiveExpiresAt"/>) are cached.
 /// They are <em>expired</em> from <see cref="ExpiredMargin"/> before the expiry: callers then wait for a
 /// new value. They are <em>expiring</em> from the refresh window before the expiry (the smaller of
@@ -25,7 +27,9 @@ namespace ClickHouse.Driver.Authentication;
 /// </para>
 /// <para>
 /// At most one provider call runs at a time, on a thread-pool thread. It gets a token that
-/// <see cref="Dispose"/> cancels; the token of a caller cancels only the wait of that caller.
+/// <see cref="Dispose"/> cancels; the token of a caller cancels only the wait of that caller. Callers that wait for
+/// a call when a rejection comes do not get its result, which can be the rejected credentials: they wait for the
+/// next call, which has the reason <see cref="ClickHouseCredentialsRefreshReason.Rejected"/>.
 /// </para>
 /// </remarks>
 internal sealed class CredentialsCache : IDisposable
@@ -53,8 +57,7 @@ internal sealed class CredentialsCache : IDisposable
     // All the fields below are guarded by `gate`.
     private ClickHouseCredentials cached;
     private DateTimeOffset cachedAt;
-    private Task<ClickHouseCredentials> refresh;
-    private int refreshStartedAtRejection;
+    private Refresh refresh;
     private int rejections;
     private ClickHouseCredentialsRefreshReason nextReason = ClickHouseCredentialsRefreshReason.Initial;
     private DateTimeOffset noBackgroundRefreshBefore = DateTimeOffset.MinValue;
@@ -123,12 +126,12 @@ internal sealed class CredentialsCache : IDisposable
             {
                 // A call that started before the last rejection can return the rejected credentials, so a
                 // caller does not join it: a new call runs after it.
-                if (refresh is null || refreshStartedAtRejection != rejections)
+                if (refresh is null || refresh.StartedAtRejection != rejections)
                 {
                     started = BeginRefreshLocked(background: false);
                 }
 
-                pending = refresh;
+                pending = refresh.Completion.Task;
             }
         }
 
@@ -231,9 +234,8 @@ internal sealed class CredentialsCache : IDisposable
 
     private Refresh BeginRefreshLocked(bool background)
     {
-        var started = new Refresh(nextReason, rejections, background, previous: refresh);
-        refresh = started.Completion.Task;
-        refreshStartedAtRejection = rejections;
+        var started = new Refresh(nextReason, rejections, background, previous: refresh?.ProviderCallEnded.Task);
+        refresh = started;
         return started;
     }
 
@@ -256,8 +258,9 @@ internal sealed class CredentialsCache : IDisposable
     {
         if (run.Previous is not null)
         {
-            // One provider call at a time: wait for the older call, whatever its result.
-            await Task.WhenAny(run.Previous).ConfigureAwait(false);
+            // One provider call at a time: wait for the older call to return. Not for its waiters: they can wait
+            // for this call.
+            await run.Previous.ConfigureAwait(false);
         }
 
         ClickHouseCredentials credentials;
@@ -270,7 +273,7 @@ internal sealed class CredentialsCache : IDisposable
         {
             lock (gate)
             {
-                if (ReferenceEquals(refresh, run.Completion.Task))
+                if (ReferenceEquals(refresh, run))
                 {
                     refresh = null;
                 }
@@ -280,6 +283,8 @@ internal sealed class CredentialsCache : IDisposable
                     noBackgroundRefreshBefore = utcNow() + FailedRefreshBackoff;
                 }
             }
+
+            run.ProviderCallEnded.TrySetResult();
 
             run.Completion.TrySetException(ex);
 
@@ -294,15 +299,15 @@ internal sealed class CredentialsCache : IDisposable
             return;
         }
 
+        Refresh next = null;
+        Refresh joined = null;
         lock (gate)
         {
-            if (ReferenceEquals(refresh, run.Completion.Task))
+            if (ReferenceEquals(refresh, run))
             {
                 refresh = null;
             }
 
-            // After a rejection that came while this call ran, the result can be the rejected credentials:
-            // give it to the waiters of this call, but do not keep it.
             if (run.StartedAtRejection == rejections)
             {
                 nextReason = ClickHouseCredentialsRefreshReason.Expiring;
@@ -316,10 +321,57 @@ internal sealed class CredentialsCache : IDisposable
                     cached = null;
                 }
             }
+            else if (!disposed)
+            {
+                // A rejection came while this call ran, so the result can be the rejected credentials. Do not keep
+                // it, and do not give it to the waiters of this call: they wait for the next call, which has the
+                // reason Rejected. A call that started after the rejection can already run.
+                if (refresh is null || refresh.StartedAtRejection != rejections)
+                {
+                    next = BeginRefreshLocked(background: false);
+                }
+
+                joined = refresh;
+            }
         }
 
-        run.Completion.TrySetResult(credentials);
+        run.ProviderCallEnded.TrySetResult();
+        if (joined is null)
+        {
+            run.Completion.TrySetResult(credentials);
+            return;
+        }
+
+        Run(next);
+        CompleteWith(run.Completion, joined.Completion.Task);
     }
+
+    // Gives the result of a later provider call to the waiters of an earlier one.
+    private static void CompleteWith(TaskCompletionSource<ClickHouseCredentials> waiters, Task<ClickHouseCredentials> call)
+        => call.ContinueWith(
+            static (completed, state) =>
+            {
+                var target = (TaskCompletionSource<ClickHouseCredentials>)state;
+                if (completed.IsFaulted)
+                {
+                    target.TrySetException(completed.Exception.InnerExceptions);
+
+                    // As for the call itself: the waiters can all have stopped waiting.
+                    _ = target.Task.Exception;
+                }
+                else if (completed.IsCanceled)
+                {
+                    target.TrySetCanceled();
+                }
+                else
+                {
+                    target.TrySetResult(completed.Result);
+                }
+            },
+            waiters,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
     private void ReportBackgroundFailure(Exception exception)
     {
@@ -336,7 +388,7 @@ internal sealed class CredentialsCache : IDisposable
 
     private sealed class Refresh
     {
-        internal Refresh(ClickHouseCredentialsRefreshReason reason, int startedAtRejection, bool background, Task<ClickHouseCredentials> previous)
+        internal Refresh(ClickHouseCredentialsRefreshReason reason, int startedAtRejection, bool background, Task previous)
         {
             Reason = reason;
             StartedAtRejection = startedAtRejection;
@@ -347,12 +399,16 @@ internal sealed class CredentialsCache : IDisposable
         // Waiters continue on their own threads, not inside RunRefreshAsync.
         internal TaskCompletionSource<ClickHouseCredentials> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        // Set when the provider call returns or throws, before the waiters get a result. The next call waits for
+        // it, and not for Completion: the waiters of this call can wait for that next call.
+        internal TaskCompletionSource ProviderCallEnded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         internal ClickHouseCredentialsRefreshReason Reason { get; }
 
         internal int StartedAtRejection { get; }
 
         internal bool Background { get; }
 
-        internal Task<ClickHouseCredentials> Previous { get; }
+        internal Task Previous { get; }
     }
 }
