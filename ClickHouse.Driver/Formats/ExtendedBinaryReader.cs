@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Buffers;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
@@ -6,6 +8,9 @@ namespace ClickHouse.Driver.Formats;
 
 internal class ExtendedBinaryReader : BinaryReader
 {
+    /// <summary>The largest byte count allocated before the bytes are known to exist (1 MiB).</summary>
+    private const int MaxTrustedAllocation = 1 << 20;
+
     private readonly PeekableStreamWrapper streamWrapper;
 
     public ExtendedBinaryReader(Stream stream)
@@ -16,17 +21,65 @@ internal class ExtendedBinaryReader : BinaryReader
 
     public new int Read7BitEncodedInt() => base.Read7BitEncodedInt();
 
-    /// <summary>
-    /// Performs guaranteed read of requested number of bytes, or throws an exception
-    /// </summary>
-    /// <param name="count">number of bytes to read</param>
-    /// <returns>number of bytes read, always equals to count</returns>
-    /// <exception cref="EndOfStreamException">thrown if requested number of bytes is not available</exception>
+    /// <summary>Reads exactly <paramref name="count"/> bytes, allocating beyond 1 MiB only for bytes that arrived.</summary>
+    /// <param name="count">The number of bytes to read. It can come from the wire, so it is not trusted above 1 MiB.</param>
+    /// <returns>An array of exactly <paramref name="count"/> bytes.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="count"/> is negative.</exception>
+    /// <exception cref="EndOfStreamException">Thrown if the stream ends before <paramref name="count"/> bytes are read.</exception>
     public override byte[] ReadBytes(int count)
     {
-        var buffer = new byte[count];
-        Read(buffer, 0, count);
-        return buffer;
+        if (count < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), "Byte count must not be negative");
+        }
+
+        if (count <= MaxTrustedAllocation)
+        {
+            var buffer = new byte[count];
+            Read(buffer, 0, count);
+            return buffer;
+        }
+
+        return ReadBytesInSegments(count);
+    }
+
+    /// <summary>Reads an untrusted large count into pooled segments, then copies them into one array allocated after the bytes arrived.</summary>
+    /// <param name="count">The number of bytes to read, above <see cref="MaxTrustedAllocation"/>.</param>
+    /// <returns>An array of exactly <paramref name="count"/> bytes.</returns>
+    /// <exception cref="EndOfStreamException">Thrown if the stream ends before <paramref name="count"/> bytes are read.</exception>
+    private byte[] ReadBytesInSegments(int count)
+    {
+        var segments = new List<byte[]>();
+        try
+        {
+            for (var remaining = count; remaining > 0;)
+            {
+                var size = Math.Min(remaining, MaxTrustedAllocation);
+                var segment = ArrayPool<byte>.Shared.Rent(size);
+                segments.Add(segment);
+
+                ReadBytes(segment.AsSpan(0, size));
+                remaining -= size;
+            }
+
+            var result = new byte[count];
+            var offset = 0;
+            foreach (var segment in segments)
+            {
+                var size = Math.Min(count - offset, MaxTrustedAllocation);
+                segment.AsSpan(0, size).CopyTo(result.AsSpan(offset));
+                offset += size;
+            }
+
+            return result;
+        }
+        finally
+        {
+            foreach (var segment in segments)
+            {
+                ArrayPool<byte>.Shared.Return(segment);
+            }
+        }
     }
 
     /// <summary>
