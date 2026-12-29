@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO.Readers;
 using ClickHouse.Driver.Types;
@@ -38,9 +39,13 @@ internal class SchemaResolver
     /// <param name="table">The destination table name (without database prefix).</param>
     /// <param name="columns">The columns to insert, or <c>null</c> for all columns.</param>
     /// <param name="options">Insert options controlling schema resolution strategy.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the probe query of this call. With <see cref="InsertOptions.UseSchemaCache"/>, it cancels only the wait of
+    /// this call: the other inserts into the table can wait for the same query.
+    /// </param>
     /// <returns>Enclosed column names and their parsed <see cref="ClickHouseType"/> instances.</returns>
     internal async Task<(string[] names, ClickHouseType[] types)> ResolveAsync(
-        string table, IEnumerable<string> columns, InsertOptions options)
+        string table, IEnumerable<string> columns, InsertOptions options, CancellationToken cancellationToken)
     {
         // Priority 1: User-provided schema
         if (options.ColumnTypes is { Count: > 0 })
@@ -59,7 +64,7 @@ internal class SchemaResolver
                     {
                         try
                         {
-                            var (names, types) = await LoadAsync(table, options).ConfigureAwait(false);
+                            var (names, types) = await LoadAsync(table, options, columns: null, CancellationToken.None).ConfigureAwait(false);
                             return new CachedSchema(names, types);
                         }
                         catch
@@ -70,13 +75,29 @@ internal class SchemaResolver
                         }
                     },
                     isThreadSafe: true));
-            var cached = await lazy.Value.ConfigureAwait(false);
+            var load = lazy.Value;
+            CachedSchema cached;
+            try
+            {
+                cached = await load.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The query goes on for the other inserts. Read its exception, if it fails, so that a failure that no
+                // insert waits for does not reach TaskScheduler.UnobservedTaskException.
+                _ = load.ContinueWith(
+                    static t => _ = t.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                throw;
+            }
 
             return cached.Select(columns);
         }
 
         // Priority 3: Default, query every time
-        return await LoadAsync(table, options, columns).ConfigureAwait(false);
+        return await LoadAsync(table, options, columns, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -84,13 +105,13 @@ internal class SchemaResolver
     /// from the server without transferring any row data.
     /// </summary>
     private async Task<(string[] names, ClickHouseType[] types)> LoadAsync(
-        string table, QueryOptions options, IEnumerable<string> columns = null)
+        string table, QueryOptions options, IEnumerable<string> columns, CancellationToken cancellationToken)
     {
         var columnsExpr = columns == null || !columns.Any()
             ? "*"
             : string.Join(",", columns.Select(c => c.EncloseColumnName()));
         using var reader = (ClickHouseDataReader)await client.ExecuteReaderAsync(
-            $"SELECT {columnsExpr} FROM {table} WHERE 1=0", null, options).ConfigureAwait(false);
+            $"SELECT {columnsExpr} FROM {table} WHERE 1=0", null, options, cancellationToken).ConfigureAwait(false);
         var types = reader.GetClickHouseColumnTypes();
         var names = reader.GetColumnNames().Select(c => c.EncloseColumnName()).ToArray();
         return (names, types);

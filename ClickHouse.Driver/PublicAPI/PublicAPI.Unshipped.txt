@@ -1,0 +1,2 @@
+ClickHouse.Driver.ADO.ClickHouseClientSettings.CredentialsProvider.get -> ClickHouse.Driver.IClickHouseCredentialsProvider
+ClickHouse.Driver.ADO.ClickHouseClientSettings.CredentialsProvider.init -> void

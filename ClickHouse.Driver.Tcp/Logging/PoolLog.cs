@@ -35,7 +35,7 @@ internal static partial class PoolLog
     [LoggerMessage(
         EventId = 3003,
         Level = LogLevel.Debug,
-        Message = "Retired {Count} idle connections past MaxConnectionLifetime or IdleTimeout")]
+        Message = "Retired {Count} idle connections past MaxConnectionLifetime, IdleTimeout, or the expiry of their credentials")]
     public static partial void Retired(ILogger logger, int count);
 
     [LoggerMessage(

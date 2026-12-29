@@ -46,6 +46,7 @@ jobs:
       CLICKHOUSE_CLOUD_HOST: ${{ secrets.CLICKHOUSE_CLOUD_HOST }}
       CLICKHOUSE_CLOUD_USER: ${{ secrets.CLICKHOUSE_CLOUD_USER }}
       CLICKHOUSE_CLOUD_PASSWORD: ${{ secrets.CLICKHOUSE_CLOUD_PASSWORD }}
+      JWT_PKEY: ${{ secrets.JWT_PKEY }}
     with:
       # The same commit as the cloud job.
       ref: ${{ github.sha }}

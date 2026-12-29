@@ -90,7 +90,7 @@ internal sealed class PooledConnection
     internal bool CanBeRented(ClickHouseTcpClientOptions options)
         => !IsExpired(options) && Connection.IsReusable;
 
-    /// <summary>Whether either time limit has retired this connection.</summary>
+    /// <summary>Whether a time limit has retired this connection: its age, its idle time, or the expiry of its credentials.</summary>
     /// <param name="options">The client options holding the age and idle limits.</param>
     /// <returns>True when the connection must be closed rather than reused.</returns>
     /// <remarks>
@@ -99,7 +99,25 @@ internal sealed class PooledConnection
     /// connections to meet the count would hold sockets that serve nobody.
     /// </remarks>
     internal bool IsExpired(ClickHouseTcpClientOptions options)
-        => IsPastLifetime(options.MaxConnectionLifetime) || IsPastIdleTimeout(options.IdleTimeout);
+        => IsPastLifetime(options.MaxConnectionLifetime) || IsPastIdleTimeout(options.IdleTimeout) || IsPastCredentialsExpiry;
+
+    /// <summary>
+    /// Whether the credentials this connection authenticated with have expired: they came from the
+    /// <see cref="ClickHouseTcpClientOptions.CredentialsProvider"/> with a known expiry, and it is 10 seconds away or
+    /// less. Read from the wall clock of the pool's <see cref="TimeProvider"/>, because an expiry is a point in time.
+    /// </summary>
+    /// <remarks>
+    /// The server can remove the user of a JWT after the token expires, so a connection past this point can fail at
+    /// its next operation. Like the other limits, it is read between operations only.
+    /// </remarks>
+    internal bool IsPastCredentialsExpiry => Connection.CredentialsExpiry?.IsExpired(time.GetUtcNow()) == true;
+
+    /// <summary>
+    /// Starts to get new credentials in the background when the ones of this connection expire soon. The pool calls it
+    /// at checkout: a busy pool can reuse its connections until they expire, and opens none that would ask for new
+    /// credentials before that.
+    /// </summary>
+    internal void RefreshCredentialsIfExpiring() => Connection.CredentialsExpiry?.RefreshIfExpiring(time.GetUtcNow());
 
     /// <summary>Whether the connection is too old to hand out.</summary>
     /// <param name="maxLifetime">The configured age limit, or <see cref="TimeSpan.Zero"/> for none.</param>

@@ -39,11 +39,12 @@ internal class QueryResult
         ServerTimezone = ExtractTimezone(httpResponseMessage);
     }
 
+    internal const string QueryIdHeader = "X-ClickHouse-Query-Id";
+
     internal static string ExtractQueryId(HttpResponseMessage response)
     {
-        const string queryIdHeader = "X-ClickHouse-Query-Id";
-        if (response.Headers.Contains(queryIdHeader))
-            return response.Headers.GetValues(queryIdHeader).FirstOrDefault();
+        if (response.Headers.Contains(QueryIdHeader))
+            return response.Headers.GetValues(QueryIdHeader).FirstOrDefault();
         else
             return null;
     }

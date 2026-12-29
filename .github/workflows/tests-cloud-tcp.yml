@@ -12,7 +12,7 @@ on:
         required: false
         type: string
     # Named one by one instead of taking `secrets: inherit` from the caller, so this job gets the
-    # three Cloud credentials it uses and nothing else.
+    # three Cloud credentials and the JWT signing key it uses and nothing else.
     secrets:
       CLICKHOUSE_CLOUD_HOST:
         required: true
@@ -20,6 +20,9 @@ on:
         required: true
       CLICKHOUSE_CLOUD_PASSWORD:
         required: true
+      # Without it, the Sign JWT step shows a warning and the JWT tests are skipped.
+      JWT_PKEY:
+        required: false
 
 permissions:
   contents: read
@@ -75,6 +78,25 @@ jobs:
         with:
           dotnet-version: |
             10.x
+
+      # The JWT tests (BearerAuthenticationIntegrationTests) need a valid token and an expired one. Sign new ones for
+      # this run with the JWT_PKEY secret; .github/scripts/README.md describes the Cloud setup. The valid token
+      # outlives the job's timeout. Only this step gets the private key; the Test step gets the masked tokens.
+      - name: Sign JWT
+        id: jwt
+        run: |
+          if [ -z "$JWT_PKEY" ]; then
+            echo "::warning title=JWT tests skipped::The JWT_PKEY secret is not set. See .github/scripts/README.md."
+            exit 0
+          fi
+          token="$(dotnet run .github/scripts/jwt.cs -- token --ttl 2700)"
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+          expired_token="$(dotnet run .github/scripts/jwt.cs -- token --expired)"
+          echo "::add-mask::$expired_token"
+          echo "expired_token=$expired_token" >> "$GITHUB_OUTPUT"
+        env:
+          JWT_PKEY: ${{ secrets.JWT_PKEY }}
 
       - name: Wake up the Cloud service
         # An idle Cloud service wakes on the first request, and that can take longer than the 30 s DialTimeout of
@@ -163,3 +185,5 @@ jobs:
           # Makes the fixture refuse a connection string that forgot UseTls, rather than quietly running the
           # suite in the clear against a public endpoint.
           CLICKHOUSE_TEST_ENVIRONMENT: cloud
+          CLICKHOUSE_CLOUD_JWT: ${{ steps.jwt.outputs.token }}
+          CLICKHOUSE_CLOUD_JWT_EXPIRED: ${{ steps.jwt.outputs.expired_token }}

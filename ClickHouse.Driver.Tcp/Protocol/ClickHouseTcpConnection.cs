@@ -8,6 +8,7 @@ using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using ClickHouse.Driver.Compression;
+using ClickHouse.Driver.Tcp.Client;
 using ClickHouse.Driver.Tcp.Compression;
 using ClickHouse.Driver.Tcp.Format;
 using ClickHouse.Driver.Tcp.Types;
@@ -199,6 +200,13 @@ internal sealed class ClickHouseTcpConnection : IDisposable, IAsyncDisposable
 
     /// <summary>The server identity and protocol details decoded during the handshake.</summary>
     public ServerHandshake Server => server;
+
+    /// <summary>
+    /// When the credentials that this connection authenticated with expire, or null when they do not come from the
+    /// client's <see cref="ClickHouseTcpClientOptions.CredentialsProvider"/> or their expiry is not known. Set by the
+    /// factory that opened the connection, before the pool sees it.
+    /// </summary>
+    internal CredentialsExpiry CredentialsExpiry { get; set; }
 
     /// <summary>The protocol version negotiated with the server, and the authority for version-gated fields.</summary>
     public NegotiatedProtocol Protocol => server.Negotiated;

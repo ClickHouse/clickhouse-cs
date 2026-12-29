@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
+using System.Runtime.CompilerServices;
 using ClickHouse.Driver.ADO.Parameters;
 using ClickHouse.Driver.ADO.Readers;
 using ClickHouse.Driver.Utility;
@@ -58,6 +59,7 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
         Username = other.Username;
         Password = other.Password;
         BearerToken = other.BearerToken;
+        CredentialsProvider = other.CredentialsProvider;
         UseCompression = other.UseCompression;
         UseCustomDecimals = other.UseCustomDecimals;
         ReadStringsAsByteArrays = other.ReadStringsAsByteArrays;
@@ -158,6 +160,24 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
     /// Default: null
     /// </summary>
     public string BearerToken { get; init; }
+
+    /// <summary>
+    /// Gets or sets a provider of credentials: a token that expires, or a password that rotates. The client
+    /// reads the expiry of a JWT from the token, caches it, and calls the provider for a new one up to one
+    /// minute before it expires. It does not cache credentials whose expiry is not known, but requests that need
+    /// credentials at the same time share one call: the provider gives the credentials of one identity for the
+    /// whole client.
+    /// Precedence: a non-empty <see cref="QueryOptions.BearerToken"/> (or <see cref="ClickHouseCommand.BearerToken"/>),
+    /// then the provider, then <see cref="BearerToken"/>, then <see cref="Username"/> and <see cref="Password"/>.
+    /// A provider that returns <see langword="null"/> selects the static credentials.
+    /// When the server rejects the credentials before they expire, the request fails with the server error,
+    /// and the next request gets new credentials, with
+    /// <see cref="ClickHouseCredentialsRefreshReason.Rejected"/>. The client does not send a request again.
+    /// The provider has no connection string key: a connection that is made again from its
+    /// <see cref="ClickHouseConnection.ConnectionString"/> has no provider.
+    /// Default: null
+    /// </summary>
+    public IClickHouseCredentialsProvider CredentialsProvider { get; init; }
 
     /// <summary>
     /// Gets or sets whether to use compression for data transfer. This is the master switch: when false
@@ -520,6 +540,7 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
                Username == other.Username &&
                Password == other.Password &&
                BearerToken == other.BearerToken &&
+               ReferenceEquals(CredentialsProvider, other.CredentialsProvider) &&
                UseCompression == other.UseCompression &&
                UseCustomDecimals == other.UseCustomDecimals &&
                ReadStringsAsByteArrays == other.ReadStringsAsByteArrays &&
@@ -569,6 +590,7 @@ public class ClickHouseClientSettings : IEquatable<ClickHouseClientSettings>
         hash.Add(Username);
         hash.Add(Password);
         hash.Add(BearerToken);
+        hash.Add(CredentialsProvider is null ? 0 : RuntimeHelpers.GetHashCode(CredentialsProvider));
         hash.Add(UseCompression);
         hash.Add(UseCustomDecimals);
         hash.Add(ReadStringsAsByteArrays);

@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
 using ClickHouse.Driver.ADO.Parameters;
 using ClickHouse.Driver.ADO.Readers;
+using ClickHouse.Driver.Authentication;
 using ClickHouse.Driver.Compression;
 using ClickHouse.Driver.Copy;
 using ClickHouse.Driver.Copy.Serializer;
@@ -75,6 +76,7 @@ public sealed class ClickHouseClient : IClickHouseClient
     private readonly Uri serverUri;
     private readonly ILoggerFactory loggerFactory;
     private readonly UserAgentProvider userAgentProvider;
+    private readonly CredentialsCache credentialsCache;
 
     private static readonly RecyclableMemoryStreamManager CommonMemoryStreamManager = new(new RecyclableMemoryStreamManager.Options
     {
@@ -160,6 +162,16 @@ public sealed class ClickHouseClient : IClickHouseClient
         httpClientFactory = CreateHttpClientFactory(settings);
         schemaResolver = new SchemaResolver(this);
         userAgentProvider = new UserAgentProvider(Settings.ApplicationInfo);
+
+        if (Settings.CredentialsProvider != null)
+        {
+            credentialsCache = new CredentialsCache(
+                Settings.CredentialsProvider,
+                ex => GetLogger(ClickHouseLogCategories.Connection)?.LogWarning(
+                    ex,
+                    "The credentials provider failed to refresh the credentials. The cached credentials stay in use until they expire."));
+            disposables.Add(credentialsCache);
+        }
     }
 
     /// <summary>
@@ -207,11 +219,18 @@ public sealed class ClickHouseClient : IClickHouseClient
             var pingUri = new UriBuilder(serverUri) { Path = serverUri.AbsolutePath.TrimEnd('/') + "/ping" }.Uri;
             using var request = new HttpRequestMessage(HttpMethod.Get, pingUri);
             AddDefaultHttpHeaders(request.Headers, queryOptions);
+            var credentials = await ApplyAuthorizationAsync(request.Headers, queryOptions, cancellationToken).ConfigureAwait(false);
 
             using var response = await SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
 
-            // No response-decompression seam here on purpose: /ping is judged purely by its status code
-            // and its body is never read, so a transport-compressed body would never be misinterpreted.
+            // /ping is judged by its status code. ClickHouse answers /ping without checking credentials, but a
+            // proxy in front of it can reject them: the error body is read only to see whether it rejected
+            // credentials from the provider. The error-body reader decodes a compressed body.
+            if (credentials != null && !response.IsSuccessStatusCode)
+            {
+                await ReadErrorAndInvalidateIfRejectedAsync(response, query: null, TryGetExceptionCodeHeader(response), credentials).ConfigureAwait(false);
+            }
+
             return response.IsSuccessStatusCode;
         }
         catch (Exception ex)
@@ -357,10 +376,12 @@ public sealed class ClickHouseClient : IClickHouseClient
         HttpResponseMessage response = null;
         try
         {
+            var credentials = await ApplyAuthorizationAsync(postMessage.Headers, options, cancellationToken).ConfigureAwait(false);
+
             response = await SendAsync(postMessage, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
                 .ConfigureAwait(false);
 
-            var handled = await HandleError(response, sql, activity).ConfigureAwait(false);
+            var handled = await HandleError(response, sql, activity, credentials).ConfigureAwait(false);
             var result = new QueryResult(handled);
 
             if (isDebugLoggingEnabled)
@@ -702,7 +723,7 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// and <see cref="InsertBinaryAsync{T}(string, IEnumerable{T}, InsertOptions, CancellationToken)"/>.
     /// </summary>
     private async Task<InsertPlan> PrepareInsertAsync(
-        string table, IEnumerable<string> columns, InsertOptions options)
+        string table, IEnumerable<string> columns, InsertOptions options, CancellationToken cancellationToken)
     {
         options ??= new InsertOptions();
 
@@ -729,7 +750,7 @@ public sealed class ClickHouseClient : IClickHouseClient
         var logger = GetLogger(ClickHouseLogCategories.Client);
         logger?.LogDebug("Loading metadata for table {Table}.", table);
 
-        var (columnNames, columnTypes) = await schemaResolver.ResolveAsync(table, columns, options).ConfigureAwait(false);
+        var (columnNames, columnTypes) = await schemaResolver.ResolveAsync(table, columns, options, cancellationToken).ConfigureAwait(false);
         if (columnNames == null || columnTypes == null)
             throw new InvalidOperationException("Column names not initialized. Initialization failed.");
 
@@ -759,7 +780,7 @@ public sealed class ClickHouseClient : IClickHouseClient
         CancellationToken cancellationToken)
         where T : class
     {
-        var plan = await PrepareInsertAsync(table, properties.Select(x => x.ColumnName), options).ConfigureAwait(false);
+        var plan = await PrepareInsertAsync(table, properties.Select(x => x.ColumnName), options, cancellationToken).ConfigureAwait(false);
         var serializer = PocoBatchSerializer.GetByRowBinaryFormat(plan.Options.Format);
 
         // The RowBinary fast path writes each column through a compiled, box-free delegate. The
@@ -882,7 +903,7 @@ public sealed class ClickHouseClient : IClickHouseClient
         if (rows is null)
             throw new ArgumentNullException(nameof(rows));
 
-        var plan = await PrepareInsertAsync(table, columns, options).ConfigureAwait(false);
+        var plan = await PrepareInsertAsync(table, columns, options, cancellationToken).ConfigureAwait(false);
         var serializer = BatchSerializer.GetByRowBinaryFormat(plan.Options.Format);
         int queryIdCounter = 0;
 
@@ -992,6 +1013,8 @@ public sealed class ClickHouseClient : IClickHouseClient
         // so it advertises no codec rather than one the caller never asked for and nothing would decode.
         AddDefaultHttpHeaders(postMessage.Headers, queryOptions, rawBody: true);
 
+        // The message owns the content from here: disposing the message disposes the content (and the
+        // caller's stream) once, also when the credentials provider below throws.
         postMessage.Content = content;
         postMessage.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         if (!string.IsNullOrEmpty(contentEncoding))
@@ -1004,10 +1027,12 @@ public sealed class ClickHouseClient : IClickHouseClient
         HttpResponseMessage response = null;
         try
         {
+            var credentials = await ApplyAuthorizationAsync(postMessage.Headers, queryOptions, token).ConfigureAwait(false);
+
             response = await SendAsync(postMessage, HttpCompletionOption.ResponseContentRead, token).ConfigureAwait(false);
             GetLogger(ClickHouseLogCategories.Transport)?.LogDebug("Streamed request to {Endpoint} received response {StatusCode}.", serverUri, response.StatusCode);
 
-            return await HandleError(response, sql, activity).ConfigureAwait(false);
+            return await HandleError(response, sql, activity, credentials).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1112,21 +1137,12 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// explicitly still applies, to either kind of request — asking for a codec on a verbatim body is how
     /// a caller exports compressed bytes on purpose.
     /// </summary>
+    /// <remarks>
+    /// The <c>Authorization</c> header is not set here: <see cref="ApplyAuthorizationAsync"/> sets it,
+    /// because a credentials provider is asynchronous.
+    /// </remarks>
     internal void AddDefaultHttpHeaders(HttpRequestHeaders headers, QueryOptions queryOverride = null, bool rawBody = false)
     {
-        // Priority: override > connection-level bearer token > basic auth
-        var bearerToken = queryOverride?.BearerToken ?? Settings.BearerToken;
-        if (!string.IsNullOrEmpty(bearerToken))
-        {
-            headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
-        }
-        else
-        {
-            headers.Authorization = new AuthenticationHeaderValue(
-                "Basic",
-                Convert.ToBase64String(Encoding.UTF8.GetBytes($"{Settings.Username}:{Settings.Password}")));
-        }
-
         headers.UserAgent.Add(userAgentProvider.DriverProductInfo);
         headers.UserAgent.Add(userAgentProvider.MetadataProductInfo);
         headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -1163,6 +1179,66 @@ public sealed class ClickHouseClient : IClickHouseClient
         // default codecs, and any value injected via CustomHeaders — and applies to the raw path too:
         // there the caller has asked for the encoding themselves, so honouring it is not a silent change.
         ApplyAcceptEncodingOverride(headers, queryOverride?.AcceptEncoding);
+    }
+
+    /// <summary>
+    /// Sets the <c>Authorization</c> header. Precedence: a non-empty per-query
+    /// <see cref="QueryOptions.BearerToken"/>, then the credentials provider, then
+    /// <see cref="ClickHouseClientSettings.BearerToken"/>, then <see cref="ClickHouseClientSettings.Username"/>
+    /// and <see cref="ClickHouseClientSettings.Password"/>. An empty per-query token counts as not set.
+    /// </summary>
+    /// <returns>
+    /// The credentials from the provider that the header carries, or <see langword="null"/> when the
+    /// header carries static credentials.
+    /// </returns>
+    internal async ValueTask<ClickHouseCredentials> ApplyAuthorizationAsync(HttpRequestHeaders headers, QueryOptions queryOverride, CancellationToken cancellationToken)
+    {
+        var perQueryToken = queryOverride?.BearerToken;
+        if (!string.IsNullOrEmpty(perQueryToken))
+        {
+            headers.Authorization = new AuthenticationHeaderValue("Bearer", perQueryToken);
+            return null;
+        }
+
+        if (credentialsCache != null)
+        {
+            var credentials = await credentialsCache.GetAsync(cancellationToken).ConfigureAwait(false);
+            if (credentials != null)
+            {
+                headers.Authorization = credentials.IsBearer
+                    ? new AuthenticationHeaderValue("Bearer", credentials.BearerToken)
+                    : CreateBasicAuthorization(credentials.Username, credentials.Password);
+                return credentials;
+            }
+        }
+
+        headers.Authorization = !string.IsNullOrEmpty(Settings.BearerToken)
+            ? new AuthenticationHeaderValue("Bearer", Settings.BearerToken)
+            : CreateBasicAuthorization(Settings.Username, Settings.Password);
+        return null;
+    }
+
+    private static AuthenticationHeaderValue CreateBasicAuthorization(string username, string password)
+        => new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}")));
+
+    /// <summary>
+    /// Invalidates <paramref name="credentials"/> from the provider when the server rejected them, so that the next
+    /// request gets new ones. The server then answers with a login error (<see cref="CredentialsCache.IsRejection"/>)
+    /// and without an <c>X-ClickHouse-Query-Id</c> header. It sets that header for every query that it starts, also
+    /// one that fails: with it, a login error comes from another server that the query uses, for example in
+    /// <c>remote()</c>, and new credentials do not help.
+    /// </summary>
+    private void InvalidateIfRejected(HttpResponseMessage response, int code, ClickHouseCredentials credentials)
+    {
+        if (!CredentialsCache.IsRejection(code) || response.Headers.Contains(QueryResult.QueryIdHeader))
+        {
+            return;
+        }
+
+        credentialsCache.Invalidate(credentials);
+        GetLogger(ClickHouseLogCategories.Connection)?.LogDebug(
+            "The server rejected the credentials from the credentials provider (error {ErrorCode}). The next request gets new credentials.",
+            code);
     }
 
     /// <summary>
@@ -1234,7 +1310,11 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// <summary>
     /// Handles HTTP response errors.
     /// </summary>
-    private static async Task<HttpResponseMessage> HandleError(HttpResponseMessage response, string query, Activity activity)
+    /// <param name="credentials">
+    /// The credentials from the provider that the request carried, or <see langword="null"/>. When the server
+    /// rejected them, they are invalidated before the server error is thrown. The request is not sent again.
+    /// </param>
+    private async Task<HttpResponseMessage> HandleError(HttpResponseMessage response, string query, Activity activity, ClickHouseCredentials credentials = null)
     {
         // With send_progress_in_http_headers, the server sends the status line before the query ends: an error after
         // that comes with status 200 and only the X-ClickHouse-Exception-Code header shows it.
@@ -1245,14 +1325,45 @@ public sealed class ClickHouseClient : IClickHouseClient
             return response;
         }
 
+        var ex = await ReadErrorAndInvalidateIfRejectedAsync(response, query, exceptionCode, credentials).ConfigureAwait(false);
+        activity?.SetException(ex);
+        throw ex;
+    }
+
+    /// <summary>
+    /// Reads the error body of a response and builds its exception, and invalidates <paramref name="credentials"/>
+    /// when the server rejected them (<see cref="InvalidateIfRejected"/>).
+    /// </summary>
+    /// <param name="credentials">The credentials from the provider that the request carried, or <see langword="null"/>.</param>
+    private async Task<ClickHouseServerException> ReadErrorAndInvalidateIfRejectedAsync(HttpResponseMessage response, string query, int? exceptionCode, ClickHouseCredentials credentials)
+    {
+        if (credentials == null)
+            return await CreateServerExceptionAsync(response, query, exceptionCode).ConfigureAwait(false);
+
+        // With the code in the header, the rejection is known before the body is read: invalidate first, so that a
+        // body that cannot be read does not keep the rejected credentials in use.
+        if (exceptionCode is int headerCode)
+            InvalidateIfRejected(response, headerCode, credentials);
+
+        var ex = await CreateServerExceptionAsync(response, query, exceptionCode).ConfigureAwait(false);
+        if (exceptionCode == null)
+            InvalidateIfRejected(response, ex.ErrorCode, credentials);
+
+        return ex;
+    }
+
+    /// <summary>
+    /// Reads the error body of a response and builds its exception. The code in the <c>X-ClickHouse-Exception-Code</c>
+    /// header, when the server set one, is the code of the exception.
+    /// </summary>
+    private static async Task<ClickHouseServerException> CreateServerExceptionAsync(HttpResponseMessage response, string query, int? exceptionCode)
+    {
         var error = await ReadErrorBodyAsync(response).ConfigureAwait(false);
-        var ex = string.IsNullOrWhiteSpace(error)
+        return string.IsNullOrWhiteSpace(error)
             ? CreateEmptyBodyException(response, query, exceptionCode)
             : exceptionCode is int code
                 ? new ClickHouseServerException(GetServerErrorMessage(error, code), query, code)
                 : ClickHouseServerException.FromServerResponse(error, query);
-        activity?.SetException(ex);
-        throw ex;
     }
 
     /// <summary>
