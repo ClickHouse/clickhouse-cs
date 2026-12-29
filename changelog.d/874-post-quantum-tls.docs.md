@@ -1,0 +1,1 @@
+* Documented post-quantum TLS for both clients (what each platform needs), client certificates, and the plaintext default of the HTTP client. The certificate validation example of the HTTP client now trusts only a private certificate authority with a chain policy, and no longer accepts a certificate because of its issuer name (#874).
