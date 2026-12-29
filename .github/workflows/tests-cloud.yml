@@ -22,7 +22,8 @@ permissions:
 jobs:
   cloud:
     name: Cloud Tests - AWS
-    runs-on: ubuntu-22.04
+    # OpenSSL 3.5, so that the TLS connections to the Cloud service can use the hybrid key exchange X25519MLKEM768.
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # One HTTP Cloud run at a time. GitHub keeps one waiting run per group, so a newer run replaces an older
     # waiting one. The TCP Cloud job (tests-cloud-tcp.yml) has a group of its own: in one shared group, the HTTP
@@ -84,11 +85,15 @@ jobs:
         env:
           JWT_PKEY: ${{ secrets.JWT_PKEY }}
 
+      # The PostQuantumTls tests skip on an OpenSSL older than 3.5. This check makes sure that they run here.
+      - name: Check OpenSSL version for X25519MLKEM768
+        run: openssl version && dpkg --compare-versions "$(openssl version | cut -d ' ' -f 2)" ge 3.5
+
       - name: Test
         run: dotnet test ClickHouse.Driver.Tests/ClickHouse.Driver.Tests.csproj
               --framework net10.0 --configuration Release --verbosity normal --logger GitHubActions
               /clp:ErrorsOnly /p:CollectCoverage=true /p:CoverletOutputFormat=opencover /p:SkipAutoProps=true
-              --filter "Category=Cloud"
+              --filter "Category=Cloud|Category=PostQuantumTls"
         env:
           CLICKHOUSE_CONNECTION: Host=${{ secrets.CLICKHOUSE_CLOUD_HOST }};Port=8443;User=${{ secrets.CLICKHOUSE_CLOUD_USER }};Password=${{ secrets.CLICKHOUSE_CLOUD_PASSWORD }};Protocol=https
           CLICKHOUSE_TEST_ENVIRONMENT: cloud
