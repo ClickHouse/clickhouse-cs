@@ -797,6 +797,17 @@ var reader = await client.ExecuteReaderAsync(
 If you're specifying a custom `QueryId`, ensure it is unique for every call. A random GUID is a good choice.
 </Tip>
 
+For `InsertBinaryAsync`, the id identifies the insert itself: each batch is sent as `{QueryId}-1`, `{QueryId}-2`, and so on. The schema probe the insert runs first (`SELECT ... WHERE 1=0`) uses an id of its own, so it is never logged under your id. Because of the batch suffix, find the insert by the id without the suffix, not with an equality test:
+
+```sql
+SELECT query_id, written_rows
+FROM system.query_log
+WHERE query_kind = 'Insert' AND type = 'QueryFinish'
+  AND extract(query_id, '^(.*)-[0-9]+$') = 'your-query-id';
+```
+
+Do not use `LIKE 'your-query-id-%'`: it also matches the batches of another id that starts with `your-query-id-`, and an `_` in your id matches any character.
+
 ---
 
 ### Custom parameter type mapping {#parameter-type-mapping}
