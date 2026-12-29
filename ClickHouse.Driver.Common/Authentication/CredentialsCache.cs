@@ -170,8 +170,10 @@ internal sealed class CredentialsCache : IDisposable
     /// </summary>
     /// <remarks>
     /// Many requests can fail at the same time, with the credentials of one or more provider calls. They cause one
-    /// refresh. A rejection is ignored when the cache holds newer credentials, and when another rejection came
-    /// after the provider call that returned <paramref name="rejected"/>: the refresh for that one covers it.
+    /// refresh. A rejection is ignored when the cache holds other credentials (another token or password), and
+    /// when another rejection came after the provider call that returned <paramref name="rejected"/>: the refresh
+    /// for that one covers it. Cached credentials with the same token or password are rejected too: a refresh
+    /// stores a new copy also when the provider returns the same token again.
     /// </remarks>
     internal void Invalidate(ClickHouseCredentials rejected)
     {
@@ -182,7 +184,7 @@ internal sealed class CredentialsCache : IDisposable
 
         lock (gate)
         {
-            var isReplaced = cached is not null && !ReferenceEquals(cached, rejected);
+            var isReplaced = cached is not null && !ReferenceEquals(cached, rejected) && !cached.HasSameSecretAs(rejected);
             if (isReplaced || rejected.RejectionsAtFetch != rejections)
             {
                 return;

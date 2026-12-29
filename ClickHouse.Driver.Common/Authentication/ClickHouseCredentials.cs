@@ -108,6 +108,15 @@ public sealed class ClickHouseCredentials
     /// </summary>
     internal ClickHouseCredentials ForCache(int rejectionsAtFetch) => new(this, rejectionsAtFetch);
 
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="other"/> has the same username, password and bearer
+    /// token. The server rejects these values, not an instance.
+    /// </summary>
+    internal bool HasSameSecretAs(ClickHouseCredentials other)
+        => string.Equals(Username, other.Username, StringComparison.Ordinal)
+            && string.Equals(Password, other.Password, StringComparison.Ordinal)
+            && string.Equals(BearerToken, other.BearerToken, StringComparison.Ordinal);
+
     /// <inheritdoc />
     public override string ToString()
     {

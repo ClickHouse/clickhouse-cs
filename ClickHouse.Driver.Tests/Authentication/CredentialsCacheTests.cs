@@ -365,23 +365,58 @@ public class CredentialsCacheTests
     }
 
     [Test]
-    public async Task Invalidate_SameInstance_NextCallAsksWithReasonRejected()
+    public async Task Invalidate_SameToken_NextCallAsksWithReasonRejected([Values] bool sameInstance)
     {
         var provider = new FakeProvider { Next = (n, _) => Task.FromResult(Bearer(n, TimeSpan.FromHours(1))) };
         using var cache = CreateCache(provider);
         var rejected = await cache.GetAsync(CancellationToken.None);
 
-        // Equal values, other instance: not the credentials that the cache holds.
-        cache.Invalidate(ClickHouseCredentials.CreateBearer(rejected.BearerToken, rejected.ExpiresAt));
-        var stillCached = await cache.GetAsync(CancellationToken.None);
+        // The server rejects a token, not an instance: another instance with the same token counts too.
+        cache.Invalidate(sameInstance ? rejected : ClickHouseCredentials.CreateBearer(rejected.BearerToken, rejected.ExpiresAt));
+        var replacement = await cache.GetAsync(CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(replacement.BearerToken, Is.EqualTo("token-2"));
+            Assert.That(provider.Reasons, Is.EqualTo(new[] { ClickHouseCredentialsRefreshReason.Initial, ClickHouseCredentialsRefreshReason.Rejected }));
+        });
+    }
+
+    [Test]
+    public async Task Invalidate_BackgroundRefreshStoredTheSameToken_NextCallAsksWithReasonRejected([Values] bool sameInstance)
+    {
+        var expiry = now + TimeSpan.FromHours(1);
+        var shared = ClickHouseCredentials.CreateBearer("token-1", expiry);
+        var provider = new FakeProvider
+        {
+            Next = (n, _) => Task.FromResult(n switch
+            {
+                // The background refresh gets the same token again, as from a provider that caches its token.
+                <= 2 => sameInstance ? shared : ClickHouseCredentials.CreateBearer("token-1", expiry),
+                _ => ClickHouseCredentials.CreateBearer($"token-{n - 1}", expiry + TimeSpan.FromHours(1)),
+            }),
+        };
+        using var cache = CreateCache(provider);
+        var rejected = await cache.GetAsync(CancellationToken.None);
+
+        // 30 s before the expiry: the cache stores a new copy of token-1 before the rejection of the old one comes.
+        now = expiry - TimeSpan.FromSeconds(30);
+        cache.RefreshIfExpiring();
+        var refreshed = await WaitForAsync(cache, c => !ReferenceEquals(c, rejected));
         cache.Invalidate(rejected);
         var replacement = await cache.GetAsync(CancellationToken.None);
 
         Assert.Multiple(() =>
         {
-            Assert.That(stillCached, Is.SameAs(rejected));
+            Assert.That(refreshed, Is.Not.SameAs(rejected));
+            Assert.That(refreshed.BearerToken, Is.EqualTo("token-1"));
             Assert.That(replacement.BearerToken, Is.EqualTo("token-2"));
-            Assert.That(provider.Reasons, Is.EqualTo(new[] { ClickHouseCredentialsRefreshReason.Initial, ClickHouseCredentialsRefreshReason.Rejected }));
+            Assert.That(provider.Reasons, Is.EqualTo(new[]
+            {
+                ClickHouseCredentialsRefreshReason.Initial,
+                ClickHouseCredentialsRefreshReason.Expiring,
+                ClickHouseCredentialsRefreshReason.Rejected,
+            }));
         });
     }
 
