@@ -1,4 +1,10 @@
 using System;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
+using System.Threading;
+using System.Threading.Tasks;
+using ClickHouse.Driver.Tcp.Client;
 
 namespace ClickHouse.Driver.Tcp.Tests.Utilities;
 
@@ -6,6 +12,71 @@ namespace ClickHouse.Driver.Tcp.Tests.Utilities;
 [TestFixture]
 public class TcpServerFeaturesTests
 {
+    /// <summary>The transport options of the connection string the version probe gets.</summary>
+    public enum ProbeTransport
+    {
+        Plaintext,
+        Tls,
+        TlsWithoutCertificateValidation,
+        TlsWithPinnedAuthority,
+    }
+
+    [OneTimeTearDown]
+    public void DeleteTemporaryCertificateFiles() => TestCertificates.DeleteTemporaryFiles();
+
+    [TestCase(true, ProbeTransport.Plaintext, ExpectedResult = false, TestName = "Cloud without TLS connects to nothing")]
+    [TestCase(true, ProbeTransport.TlsWithoutCertificateValidation, ExpectedResult = false, TestName = "Cloud with certificate validation off connects to nothing")]
+    [TestCase(true, ProbeTransport.TlsWithPinnedAuthority, ExpectedResult = false, TestName = "Cloud with a pinned authority connects to nothing")]
+    [TestCase(true, ProbeTransport.Tls, ExpectedResult = true, TestName = "Cloud with TLS asks the server")]
+    [TestCase(false, ProbeTransport.Plaintext, ExpectedResult = true, TestName = "A plaintext server outside Cloud is asked")]
+    [TestCase(false, ProbeTransport.TlsWithoutCertificateValidation, ExpectedResult = true, TestName = "A TLS server outside Cloud is asked with certificate validation off")]
+    public bool AskTheServer_ForTheTransportOfTheRun_ConnectsOnlyWhenTheFixtureAcceptsIt(bool isCloud, ProbeTransport transport)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+
+        var builder = new ClickHouseTcpConnectionStringBuilder
+        {
+            Host = "127.0.0.1",
+            Port = ((IPEndPoint)listener.LocalEndpoint).Port,
+            Username = "probe_user",
+            Password = "probe_password",
+            UseTls = transport != ProbeTransport.Plaintext,
+        };
+
+        if (transport == ProbeTransport.TlsWithoutCertificateValidation)
+        {
+            builder.TlsAllowInvalidCertificates = true;
+        }
+
+        if (transport == ProbeTransport.TlsWithPinnedAuthority)
+        {
+            using X509Certificate2 authority = TestCertificates.CreateAuthority();
+            builder.TlsCaCertificatePath = TestCertificates.WritePemFile(authority);
+        }
+
+        // Each connection is closed as soon as it is accepted, so a probe that connects fails at once rather than
+        // wait for an answer.
+        int connections = 0;
+        using var stop = new CancellationTokenSource();
+        Task accepting = Task.Run(async () =>
+        {
+            while (true)
+            {
+                using TcpClient accepted = await listener.AcceptTcpClientAsync(stop.Token);
+                Interlocked.Increment(ref connections);
+            }
+        });
+
+        TcpServerFeatures.AskTheServer(builder.ConnectionString, isCloud);
+
+        // The accept loop must end by this cancellation only: a loop that failed earlier would count no connection
+        // for a probe that did connect.
+        stop.Cancel();
+        Assert.That(async () => await accepting, Throws.InstanceOf<OperationCanceledException>());
+        return Volatile.Read(ref connections) > 0;
+    }
+
     [TestCase("25.8", TcpFeature.QBit, ExpectedResult = false, TestName = "The oldest matrix server has no QBit")]
     [TestCase("25.8", TcpFeature.Time, ExpectedResult = true, TestName = "The oldest matrix server has Time")]
     [TestCase("25.8", TcpFeature.Json, ExpectedResult = true, TestName = "The oldest matrix server has Json")]
