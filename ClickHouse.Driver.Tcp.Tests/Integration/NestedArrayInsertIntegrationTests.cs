@@ -101,8 +101,7 @@ public class NestedArrayInsertIntegrationTests
         }
         finally
         {
-            await ExecuteAsync(source, $"DROP TABLE IF EXISTS {seedTable}");
-            await ExecuteAsync(sink, $"DROP TABLE IF EXISTS {splitTable}");
+            await TcpServerFixture.DropTablesAsync(seedTable, splitTable);
         }
     }
 

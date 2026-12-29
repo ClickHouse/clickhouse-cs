@@ -500,6 +500,21 @@ public class ConnectionTests : AbstractConnectionTestFixture
         Assert.That(rows.Single(r => (string)r["Name"] == "t")["ProviderType"], Is.EqualTo("Tuple()"));
     }
 
+    // The client has no Interval type.
+    [Test]
+    [TestCase("IntervalDay")]
+    [TestCase("Array(IntervalDay)")]
+    public async Task GetSchema_ColumnsOfTableWithUnsupportedType_DescribesAllColumns(string type)
+    {
+        var targetTable = CreateTableName();
+        await connection.ExecuteStatementAsync($"CREATE TABLE {targetTable} (unsupported {type}, value Int32) ENGINE Memory");
+
+        var schema = connection.GetSchema("Columns", [TestUtilities.TestDatabase, TestUtilities.BareTableName(targetTable)]);
+
+        var columns = schema.Rows.Cast<DataRow>().Select(r => ((string)r["Name"], (string)r["ProviderType"], (string)r["DataType"]));
+        Assert.That(columns, Is.EquivalentTo(new[] { ("unsupported", type, "Object"), ("value", "Int32", "Int32") }));
+    }
+
     [Test]
     public void ChangeDatabaseShouldChangeDatabase()
     {
