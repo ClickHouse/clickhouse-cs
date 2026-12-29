@@ -119,7 +119,8 @@ internal sealed class TcpConnectionFactory : IConnectionFactory
                 {
                     // The credentials expire within ExpiredMargin: the pool would not reuse this connection, and the
                     // server can remove the user of a JWT after its expiry. Connect once more with new credentials.
-                    // A second connection with such credentials goes to the caller: the provider gave no better ones.
+                    // When the new credentials expire that soon too, that connection goes to the caller: the provider
+                    // gave no better ones.
                     connection.Dispose();
                     gettingCredentials = true;
                     used = await credentials.GetAsync(linked.Token).ConfigureAwait(false);

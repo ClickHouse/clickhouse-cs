@@ -240,8 +240,8 @@ public sealed record ClickHouseTcpClientOptions
 
     /// <summary>
     /// The timeout for establishing a connection: the wait for <see cref="CredentialsProvider"/>, the socket connect,
-    /// TLS, and the handshake, including the second connect after the server rejects the provider's credentials. On
-    /// expiry, the connect throws
+    /// TLS, and the handshake. It also covers each further connect: after the server rejects the provider's
+    /// credentials, and for credentials that expire within 10 seconds after the handshake. On expiry, the connect throws
     /// <see cref="ClickHouseTcpConnectionException"/> with a <see cref="TimeoutException"/> as the inner exception.
     /// Defaults to 30s.
     /// </summary>

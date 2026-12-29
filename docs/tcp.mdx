@@ -204,7 +204,7 @@ Connection-string values for `TimeSpan` properties are expressed in seconds.
 | CredentialsProvider | `IClickHouseCredentialsProvider` | `null` | — | Gives the credentials of each new connection, for tokens that expire and passwords that rotate; see [Token refresh](#jwt-token-refresh) |
 | Database | `string` | `"default"` | `Database` | Default database for operations |
 | QuotaKey | `string` | `""` | `QuotaKey` | Key used with a ClickHouse keyed quota |
-| DialTimeout | `TimeSpan` | 30 seconds | `DialTimeout` | Timeout for the socket connection, TLS negotiation, and native-protocol handshake; also covers the wait for the `CredentialsProvider` and a second connect after a rejection |
+| DialTimeout | `TimeSpan` | 30 seconds | `DialTimeout` | Timeout for the socket connection, TLS negotiation, and native-protocol handshake; also covers the waits for the `CredentialsProvider` and each further connect of the token refresh |
 | ReadTimeout | `TimeSpan` | 5 minutes | `ReadTimeout` | Maximum time for each transport read during an operation; zero disables the timeout |
 
 ### Data format and serialization {#data-format-serialization}
@@ -358,8 +358,8 @@ The client gets credentials when it opens a connection, and the connection keeps
   next connection finds that. The operation is not run again: it can have written data before the
   error. Retry it in your code only when it is safe to repeat (see
   [Retrying operations](#error-handling-retries)).
-- **Timeout.** `DialTimeout` covers the wait for the provider, the handshake, and the second
-  connect (after a rejection or for credentials that expire in 10 seconds or less). It does not stop the provider call: while a call hangs, each new connection that needs new
+- **Timeout.** `DialTimeout` covers each wait for the provider, each handshake, and each further
+  connect (after a rejection, or for credentials that expire in 10 seconds or less). It does not stop the provider call: while a call hangs, each new connection that needs new
   credentials waits for it and fails after `DialTimeout`. Give the provider its own timeout.
 - **Errors.** An exception from the provider fails the operation that needs the connection. When a
   background refresh fails, the client logs a warning (category
