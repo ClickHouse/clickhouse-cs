@@ -301,6 +301,7 @@ internal sealed class CredentialsCache : IDisposable
 
         Refresh next = null;
         Refresh joined = null;
+        bool overtakenAfterDisposal = false;
         lock (gate)
         {
             if (ReferenceEquals(refresh, run))
@@ -333,9 +334,21 @@ internal sealed class CredentialsCache : IDisposable
 
                 joined = refresh;
             }
+            else
+            {
+                overtakenAfterDisposal = true;
+            }
         }
 
         run.ProviderCallEnded.TrySetResult();
+        if (overtakenAfterDisposal)
+        {
+            // The result can be the rejected credentials, and a disposed cache starts no next call.
+            run.Completion.TrySetException(new ObjectDisposedException(GetType().FullName));
+            _ = run.Completion.Task.Exception;
+            return;
+        }
+
         if (joined is null)
         {
             run.Completion.TrySetResult(credentials);

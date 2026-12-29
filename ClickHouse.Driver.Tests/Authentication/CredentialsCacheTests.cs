@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using ClickHouse.Driver.Authentication;
@@ -687,6 +688,182 @@ public class CredentialsCacheTests
                 ClickHouseCredentialsRefreshReason.Rejected,
             }));
         });
+    }
+
+    // The waiters of a call that a rejection overtook get the error of the next call when that call fails.
+    [Test]
+    public async Task GetAsync_RejectionWhileACallerWaitsAndTheNextCallFails_CallerGetsTheError([Values] bool expiryKnown)
+    {
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondCallStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new FakeProvider();
+        provider.Next = async (n, _) =>
+        {
+            if (n == 3)
+                throw new InvalidOperationException("provider failed at call 3");
+            if (n == 2)
+            {
+                secondCallStarted.TrySetResult(true);
+                await release.Task;
+            }
+
+            return expiryKnown ? Bearer(n, TimeSpan.FromHours(1)) : ClickHouseCredentials.CreateBasic("user", $"password-{n}");
+        };
+        using var cache = CreateCache(provider);
+        var rejected = await cache.GetAsync(CancellationToken.None);
+        if (expiryKnown)
+            now = rejected.EffectiveExpiresAt.Value - TimeSpan.FromSeconds(5); // expired: a caller waits for a new token
+        var waiting = cache.GetAsync(CancellationToken.None).AsTask(); // starts call 2 and waits for it
+        await secondCallStarted.Task.WaitAsync(Timeout);
+
+        cache.Invalidate(rejected);
+        release.SetResult(true);
+
+        var thrown = Assert.ThrowsAsync<InvalidOperationException>(async () => await waiting.WaitAsync(Timeout));
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown.Message, Is.EqualTo("provider failed at call 3"));
+            Assert.That(provider.Reasons, Is.EqualTo(new[]
+            {
+                ClickHouseCredentialsRefreshReason.Initial,
+                ClickHouseCredentialsRefreshReason.Expiring,
+                ClickHouseCredentialsRefreshReason.Rejected,
+            }));
+        });
+    }
+
+    // Nobody waits for the call that a rejection overtook: its only caller stopped waiting, or it is a background
+    // refresh. The error of the next call then must not reach TaskScheduler.UnobservedTaskException. The control
+    // task shows that the garbage collection of the test reports an unobserved error.
+    [TestCase(false, TestName = "GetAsync_RejectionOvertakesACallWhoseCallerStoppedWaiting_NextCallFails_ErrorIsObserved")]
+    [TestCase(true, TestName = "GetAsync_RejectionOvertakesABackgroundRefresh_NextCallFails_ErrorIsObserved")]
+    public async Task GetAsync_RejectionOvertakesACallThatNobodyWaitsFor_NextCallFails_ErrorIsObserved(bool background)
+    {
+        string providerError = $"provider failed {Guid.NewGuid():N}";
+        string controlError = $"control {Guid.NewGuid():N}";
+        var unobserved = new ConcurrentQueue<string>();
+        void OnUnobserved(object sender, UnobservedTaskExceptionEventArgs e)
+        {
+            foreach (var inner in e.Exception.InnerExceptions)
+                unobserved.Enqueue(inner.Message);
+        }
+
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondCallStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdCallStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new FakeProvider();
+        provider.Next = async (n, _) =>
+        {
+            if (n == 2)
+            {
+                secondCallStarted.TrySetResult(true);
+                await release.Task;
+            }
+
+            if (n == 3)
+            {
+                thirdCallStarted.TrySetResult(true);
+                throw new InvalidOperationException(providerError);
+            }
+
+            return Bearer(n, TimeSpan.FromHours(1));
+        };
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            await RunUntilTheNextCallFailsAsync();
+            DropAFaultedTask(controlError);
+            for (int i = 0; i < 50 && !unobserved.Contains(controlError); i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                await Task.Delay(10);
+            }
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(unobserved, Has.Member(controlError));
+            Assert.That(unobserved, Has.No.Member(providerError));
+            Assert.That(provider.Reasons, Is.EqualTo(new[]
+            {
+                ClickHouseCredentialsRefreshReason.Initial,
+                ClickHouseCredentialsRefreshReason.Expiring,
+                ClickHouseCredentialsRefreshReason.Rejected,
+            }));
+        });
+
+        async Task RunUntilTheNextCallFailsAsync()
+        {
+            using var cache = CreateCache(provider, onBackgroundRefreshFailed: _ => { });
+            var rejected = await cache.GetAsync(CancellationToken.None);
+            using var stopWaiting = new CancellationTokenSource();
+            Task waiting = null;
+            if (background)
+            {
+                now = rejected.EffectiveExpiresAt.Value - TimeSpan.FromSeconds(30);
+                cache.RefreshIfExpiring(); // starts call 2 in the background
+            }
+            else
+            {
+                now = rejected.EffectiveExpiresAt.Value - TimeSpan.FromSeconds(5);
+                waiting = cache.GetAsync(stopWaiting.Token).AsTask(); // starts call 2 and waits for it
+            }
+
+            await secondCallStarted.Task.WaitAsync(Timeout);
+            cache.Invalidate(rejected);
+            if (!background)
+            {
+                stopWaiting.Cancel();
+                Assert.CatchAsync<OperationCanceledException>(async () => await waiting);
+            }
+
+            release.SetResult(true);
+            await thirdCallStarted.Task.WaitAsync(Timeout);
+
+            // The error goes from call 3 to the waiters of call 2 after the provider returns.
+            await Task.Delay(200);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DropAFaultedTask(string message) => _ = Task.FromException(new InvalidOperationException(message));
+
+    // A disposed cache starts no next call. So the waiters of a call that a rejection overtook get
+    // ObjectDisposedException, not the result of that call, which can be the rejected credentials.
+    [Test]
+    public async Task GetAsync_RejectionWhileACallerWaitsAndTheCacheIsDisposed_CallerGetsObjectDisposedException()
+    {
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondCallStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new FakeProvider();
+        provider.Next = async (n, _) =>
+        {
+            if (n == 2)
+            {
+                // Does not stop at the cancellation token of the provider call.
+                secondCallStarted.TrySetResult(true);
+                await release.Task;
+            }
+
+            return ClickHouseCredentials.CreateBasic("user", $"password-{n}");
+        };
+        using var cache = CreateCache(provider);
+        var rejected = await cache.GetAsync(CancellationToken.None);
+        var waiting = cache.GetAsync(CancellationToken.None).AsTask(); // starts call 2 and waits for it
+        await secondCallStarted.Task.WaitAsync(Timeout);
+
+        cache.Invalidate(rejected);
+        cache.Dispose();
+        release.SetResult(true);
+
+        Assert.ThrowsAsync<ObjectDisposedException>(async () => await waiting.WaitAsync(Timeout));
+        Assert.That(provider.Calls, Is.EqualTo(2));
     }
 
     private sealed class RecordingSynchronizationContext : SynchronizationContext

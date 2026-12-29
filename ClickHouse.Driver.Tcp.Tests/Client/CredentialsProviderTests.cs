@@ -216,6 +216,8 @@ public class CredentialsProviderTests
         using var factory = new TcpConnectionFactory(options);
 
         using ClickHouseTcpConnection connection = await factory.CreateAsync(None);
+        bool firstClosed = await server.ClosedByClientAsync(0, TimeSpan.FromSeconds(10));
+        bool secondClosed = await server.ClosedByClientAsync(1, TimeSpan.FromMilliseconds(200));
 
         Assert.Multiple(() =>
         {
@@ -223,6 +225,43 @@ public class CredentialsProviderTests
             Assert.That(reasons, Is.EqualTo(new[] { ClickHouseCredentialsRefreshReason.Initial, ClickHouseCredentialsRefreshReason.Expiring }));
             Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
             Assert.That(connection.CredentialsExpiry.IsExpired(DateTimeOffset.UtcNow), Is.EqualTo(onlyShortLived));
+            Assert.That(firstClosed, Is.True, "the client closes the first connection");
+            Assert.That(secondClosed, Is.False, "the client keeps the connection that it returns");
+        });
+    }
+
+    // DialTimeout also covers the wait for the provider before the connect for credentials that expire within 10
+    // seconds.
+    [Test]
+    public async Task CreateAsync_ProviderDoesNotAnswerAfterCredentialsThatExpireWithin10Seconds_ThrowsATimeoutThatNamesTheProvider()
+    {
+        await using var server = new HandshakeServer(Hello);
+        int calls = 0;
+        ClickHouseTcpClientOptions options = Options(server) with
+        {
+            DialTimeout = TimeSpan.FromSeconds(1),
+            CredentialsProvider = new FuncCredentialsProvider(async (_, cancellationToken) =>
+            {
+                if (Interlocked.Increment(ref calls) > 1)
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+
+                return ClickHouseCredentials.CreateBearer("token-1", DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5));
+            }),
+        };
+        using var factory = new TcpConnectionFactory(options);
+
+        // WaitAsync: without the DialTimeout, the test fails with a TimeoutException and does not hang.
+        var thrown = Assert.ThrowsAsync<ClickHouseTcpConnectionException>(
+            async () => await factory.CreateAsync(None).AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown.InnerException, Is.TypeOf<TimeoutException>());
+            Assert.That(thrown.Message, Does.StartWith("Getting credentials from the CredentialsProvider").And.Contain("DialTimeout"));
+            Assert.That(server.Hellos, Is.EqualTo(new[] { (JwtMarker, "token-1") }));
+            Assert.That(Volatile.Read(ref calls), Is.EqualTo(2));
         });
     }
 
@@ -598,6 +637,31 @@ public class CredentialsProviderTests
         internal int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
 
         internal IReadOnlyList<(string Username, string Password)> Hellos => hellos.ToArray();
+
+        // Whether the client closes connection `index` (0 for the first) within `timeout`. Reads and drops what the
+        // client sends after the handshake, until the end of the stream.
+        internal async Task<bool> ClosedByClientAsync(int index, TimeSpan timeout)
+        {
+            NetworkStream stream = accepted.ElementAt(index).GetStream();
+            using var stop = new CancellationTokenSource(timeout);
+            var buffer = new byte[256];
+            try
+            {
+                while (await stream.ReadAsync(buffer, stop.Token) > 0)
+                {
+                }
+
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch (IOException)
+            {
+                return true; // reset by the client
+            }
+        }
 
         public async ValueTask DisposeAsync()
         {
