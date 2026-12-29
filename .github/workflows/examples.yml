@@ -83,6 +83,7 @@ jobs:
         with:
           dotnet-version: |
             10.x
+            11.x
 
       - name: Build examples
         run: dotnet build examples/ClickHouse.Driver.Examples.csproj --configuration Release

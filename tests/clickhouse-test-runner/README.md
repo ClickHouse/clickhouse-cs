@@ -28,9 +28,9 @@ The shim is a port of the
 
 ## Run the tests locally
 
-You need the .NET 10 SDK, Python 3 with `jinja2`, and Docker. The TCP client and the shim read the tz
-database of the system, and some tests use legacy zone names (`US/Samoa`): on Ubuntu, install `tzdata-legacy`
-too. Run the commands from the root of the repository.
+You need the .NET 11 SDK and the .NET 10 runtime, Python 3 with `jinja2`, and Docker. The TCP client and the
+shim read the tz database of the system, and some tests use legacy zone names (`US/Samoa`): on Ubuntu, install
+`tzdata-legacy` too. Run the commands from the root of the repository.
 
 1. Start the pinned ClickHouse server. The version is in [`clickhouse-version`](clickhouse-version):
 

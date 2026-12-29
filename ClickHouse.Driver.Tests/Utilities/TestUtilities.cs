@@ -116,7 +116,7 @@ public static class TestUtilities
             : new Dictionary<string, string>();
 
     /// <summary>
-    /// Identifies which of the concurrently running net6.0/net8.0/net9.0/net10.0 suites produced a
+    /// Identifies which of the concurrently running net6.0/net8.0/net9.0/net10.0/net11.0 suites produced a
     /// name. Uniqueness itself comes from the random token in <see cref="CreateTableName"/>, not from
     /// this; the moniker is here so a table observed on the shared server can be attributed to a suite.
     /// </summary>

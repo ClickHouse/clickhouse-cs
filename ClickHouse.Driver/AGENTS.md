@@ -10,7 +10,7 @@ and `ClickHouse.Driver.Common`. The TCP client has its own rules in
 ## Project Context
 - **Primary API**: `ClickHouseClient` - thread-safe, singleton-friendly, recommended for most use cases
 - **ADO.NET API**: `ClickHouseConnection`/`ClickHouseCommand` - for ORM compatibility (Dapper, EF Core, linq2db)
-- **Targets**: `net6.0`, `net8.0`, `net9.0`, `net10.0`. Tests run on all four;
+- **Targets**: `net6.0`, `net8.0`, `net9.0`, `net10.0`, `net11.0`. Tests run on all five;
   `ClickHouse.Driver.IntegrationTests` runs on `net10.0`.
 
 ### Structure

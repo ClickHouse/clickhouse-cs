@@ -49,6 +49,7 @@ jobs:
             8.x
             9.x
             10.x
+            11.x
 
       # The framework is passed through the environment rather than interpolated into the run
       # script, so a caller-supplied input cannot inject shell.
