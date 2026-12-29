@@ -36,7 +36,10 @@ internal interface IConnectionFactory : IDisposable
 /// With a <see cref="ClickHouseTcpClientOptions.CredentialsProvider"/>, the factory gets the credentials for each
 /// connection from a <see cref="CredentialsCache"/> that it owns. If the server rejects them during the handshake
 /// (<see cref="CredentialsCache.IsRejection"/>), it invalidates them, gets new ones, and connects once more. If the
-/// server rejects the new ones too, it invalidates them as well and throws.
+/// server rejects the new ones too, it invalidates them as well and throws. When the credentials expire within
+/// <see cref="CredentialsCache.ExpiredMargin"/> after the handshake, the pool would not reuse the connection: the factory
+/// closes it, gets new credentials, and connects once more. <see cref="ClickHouseTcpClientOptions.DialTimeout"/> covers
+/// every step.
 /// </remarks>
 internal sealed class TcpConnectionFactory : IConnectionFactory
 {
@@ -95,32 +98,33 @@ internal sealed class TcpConnectionFactory : IConnectionFactory
                 gettingCredentials = false;
                 try
                 {
-                    connection = await ConnectAsync(options.ToHandshakeParameters(used), linked.Token).ConfigureAwait(false);
+                    connection = await ConnectOrInvalidateAsync(used, linked.Token).ConfigureAwait(false);
                 }
                 catch (ClickHouseTcpServerException e) when (used is not null && CredentialsCache.IsRejection(e.RawCode))
                 {
                     // The handshake terminated the first connection. Connect once more with new credentials; a
-                    // second rejection goes to the caller.
+                    // second rejection goes to the caller, and the next connect asks the provider again.
                     if (logger is not null)
                     {
                         ConnectionLog.CredentialsRejected(logger, options.Host, options.ResolvedPort);
                     }
 
-                    credentials.Invalidate(used);
                     gettingCredentials = true;
                     used = await credentials.GetAsync(linked.Token).ConfigureAwait(false);
                     gettingCredentials = false;
-                    try
-                    {
-                        connection = await ConnectAsync(options.ToHandshakeParameters(used), linked.Token).ConfigureAwait(false);
-                    }
-                    catch (ClickHouseTcpServerException retryError) when (used is not null && CredentialsCache.IsRejection(retryError.RawCode))
-                    {
-                        // Drop the rejected credentials from the cache, so that the next connect asks the provider
-                        // again instead of sending them once more.
-                        credentials.Invalidate(used);
-                        throw;
-                    }
+                    connection = await ConnectOrInvalidateAsync(used, linked.Token).ConfigureAwait(false);
+                }
+
+                if (used?.EffectiveExpiresAt is { } expiry && CredentialsCache.IsExpired(expiry, DateTimeOffset.UtcNow))
+                {
+                    // The credentials expire within ExpiredMargin: the pool would not reuse this connection, and the
+                    // server can remove the user of a JWT after its expiry. Connect once more with new credentials.
+                    // A second connection with such credentials goes to the caller: the provider gave no better ones.
+                    connection.Dispose();
+                    gettingCredentials = true;
+                    used = await credentials.GetAsync(linked.Token).ConfigureAwait(false);
+                    gettingCredentials = false;
+                    connection = await ConnectOrInvalidateAsync(used, linked.Token).ConfigureAwait(false);
                 }
 
                 if (used?.EffectiveExpiresAt is { } expiresAt)
@@ -176,6 +180,21 @@ internal sealed class TcpConnectionFactory : IConnectionFactory
         catch (Exception e)
         {
             ReportFailure(activity, startedAt, e);
+            throw;
+        }
+    }
+
+    // Connects with credentials from the provider (null: the static ones). When the handshake rejects provider credentials,
+    // it invalidates them, so that the next GetAsync asks the provider again instead of returning them once more.
+    private async ValueTask<ClickHouseTcpConnection> ConnectOrInvalidateAsync(ClickHouseCredentials used, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ConnectAsync(options.ToHandshakeParameters(used), cancellationToken).ConfigureAwait(false);
+        }
+        catch (ClickHouseTcpServerException e) when (used is not null && CredentialsCache.IsRejection(e.RawCode))
+        {
+            credentials.Invalidate(used);
             throw;
         }
     }

@@ -44,6 +44,8 @@ public class CredentialsProviderTests
             .SetName("CreateAsync_ProviderReturnsBasicCredentials_SendsThemInsteadOfTheOptions");
         yield return new TestCaseData(null, true, null, "alice", "password")
             .SetName("CreateAsync_ProviderReturnsNull_SendsTheStaticCredentials");
+        yield return new TestCaseData("static-token", true, null, JwtMarker, "static-token")
+            .SetName("CreateAsync_ProviderReturnsNullWithABearerTokenOption_SendsTheJwtMarkerAndTheStaticToken");
     }
 
     [TestCaseSource(nameof(HelloCases))]
@@ -190,6 +192,37 @@ public class CredentialsProviderTests
                 ClickHouseCredentialsRefreshReason.Rejected,
                 ClickHouseCredentialsRefreshReason.Rejected,
             }));
+        });
+    }
+
+    // The pool does not reuse a connection whose credentials expire within 10 seconds, so the factory does not give
+    // out a new one: it connects once more with new credentials. When the provider gives only such credentials, the
+    // second connection goes to the caller.
+    [TestCase(false, TestName = "CreateAsync_CredentialsExpireWithin10SecondsAfterTheHandshake_ConnectsOnceMoreWithNewCredentials")]
+    [TestCase(true, TestName = "CreateAsync_ProviderGivesOnlyCredentialsThatExpireWithin10Seconds_ReturnsTheSecondConnection")]
+    public async Task CreateAsync_CredentialsExpireWithin10SecondsAfterTheHandshake_ConnectsOnceMore(bool onlyShortLived)
+    {
+        await using var server = new HandshakeServer(Hello, Hello);
+        var reasons = new ConcurrentQueue<ClickHouseCredentialsRefreshReason>();
+        ClickHouseTcpClientOptions options = Options(server) with
+        {
+            CredentialsProvider = new FuncCredentialsProvider((request, _) =>
+            {
+                reasons.Enqueue(request.Reason);
+                TimeSpan lifetime = reasons.Count == 1 || onlyShortLived ? TimeSpan.FromSeconds(5) : TimeSpan.FromHours(1);
+                return new(ClickHouseCredentials.CreateBearer($"token-{reasons.Count}", DateTimeOffset.UtcNow + lifetime));
+            }),
+        };
+        using var factory = new TcpConnectionFactory(options);
+
+        using ClickHouseTcpConnection connection = await factory.CreateAsync(None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(server.Hellos, Is.EqualTo(new[] { (JwtMarker, "token-1"), (JwtMarker, "token-2") }));
+            Assert.That(reasons, Is.EqualTo(new[] { ClickHouseCredentialsRefreshReason.Initial, ClickHouseCredentialsRefreshReason.Expiring }));
+            Assert.That(connection.State, Is.EqualTo(TcpConnectionState.Ready));
+            Assert.That(connection.CredentialsExpiry.IsExpired(DateTimeOffset.UtcNow), Is.EqualTo(onlyShortLived));
         });
     }
 
