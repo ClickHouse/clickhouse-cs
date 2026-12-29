@@ -1,0 +1,1 @@
+* Fixed a bare `Enum(...)` type string with an ordinal outside Int8, in `InsertOptions.ColumnTypes` or in a query parameter type hint, being read as `Enum8`: a binary insert wrote one byte per value to the `Enum16` column, and failed or stored wrong rows. It is now an `Enum16`, as on the server ([#720](https://github.com/ClickHouse/clickhouse-cs/issues/720)).
