@@ -23,7 +23,7 @@ internal static class TypeTokenizer
         for (int i = 0; i < input.Length; i++)
         {
             char c = input[i];
-            if (c is '\'' or '`')
+            if (c is '\'' or '`' or '"')
             {
                 int close = QuotedText.EndOfSpan(input, i);
                 if (close < 0)

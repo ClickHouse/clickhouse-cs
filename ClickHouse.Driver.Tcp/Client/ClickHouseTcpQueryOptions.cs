@@ -50,6 +50,42 @@ public record ClickHouseTcpQueryOptions
     public ClickHouseTcpParameterCollection Parameters { get; init; }
 
     /// <summary>
+    /// Tables sent with this query. Each table name must be unique. Null or an empty list sends no tables.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Keep the list and the column values unchanged until the query completes.
+    /// For <c>INSERT ... SELECT</c>, use <c>ExecuteAsync</c>. The <c>InsertAsync</c> and
+    /// <c>InsertRowsAsync</c> methods reject a nonempty list.
+    /// </para>
+    /// <para>
+    /// With external tables, the client sends <c>use_query_cache = 0</c> even if client or query settings
+    /// enable the cache. Do not enable the cache in the SQL <c>SETTINGS</c> clause.
+    /// </para>
+    /// <para>
+    /// A pinned session runs one internal query to check temporary table names and read the current timezone.
+    /// For wall-clock times, the client uses the column timezone if present. Otherwise, it checks
+    /// <c>session_timezone</c> in the query and client settings before it uses the session timezone.
+    /// </para>
+    /// <para>
+    /// The client checks column types before upload and detects invalid values such as unknown enum labels
+    /// during serialization. A failed or cancelled upload closes the connection and ends any pinned session.
+    /// </para>
+    /// </remarks>
+    public IReadOnlyList<ClickHouseTcpExternalTable> ExternalTables { get; init; }
+
+    /// <summary>
+    /// Maximum rows per block for each table in <see cref="ExternalTables"/>. Use a positive value or
+    /// leave it null for the default of 50,000 rows. Use a smaller limit to encode fewer rows at a time
+    /// when a column contains large values.
+    /// </summary>
+    /// <remarks>
+    /// The client checks <see cref="ClickHouseTcpClientOptions.MaxSendBufferBytes"/> after each column.
+    /// A single column can exceed that limit.
+    /// </remarks>
+    public int? ExternalTableMaxRowsPerBlock { get; init; }
+
+    /// <summary>
     /// Callbacks for the metadata the server interleaves into this operation's response — progress, the
     /// execution summary, server log lines, performance counters, WITH TOTALS and extremes. Null means none, and
     /// costs nothing.

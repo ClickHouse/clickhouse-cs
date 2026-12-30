@@ -8,8 +8,8 @@ using ClickHouse.Driver.Tcp.Types;
 namespace ClickHouse.Driver.Tcp.Format;
 
 /// <summary>
-/// Writes outgoing blocks: the empty end-of-input marker sent after a Query, and the populated data blocks an
-/// INSERT streams to the server. The wire layout mirrors <see cref="BlockReader"/>.
+/// Writes blocks for external tables, inserts and the end-of-input marker. The wire layout mirrors
+/// <see cref="BlockReader"/>.
 /// </summary>
 internal static class BlockWriter
 {
@@ -158,6 +158,7 @@ internal static class BlockWriter
 
         foreach (InsertColumn column in columns)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             writer.WriteString(column.Name);
             writer.WriteString(column.TypeName);
             if (negotiated.Supports(ProtocolFeature.CustomSerialization))

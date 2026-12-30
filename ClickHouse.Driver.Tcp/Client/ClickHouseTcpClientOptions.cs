@@ -174,8 +174,8 @@ public sealed record ClickHouseTcpClientOptions
     public bool SendJsonAndDynamicSerializationSettings { get; init; } = true;
 
     /// <summary>
-    /// The soft cap, in bytes, on the client's send buffer during an insert: while a wire block is written, the
-    /// buffered bytes are flushed to the socket once they pass this, bounding peak memory for a large insert.
+    /// The soft cap, in bytes, on the send buffer for inserts and external tables. The client flushes the
+    /// buffered bytes to the socket when they reach this limit.
     /// Independent of the block-split target, so blocks stay their natural size and simply stream out within this
     /// cap. Defaults to 1 MiB.
     ///

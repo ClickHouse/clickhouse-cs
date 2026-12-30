@@ -13,9 +13,8 @@ public interface IColumn : IDisposable
     string Name { get; }
 
     /// <summary>
-    /// The ClickHouse type string from the block header (e.g. <c>UInt64</c>, <c>String</c>). Null for a column
-    /// built by <see cref="ClickHouseTcpColumn"/>, which has no header: an insert takes the type from the
-    /// target's schema, so the caller never states one.
+    /// The ClickHouse type from a block header or an explicit type supplied to <see cref="ClickHouseTcpColumn"/>.
+    /// Null for columns built without a type. Inserts use the target schema. External tables require a type.
     /// </summary>
     string TypeName { get; }
 

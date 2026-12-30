@@ -204,6 +204,10 @@ ClickHouse.Driver.Tcp.ClickHouseTcpDecimal.ToString(string format, System.IForma
 ClickHouse.Driver.Tcp.ClickHouseTcpDecimal.TryToDecimal(out decimal value) -> bool
 ClickHouse.Driver.Tcp.ClickHouseTcpDiagnostics
 ClickHouse.Driver.Tcp.ClickHouseTcpException
+ClickHouse.Driver.Tcp.ClickHouseTcpExternalTable
+ClickHouse.Driver.Tcp.ClickHouseTcpExternalTable.ClickHouseTcpExternalTable(string name, System.Collections.Generic.IReadOnlyList<ClickHouse.Driver.Tcp.IColumn> columns) -> void
+ClickHouse.Driver.Tcp.ClickHouseTcpExternalTable.Columns.get -> System.Collections.Generic.IReadOnlyList<ClickHouse.Driver.Tcp.IColumn>
+ClickHouse.Driver.Tcp.ClickHouseTcpExternalTable.Name.get -> string
 ClickHouse.Driver.Tcp.ClickHouseTcpInsertOptions
 ClickHouse.Driver.Tcp.ClickHouseTcpInsertOptions.ClickHouseTcpInsertOptions() -> void
 ClickHouse.Driver.Tcp.ClickHouseTcpInsertOptions.DeduplicationToken.get -> string
@@ -282,6 +286,10 @@ ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions.Callbacks.get -> ClickHouse.Driv
 ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions.Callbacks.init -> void
 ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions.ClickHouseTcpQueryOptions() -> void
 ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions.ClickHouseTcpQueryOptions(ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions original) -> void
+ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions.ExternalTableMaxRowsPerBlock.get -> int?
+ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions.ExternalTableMaxRowsPerBlock.init -> void
+ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions.ExternalTables.get -> System.Collections.Generic.IReadOnlyList<ClickHouse.Driver.Tcp.ClickHouseTcpExternalTable>
+ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions.ExternalTables.init -> void
 ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions.Parameters.get -> ClickHouse.Driver.Tcp.ClickHouseTcpParameterCollection
 ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions.Parameters.init -> void
 ClickHouse.Driver.Tcp.ClickHouseTcpQueryOptions.QueryId.get -> string
@@ -466,6 +474,9 @@ static ClickHouse.Driver.Tcp.ClickHouseTcpBlockWritten.operator ==(ClickHouse.Dr
 static ClickHouse.Driver.Tcp.ClickHouseTcpClientOptions.FromConnectionString(string connectionString) -> ClickHouse.Driver.Tcp.ClickHouseTcpClientOptions
 static ClickHouse.Driver.Tcp.ClickHouseTcpClientOptions.operator !=(ClickHouse.Driver.Tcp.ClickHouseTcpClientOptions left, ClickHouse.Driver.Tcp.ClickHouseTcpClientOptions right) -> bool
 static ClickHouse.Driver.Tcp.ClickHouseTcpClientOptions.operator ==(ClickHouse.Driver.Tcp.ClickHouseTcpClientOptions left, ClickHouse.Driver.Tcp.ClickHouseTcpClientOptions right) -> bool
+static ClickHouse.Driver.Tcp.ClickHouseTcpColumn.Create<T>(string name, string typeName, System.Collections.Generic.IEnumerable<T> values) -> ClickHouse.Driver.Tcp.IColumn<T>
+static ClickHouse.Driver.Tcp.ClickHouseTcpColumn.Create<T>(string name, string typeName, T[] values) -> ClickHouse.Driver.Tcp.IColumn<T>
+static ClickHouse.Driver.Tcp.ClickHouseTcpColumn.Create<T>(string name, string typeName, System.ArraySegment<T> values) -> ClickHouse.Driver.Tcp.IColumn<T>
 static ClickHouse.Driver.Tcp.ClickHouseTcpColumn.Create<T>(string name, System.Collections.Generic.IEnumerable<T> values) -> ClickHouse.Driver.Tcp.IColumn<T>
 static ClickHouse.Driver.Tcp.ClickHouseTcpColumn.Create<T>(string name, T[] values) -> ClickHouse.Driver.Tcp.IColumn<T>
 static ClickHouse.Driver.Tcp.ClickHouseTcpColumn.CreateArray<TElement>(string name, ClickHouse.Driver.Tcp.IColumn<TElement> inner, int[] offsets) -> ClickHouse.Driver.Tcp.IArrayColumn<TElement>
