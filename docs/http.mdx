@@ -1053,6 +1053,10 @@ If `AcceptEncoding` requests a codec the driver cannot decode (`snappy`), only `
 
 When the server responds with a 4xx/5xx and `enable_http_compression=1` was set, it compresses the error body with the same codec it would have used for a successful response. The driver decodes those for every codec it supports (`lz4`, `zstd`, `gzip`, `deflate`, `br`/`brotli`) so the message on `ClickHouseServerException` is readable. For anything else (`snappy`, …) it returns a placeholder naming the codec and pointing at `system.query_log` for the original error text.
 
+#### Error codes {#per-query-accept-encoding-error-codes}
+
+`ClickHouseServerException.ErrorCode` comes from the `X-ClickHouse-Exception-Code` response header when the server sends one. Otherwise the driver takes the first whole number in the error text, wherever it appears, including at the very end: `Code: 60` gives `60`, and `error code: 1015` gives `1015`. If the text contains no number, `ErrorCode` is `-1`.
+
 ---
 
 ### Response decompression {#response-decompression}

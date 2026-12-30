@@ -1,0 +1,1 @@
+* Fixed `ClickHouseServerException.ErrorCode` dropping the last digit when the error code is at the end of the error text (a one-digit code gave -1). (#796)

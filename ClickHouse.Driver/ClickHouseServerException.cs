@@ -36,7 +36,7 @@ public class ClickHouseServerException : DbException
     private static int? ParseErrorCode(string error)
     {
         int start = -1;
-        int end = error.Length - 1;
+        int end = error.Length;
 
         for (int i = 0; i < error.Length; i++)
         {
