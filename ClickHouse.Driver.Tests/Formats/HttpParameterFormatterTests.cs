@@ -221,4 +221,114 @@ public class HttpParameterFormatterTests
             CultureInfo.CurrentUICulture = originalUICulture;
         }
     }
+
+    // Issue #893: a Decimal parameter bound to an empty or whitespace-only string used to be parsed
+    // as zero and silently sent to the server as 0. The server rejects such a value, so the formatter
+    // now throws instead of sending a misleading 0. null/DBNull keep sending the NULL marker.
+    [TestCase("")]
+    [TestCase(" ")]
+    [TestCase("\t")]
+    [TestCase("  \r\n ")]
+    public void Format_DecimalType_EmptyOrWhitespaceString_Throws(string value)
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "amount", Value = value, ClickHouseType = "Decimal(18, 4)" };
+
+        var ex = Assert.Throws<ArgumentException>(
+            () => HttpParameterFormatter.Format(parameter, "Decimal(18, 4)", TypeSettings.Default));
+
+        Assert.That(ex.Message, Does.Contain("amount"));
+    }
+
+    [TestCase("Decimal(18, 4)")]
+    [TestCase("Nullable(Decimal(18, 4))")]
+    public void Format_DecimalType_EmptyStringForNullableAndPlain_Throws(string clickHouseType)
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "amount", Value = "", ClickHouseType = clickHouseType };
+
+        Assert.Throws<ArgumentException>(
+            () => HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
+    }
+
+    [Test]
+    public void Format_DecimalType_Null_StillSendsNullMarker()
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "amount", Value = null, ClickHouseType = "Nullable(Decimal(18, 4))" };
+
+        var formatted = HttpParameterFormatter.Format(parameter, "Nullable(Decimal(18, 4))", TypeSettings.Default);
+
+        Assert.That(formatted, Is.EqualTo(@"\N"));
+    }
+
+    [Test]
+    public void Format_DecimalType_DBNull_StillSendsNullMarker()
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "amount", Value = DBNull.Value, ClickHouseType = "Nullable(Decimal(18, 4))" };
+
+        var formatted = HttpParameterFormatter.Format(parameter, "Nullable(Decimal(18, 4))", TypeSettings.Default);
+
+        Assert.That(formatted, Is.EqualTo(@"\N"));
+    }
+
+    [TestCase("12.34", "12.34")]
+    [TestCase("0.0001", "0.0001")]
+    [TestCase("-5", "-5")]
+    public void Format_DecimalType_ValidString_FormatsInvariantly(string value, string expected)
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "amount", Value = value, ClickHouseType = "Decimal(18, 4)" };
+
+        var formatted = HttpParameterFormatter.Format(parameter, "Decimal(18, 4)", TypeSettings.Default);
+
+        Assert.That(formatted, Is.EqualTo(expected));
+    }
+
+    [TestCase("", "Array(Decimal(18, 4))", "Array(Decimal64(4))")]
+    [TestCase("  ", "Array(Decimal(18, 4))", "Array(Decimal64(4))")]
+    public void Format_CompositeDecimal_EmptyOrWhitespaceElement_RetainsOuterContext(string value, string clickHouseType, string canonicalType)
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "amounts",
+            Value = new object[] { value },
+            ClickHouseType = clickHouseType,
+        };
+
+        var ex = Assert.Throws<ArgumentException>(
+            () => HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
+
+        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(canonicalType));
+    }
+
+    [TestCase("", "Map(String, Decimal(18, 4))", "Map(String, Decimal64(4))")]
+    [TestCase("  ", "Map(String, Decimal(18, 4))", "Map(String, Decimal64(4))")]
+    public void Format_MapDecimal_EmptyOrWhitespaceValue_RetainsOuterContext(string value, string clickHouseType, string canonicalType)
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "amounts",
+            Value = new Dictionary<string, string> { ["k"] = value },
+            ClickHouseType = clickHouseType,
+        };
+
+        var ex = Assert.Throws<ArgumentException>(
+            () => HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
+
+        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(canonicalType));
+    }
+
+    [TestCase("", "Tuple(Decimal(18, 4))", "Tuple(Decimal64(4))")]
+    [TestCase("  ", "Tuple(Decimal(18, 4))", "Tuple(Decimal64(4))")]
+    public void Format_TupleDecimal_EmptyOrWhitespaceElement_RetainsOuterContext(string value, string clickHouseType, string canonicalType)
+    {
+        var parameter = new ClickHouseDbParameter
+        {
+            ParameterName = "amounts",
+            Value = System.Tuple.Create(value),
+            ClickHouseType = clickHouseType,
+        };
+
+        var ex = Assert.Throws<ArgumentException>(
+            () => HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default));
+
+        Assert.That(ex.Message, Does.Contain("amounts").And.Contain(canonicalType));
+    }
 }
