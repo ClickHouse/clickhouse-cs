@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Web;
+using ClickHouse.Driver.Tests.Utilities;
 using NUnit.Framework;
 
 namespace ClickHouse.Driver.Tests.Misc;
@@ -271,6 +272,30 @@ public class UriBuilderTests
         });
     }
 
+    // A number in a setting must reach the server in the invariant form, whatever the culture of the
+    // machine is.
+    [Test]
+    public void ToString_NumericSettingsUnderAnyAmbientCulture_ReturnsInvariantNumbers(
+        [ValueSource(typeof(AmbientCultures), nameof(AmbientCultures.Names))] string cultureName)
+    {
+        using var culture = AmbientCultures.Enter(cultureName);
+        var builder = new ClickHouseUriBuilder(new Uri("http://some.server:123"))
+        {
+            ConnectionQueryStringParameters = new Dictionary<string, object> { { "ratio", 0.5 } },
+            CommandQueryStringParameters = new Dictionary<string, object> { { "value", 123.4567m } },
+            MaxExecutionTime = TimeSpan.FromSeconds(1.5),
+        };
+
+        var @params = HttpUtility.ParseQueryString(new Uri(builder.ToString()).Query);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(@params.Get("ratio"), Is.EqualTo("0.5"));
+            Assert.That(@params.Get("value"), Is.EqualTo("123.4567"));
+            Assert.That(@params.Get("max_execution_time"), Is.EqualTo("1.5"));
+        }
+    }
+
     [Test]
     public void ToString_WhenCustomSettingCollidesWithMaxExecutionTime_ShouldPreferExplicitMaxExecutionTime()
     {
@@ -325,7 +350,7 @@ public class UriBuilderTests
 
         Assert.That(builder.ToString(), Contains.Substring(expected));
     }
-    
+
     [Test]
     public void UriBuilder_ShouldIncludeSingleRole()
     {

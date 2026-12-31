@@ -429,11 +429,27 @@ public class TcpParameterFormatterEdgeCaseTests
         });
     }
 
+    // A Decimal string is read in the invariant form only. A wrong thousands group went to NumberStyles.Any
+    // and gave a different number with no error.
+    [TestCase("1,23.50", TestName = "Decimal with a wrong thousands group")]
+    [TestCase("1,5", TestName = "Decimal with a decimal comma")]
+    public void FormatSqlText_DecimalStringNotInPlainInvariantForm_ThrowsArgumentException(string text)
+    {
+        var exception = Assert.Throws<ArgumentException>(() => Format(text, "Decimal64(4)"));
+
+        Assert.That(exception.Message, Does.Contain("'p'"));
+    }
+
     [TestCase("1E2", ExpectedResult = "100", TestName = "Decimal in exponent form")]
     [TestCase("1,234.50", ExpectedResult = "1234.50", TestName = "Decimal with thousands separators")]
     [TestCase("(5)", ExpectedResult = "-5", TestName = "Decimal in accounting parentheses")]
     [TestCase("1.2345", ExpectedResult = "1.2345", TestName = "Decimal in plain form")]
     public string FormatSqlText_DecimalStringForm_AcceptsWhatTheHttpFormatterAccepts(string text)
+        => Format(text, "Decimal64(4)");
+
+    [TestCase("(1.5)", ExpectedResult = "-1.5", TestName = "Decimal with a fraction in accounting parentheses")]
+    [TestCase(".5", ExpectedResult = "0.5", TestName = "Decimal with no integer digits")]
+    public string FormatSqlText_DecimalStringForm_AcceptsMoreHttpFormatterForms(string text)
         => Format(text, "Decimal64(4)");
 
     [Test]

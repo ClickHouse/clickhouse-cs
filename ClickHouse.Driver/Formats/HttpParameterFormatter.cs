@@ -52,6 +52,26 @@ internal static class HttpParameterFormatter
         }
     }
 
+    /// <summary>
+    /// Reads the string value of a Decimal parameter in the invariant form. Text that is not one number throws
+    /// a <see cref="FormatException"/> that names the parameter and its type.
+    /// </summary>
+    private static ClickHouseDecimal ParseDecimalText(string text, DecimalType type, string parameterName)
+    {
+        try
+        {
+            return ClickHouseDecimal.Parse(text, CultureInfo.InvariantCulture);
+        }
+        catch (FormatException ex)
+        {
+            throw new FormatException(
+                parameterName is null
+                    ? $"Cannot format parameter as {type}: {ex.Message}"
+                    : $"Parameter '{parameterName}' (type {type}): {ex.Message}",
+                ex);
+        }
+    }
+
     internal static string Format(ClickHouseType type, object value, bool quote, IParameterFormatter customFormatter = null, string parameterName = null)
     {
         // Transparent wrappers (Nullable/LowCardinality/Variant) unwrap to a concrete type
@@ -75,7 +95,7 @@ internal static class HttpParameterFormatter
             case DecimalType dt when value is ClickHouseDecimal chd:
                 return chd.ToString(CultureInfo.InvariantCulture);
             case DecimalType dt when value is string s:
-                return ClickHouseDecimal.Parse(s, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+                return ParseDecimalText(s, dt, parameterName).ToString(CultureInfo.InvariantCulture);
             case DecimalType dt:
                 return Convert.ToDecimal(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
 

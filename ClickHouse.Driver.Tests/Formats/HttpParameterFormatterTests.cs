@@ -1,5 +1,7 @@
 using ClickHouse.Driver.ADO.Parameters;
 using ClickHouse.Driver.Formats;
+using ClickHouse.Driver.Numerics;
+using ClickHouse.Driver.Tests.Utilities;
 using ClickHouse.Driver.Types;
 using NUnit.Framework;
 using System;
@@ -220,5 +222,143 @@ public class HttpParameterFormatterTests
             CultureInfo.CurrentCulture = originalCulture;
             CultureInfo.CurrentUICulture = originalUICulture;
         }
+    }
+
+    // A value with a decimal separator or a date must reach the server in one form, whatever the culture
+    // of the machine is. Each case is one type whose text holds such a value.
+    private static readonly (string ClickHouseType, object Value, string Expected)[] NumberAndDateValues =
+    [
+        ("Float32", 1.5f, "1.5"),
+        ("Float64", 52.33676, "52.33676"),
+        ("Decimal32(4)", 123.4567m, "123.4567"),
+        ("Decimal64(4)", new ClickHouseDecimal(123.4567m), "123.4567"),
+        ("Date", new DateOnly(2024, 1, 15), "2024-01-15"),
+        ("DateTime", new DateTime(2024, 1, 15, 14, 30, 0, DateTimeKind.Unspecified), "2024-01-15T14:30:00"),
+        ("Array(Float64)", new[] { 1.5, 2.25 }, "[1.5,2.25]"),
+        ("Map(String, Float64)", new Dictionary<string, double> { ["a"] = 1.5 }, "{'a' : 1.5}"),
+    ];
+
+    public static IEnumerable<TestCaseData> NumberAndDateCases()
+    {
+        foreach (var cultureName in AmbientCultures.Names)
+        {
+            foreach (var (clickHouseType, value, expected) in NumberAndDateValues)
+            {
+                yield return new TestCaseData(cultureName, clickHouseType, value, expected)
+                    .SetName($"Format_NumberOrDate_{clickHouseType}_Under{cultureName}_ReturnsInvariantText");
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(NumberAndDateCases))]
+    public void Format_NumberOrDateUnderAnyAmbientCulture_ReturnsInvariantText(
+        string cultureName, string clickHouseType, object value, string expected)
+    {
+        using var culture = AmbientCultures.Enter(cultureName);
+        var parameter = new ClickHouseDbParameter { ParameterName = "p", Value = value };
+
+        Assert.That(HttpParameterFormatter.Format(parameter, clickHouseType, TypeSettings.Default), Is.EqualTo(expected));
+    }
+
+    // A string parameter of a Decimal column is read in the invariant form. "1,5" is not that form: before
+    // the text was checked, it was sent as 15.
+    [TestCase("1,5")]
+    [TestCase("123,4567")]
+    [TestCase("1.234,56")]
+    [TestCase("1.2.3")]
+    [TestCase("1,23.5")]
+    [TestCase("1,2345.6")]
+    [TestCase("1234,567")]
+    [TestCase("1e1001")]
+    public void Format_DecimalStringNotOneInvariantNumber_ThrowsFormatException(string text)
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "p", Value = text };
+
+        var exception = Assert.Throws<FormatException>(
+            () => HttpParameterFormatter.Format(parameter, "Decimal(18, 4)", TypeSettings.Default));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(exception.Message, Does.Contain("'p'"));
+            Assert.That(exception.Message, Does.Contain("Decimal64(4)"));
+        });
+    }
+
+    public static IEnumerable<TestCaseData> DecimalStringNotOneInvariantNumberCases()
+    {
+        foreach (var cultureName in AmbientCultures.Names)
+        {
+            foreach (var text in new[] { "1,5", "123,4567", "1.234,56", "1.2.3", "1234,567" })
+            {
+                yield return new TestCaseData(cultureName, text)
+                    .SetName($"Format_DecimalStringNotOneInvariantNumber_Under{cultureName}_ThrowsFormatException");
+            }
+        }
+    }
+
+    [TestCaseSource(nameof(DecimalStringNotOneInvariantNumberCases))]
+    public void Format_DecimalStringNotOneInvariantNumberUnderAnyAmbientCulture_ThrowsFormatException(
+        string cultureName, string text)
+    {
+        using var culture = AmbientCultures.Enter(cultureName);
+        var parameter = new ClickHouseDbParameter { ParameterName = "p", Value = text };
+
+        Assert.That(() => HttpParameterFormatter.Format(parameter, "Decimal(18, 4)", TypeSettings.Default),
+            Throws.TypeOf<FormatException>());
+    }
+
+    [TestCase("123.4567", ExpectedResult = "123.4567")]
+    [TestCase("1,234.5", ExpectedResult = "1234.5")]
+    [TestCase("-12", ExpectedResult = "-12")]
+    // These forms were read before the text was checked, and must still be read: they are one number.
+    [TestCase(".5", ExpectedResult = "0.5")]
+    [TestCase("-.5", ExpectedResult = "-0.5")]
+    [TestCase("1e5", ExpectedResult = "100000")]
+    [TestCase("1.5E-2", ExpectedResult = "0.015")]
+    [TestCase("12,34,567.8", ExpectedResult = "1234567.8")]
+    [TestCase("1,234,", ExpectedResult = "1234")]
+    // These forms gave a different number with no error: 1.5 and -0.15.
+    [TestCase("1.5e2", ExpectedResult = "150")]
+    [TestCase("(1.5)", ExpectedResult = "-1.5")]
+    [TestCase("1.5-", ExpectedResult = "-1.5")]
+    [TestCase("(5)", ExpectedResult = "-5")]
+    public string Format_DecimalStringInInvariantForm_ReturnsInvariantText(string text)
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "p", Value = text };
+
+        return HttpParameterFormatter.Format(parameter, "Decimal(18, 4)", TypeSettings.Default);
+    }
+
+    [Test]
+    public void Format_GroupedDecimalStringUnderAnyAmbientCulture_ReturnsInvariantText(
+        [ValueSource(typeof(AmbientCultures), nameof(AmbientCultures.Names))] string cultureName)
+    {
+        using var culture = AmbientCultures.Enter(cultureName);
+        var parameter = new ClickHouseDbParameter { ParameterName = "p", Value = "1,234.5" };
+
+        Assert.That(HttpParameterFormatter.Format(parameter, "Decimal(18, 4)", TypeSettings.Default), Is.EqualTo("1234.5"));
+    }
+
+    // The HTTP client and the TCP client send the same text for a decimal string, with every digit.
+    [TestCase("0.1234567890123456789012345678901", ExpectedResult = "0.1234567890123456789012345678901")]
+    [TestCase("1e-30", ExpectedResult = "0.000000000000000000000000000001")]
+    [TestCase("1e30", ExpectedResult = "1000000000000000000000000000000")]
+    [TestCase("-123456789012345678901234567890.5", ExpectedResult = "-123456789012345678901234567890.5")]
+    public string Format_DecimalStringWiderThanAClrDecimal_KeepsEveryDigit(string text)
+    {
+        var parameter = new ClickHouseDbParameter { ParameterName = "p", Value = text };
+
+        return HttpParameterFormatter.Format(parameter, "Decimal(76, 40)", TypeSettings.Default);
+    }
+
+    // Accounting parentheses were read before the text was checked. The culture of the machine does not change that.
+    [Test]
+    public void Format_DecimalStringInParenthesesUnderAnyAmbientCulture_ReturnsInvariantText(
+        [ValueSource(typeof(AmbientCultures), nameof(AmbientCultures.Names))] string cultureName)
+    {
+        using var culture = AmbientCultures.Enter(cultureName);
+        var parameter = new ClickHouseDbParameter { ParameterName = "p", Value = "(1.5)" };
+
+        Assert.That(HttpParameterFormatter.Format(parameter, "Decimal(18, 4)", TypeSettings.Default), Is.EqualTo("-1.5"));
     }
 }

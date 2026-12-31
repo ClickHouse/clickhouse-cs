@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
 using ClickHouse.Driver.Numerics;
 using ClickHouse.Driver.Tests.Attributes;
+using ClickHouse.Driver.Tests.Utilities;
 using ClickHouse.Driver.Utility;
 using NUnit.Framework;
 
@@ -322,6 +323,251 @@ public class ClickHouseDecimalTests
     {
         var actual = ClickHouseDecimal.Parse(input);
         Assert.That(actual.ToString(CultureInfo.InvariantCulture), Is.EqualTo(input));
+    }
+
+    // An application reads text that comes from the server with Parse(string), and puts ToString() into
+    // a query. That text must not change with the culture of the machine.
+    [Test]
+    public void Parse_InvariantTextUnderAnyAmbientCulture_ReturnsTheValue(
+        [ValueSource(typeof(AmbientCultures), nameof(AmbientCultures.Names))] string cultureName)
+    {
+        using var culture = AmbientCultures.Enter(cultureName);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((decimal)ClickHouseDecimal.Parse("123.4567"), Is.EqualTo(123.4567m));
+            Assert.That((decimal)ClickHouseDecimal.Parse("123.4567", null), Is.EqualTo(123.4567m));
+            Assert.That((decimal)ClickHouseDecimal.Parse("1,234.5"), Is.EqualTo(1234.5m));
+            Assert.That((decimal)ClickHouseDecimal.Parse("1,234.5", null), Is.EqualTo(1234.5m));
+        });
+    }
+
+    [Test]
+    public void ToString_NoCultureUnderAnyAmbientCulture_ReturnsInvariantText(
+        [ValueSource(typeof(AmbientCultures), nameof(AmbientCultures.Names))] string cultureName)
+    {
+        using var culture = AmbientCultures.Enter(cultureName);
+        var value = new ClickHouseDecimal(123.4567m);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(value.ToString(), Is.EqualTo("123.4567"));
+            Assert.That(value.ToString((IFormatProvider)null), Is.EqualTo("123.4567"));
+            Assert.That($"{value}", Is.EqualTo("123.4567"));
+            Assert.That(Convert.ToString(value), Is.EqualTo("123.4567"));
+        });
+    }
+
+    [Test]
+    public void Parse_TextOfToStringUnderAnyAmbientCulture_ReturnsTheSameValue(
+        [ValueSource(typeof(AmbientCultures), nameof(AmbientCultures.Names))] string cultureName)
+    {
+        using var culture = AmbientCultures.Enter(cultureName);
+
+        foreach (var expected in Decimals)
+        {
+            var value = (ClickHouseDecimal)expected;
+            Assert.That(ClickHouseDecimal.Parse(value.ToString()), Is.EqualTo(value),
+                "value " + expected.ToString(CultureInfo.InvariantCulture));
+        }
+    }
+
+    // Parse gave the text to NumberStyles.Any, which reads ',' as a thousands separator in the invariant form:
+    // Parse("1,5") returned 15. The text must be one number in the invariant form.
+    [TestCase("1,5")]
+    [TestCase("123,4567")]
+    [TestCase("1.234,56")]
+    [TestCase("1,23.5")]
+    [TestCase("1,2345.6")]
+    [TestCase("1234,567")]
+    [TestCase("1,234,56")]
+    [TestCase("1.2.3")]
+    [TestCase("-")]
+    [TestCase(".")]
+    [TestCase("1,,234")]
+    [TestCase(",234")]
+    [TestCase("1e")]
+    [TestCase("e5")]
+    [TestCase("1e1001")]
+    [TestCase("(-5)")]
+    [TestCase("--5")]
+    [TestCase("abc")]
+    [TestCase("1 5")]
+    public void Parse_TextNotOneInvariantNumber_ThrowsFormatException(string text)
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => ClickHouseDecimal.Parse(text), Throws.TypeOf<FormatException>());
+            Assert.That(() => ClickHouseDecimal.Parse(text, null), Throws.TypeOf<FormatException>());
+            Assert.That(() => ClickHouseDecimal.Parse(text, CultureInfo.InvariantCulture), Throws.TypeOf<FormatException>());
+        });
+    }
+
+    [TestCase("+123", 123)]
+    [TestCase("5.", 5)]
+    [TestCase("-0.50", -0.50)]
+    [TestCase(" 12.5 ", 12.5)]
+    [TestCase("1,234.5", 1234.5)]
+    [TestCase("-1,234.5", -1234.5)]
+    [TestCase("1,234,567.89", 1234567.89)]
+    // The forms of NumberStyles.Any that are one number. Parse read them before the text was checked.
+    [TestCase(".5", 0.5)]
+    [TestCase("-.5", -0.5)]
+    [TestCase("1e5", 100000)]
+    [TestCase("1.5E-2", 0.015)]
+    [TestCase("1.5e2", 150)]
+    [TestCase("(1.5)", -1.5)]
+    [TestCase("1.5-", -1.5)]
+    [TestCase("1,234,", 1234)]
+    [TestCase("12,34,567.8", 1234567.8)]
+    public void Parse_PlainInvariantText_ReturnsTheValue(string text, decimal expected)
+    {
+        Assert.That((decimal)ClickHouseDecimal.Parse(text), Is.EqualTo(expected));
+    }
+
+    // Accounting parentheses were read before the text was checked. The culture of the machine does not change that.
+    [Test]
+    public void Parse_TextInParenthesesUnderAnyAmbientCulture_ReturnsTheNegativeValue(
+        [ValueSource(typeof(AmbientCultures), nameof(AmbientCultures.Names))] string cultureName)
+    {
+        using var culture = AmbientCultures.Enter(cultureName);
+
+        Assert.That((decimal)ClickHouseDecimal.Parse("(1.5)"), Is.EqualTo(-1.5m));
+    }
+
+    // The default must not follow the culture of the machine again: in a culture that uses ',' as the decimal
+    // separator, "1,5" would then read as 1.5 with no error. Under the invariant form, ',' was a thousands
+    // separator: "1,5" = 15, "123,4567" = 1234567 and "1.234,56" = 0.123456.
+    [Test]
+    public void Parse_WrongInvariantTextUnderAnyAmbientCulture_ThrowsFormatException(
+        [ValueSource(typeof(AmbientCultures), nameof(AmbientCultures.Names))] string cultureName)
+    {
+        using var culture = AmbientCultures.Enter(cultureName);
+
+        Assert.Multiple(() =>
+        {
+            foreach (var text in new[] { "1,5", "123,4567", "1.234,56", "1.2.3", "1234,5" })
+            {
+                Assert.That(() => ClickHouseDecimal.Parse(text), Throws.TypeOf<FormatException>(), text);
+            }
+        });
+    }
+
+    // The text comes from the culture itself, so the test does not depend on the culture data of the system.
+    [TestCase("it-IT")]
+    [TestCase("fr-FR")]
+    [TestCase("de-DE")]
+    [TestCase("hi-IN")]
+    [TestCase("en-US")]
+    public void Parse_TextOfACulture_ReturnsTheValue(string cultureName)
+    {
+        var culture = CultureInfo.GetCultureInfo(cultureName);
+
+        foreach (var text in new[] { 1234567.891m.ToString(culture), 1234567.891m.ToString("N3", culture) })
+        {
+            Assert.That((decimal)ClickHouseDecimal.Parse(text, culture), Is.EqualTo(1234567.891m), text);
+        }
+    }
+
+    // A person types ASCII '-' and '+', and a space for a thousands separator that the culture writes as a
+    // no-break space. The text of other systems has ' for ’, or U+00A0 for U+202F.
+    [TestCase("-1,5", "sv-SE", -1.5)]
+    [TestCase("-1,5", "fi-FI", -1.5)]
+    [TestCase("-1,5", "nb-NO", -1.5)]
+    [TestCase("-1.5", "he-IL", -1.5)]
+    [TestCase("1 234,5", "fr-FR", 1234.5)]
+    [TestCase("1\u00A0234,5", "fr-FR", 1234.5)]
+    [TestCase("1\u202F234,5", "fr-FR", 1234.5)]
+    [TestCase("1 234 567,89", "ru-RU", 1234567.89)]
+    [TestCase("1\u202F234,5", "pl-PL", 1234.5)]
+    [TestCase("1'234.5", "de-CH", 1234.5)]
+    [TestCase("1\u2019234.5", "de-CH", 1234.5)]
+    [TestCase("123,456,789", "hi-IN", 123456789)]
+    [TestCase("12,34,56,789", "en-US", 123456789)]
+    [TestCase("1.234,56 \u20AC", "it-IT", 1234.56)]
+    [TestCase("1,5e3", "it-IT", 1500)]
+    [TestCase(",5", "it-IT", 0.5)]
+    public void Parse_TextOfACultureWithAnEquivalentSignOrSeparator_ReturnsTheValue(string text, string cultureName, decimal expected)
+    {
+        Assert.That((decimal)ClickHouseDecimal.Parse(text, CultureInfo.GetCultureInfo(cultureName)), Is.EqualTo(expected));
+    }
+
+    [TestCase("123.4567", "it-IT")] // '.' groups the digits there, and 4567 is not a group of three
+    [TestCase("1.23", "it-IT")]
+    [TestCase("1,234.5", "it-IT")]
+    [TestCase("1,5", "en-US")]
+    [TestCase("1234,567", "en-US")]
+    [TestCase("123,45,678", "hi-IN")]
+    [TestCase("1234567.891", "de-DE")]
+    [TestCase("1.234,56", "fr-FR")]
+    public void Parse_TextNotOneNumberOfACulture_ThrowsFormatException(string text, string cultureName)
+    {
+        Assert.That(() => ClickHouseDecimal.Parse(text, CultureInfo.GetCultureInfo(cultureName)), Throws.TypeOf<FormatException>());
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("   ")]
+    public void Parse_EmptyOrWhitespace_ReturnsZero(string text)
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(ClickHouseDecimal.Parse(text), Is.EqualTo(ClickHouseDecimal.Zero));
+            Assert.That(ClickHouseDecimal.Parse(text, null), Is.EqualTo(ClickHouseDecimal.Zero));
+        });
+    }
+
+    [Test]
+    public void Parse_TextOfToStringWithMultiCharacterSeparator_ReturnsTheSameValue()
+    {
+        var format = (NumberFormatInfo)CultureInfo.InvariantCulture.NumberFormat.Clone();
+        format.NumberDecimalSeparator = ",,";
+        format.NumberGroupSeparator = ".";
+        var value = (ClickHouseDecimal)123.45m;
+        var text = value.ToString(format);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(text, Is.EqualTo("123,,45"));
+            Assert.That(ClickHouseDecimal.Parse(text, format), Is.EqualTo(value));
+        });
+    }
+
+    // An exponent with leading zeros has the value of its digits, as main read it: "1e00005" is 100000.
+    [TestCase("1e00005", ExpectedResult = "100000")]
+    [TestCase("1e+0005", ExpectedResult = "100000")]
+    [TestCase("1E-00002", ExpectedResult = "0.01")]
+    [TestCase("1.5e00000", ExpectedResult = "1.5")]
+    [TestCase("2e000000003", ExpectedResult = "2000")]
+    public string Parse_ExponentWithLeadingZeros_ReturnsTheValue(string text)
+        => ClickHouseDecimal.Parse(text).ToString(CultureInfo.InvariantCulture);
+
+    // NUL characters after the number are not part of it: "1.5\0" is 1.5, not 0.15.
+    [TestCase("1.5\0", 1.5)]
+    [TestCase("1.5\0\0", 1.5)]
+    [TestCase(" -1.5 \0", -1.5)]
+    public void Parse_TextWithTrailingNul_ReturnsTheValue(string text, decimal expected)
+        => Assert.That((decimal)ClickHouseDecimal.Parse(text), Is.EqualTo(expected));
+
+    // Text longer than the buffers that Parse keeps on the stack, and an exponent that adds more digits than that.
+    [Test]
+    public void Parse_TextWithManyDigits_ReturnsTheValue()
+    {
+        var digits = string.Concat(Enumerable.Repeat("1234567890", 40));
+        var grouped = string.Join(",", Enumerable.Repeat("123", 100));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                ClickHouseDecimal.Parse("-" + digits + "." + digits),
+                Is.EqualTo(new ClickHouseDecimal(BigInteger.Parse("-" + digits + digits, CultureInfo.InvariantCulture), digits.Length)));
+            Assert.That(
+                ClickHouseDecimal.Parse(grouped + ".5"),
+                Is.EqualTo(new ClickHouseDecimal(BigInteger.Parse(grouped.Replace(",", string.Empty, StringComparison.Ordinal) + "5", CultureInfo.InvariantCulture), 1)));
+            Assert.That(
+                ClickHouseDecimal.Parse("1.5e300"),
+                Is.EqualTo(new ClickHouseDecimal(BigInteger.Pow(10, 300) * 15 / 10, 0)));
+        });
     }
 
     [Test, Combinatorial]

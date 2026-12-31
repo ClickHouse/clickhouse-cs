@@ -130,7 +130,12 @@ internal class DecimalType : ParameterizedType, ITypedWriter<decimal>, ITypedWri
     {
         try
         {
-            ClickHouseDecimal @decimal = value is ClickHouseDecimal chd ? chd : Convert.ToDecimal(value, CultureInfo.InvariantCulture);
+            ClickHouseDecimal @decimal = value switch
+            {
+                ClickHouseDecimal chd => chd,
+                string text => InvariantNumberText.ParseDecimal(text),
+                _ => Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+            };
             WriteScaled(writer, @decimal);
         }
         catch (OverflowException)

@@ -776,6 +776,34 @@ The value is sent verbatim, and the server substitutes it as a bare SQL identifi
 
 ---
 
+### Culture and number formats {#culture-and-number-formats}
+
+The driver sends numbers, decimals and dates to the server in the invariant form, whatever the culture of the machine is. This is true for [parameters](#sql-parameters) and for connection settings.
+
+<Note>
+A `double`, a `decimal` or a `DateTime` put into SQL text with string interpolation does not have that guarantee. `$"... geoToH3({lat}, {lon}, 10)"` sends `52,33676` on a machine that uses `,` as the decimal separator, and the server reads two arguments. Use a parameter (`{lat:Float64}`), or format the value with `CultureInfo.InvariantCulture`.
+</Note>
+
+`ClickHouseDecimal.Parse(string)` and `ClickHouseDecimal.ToString()` also use the invariant form, like the native TCP client. `ToString()` writes `.` as the decimal separator and no thousands separator. `Parse(string)` reads only that form: a sign, digits, `.` before the fractional digits, and `,` between digit groups of three or of the Indian system (`Parse("1,234.5")` and `Parse("12,34,567.8")` return `1234.5` and `1234567.8`). It also reads a trailing sign, accounting parentheses and an exponent (`Parse("(1.5)")` is `-1.5`, `Parse("1.5e2")` is `150`, `Parse(".5")` is `0.5`). Leading and trailing spaces are ignored; empty text returns zero. Text that is not one number throws `FormatException`: `Parse("1,5")`, `Parse("123,4567")` and `Parse("1.2.3")` do not return a wrong value.
+
+Pass a culture for text that follows a culture. `ToString(culture)` writes the text that a person reads:
+
+```csharp
+var text = value.ToString(CultureInfo.CurrentCulture);
+```
+
+`Parse(text, culture)` reads that text. The sign, the decimal separator, the thousands separator and the currency symbol are the ones of that culture. The ASCII `-` and `+` are also signs, and a space, a no-break space and a narrow no-break space are the same thousands separator, so `Parse("-1 234,5", CultureInfo.GetCultureInfo("sv-SE"))` returns `-1234.5`:
+
+```csharp
+var value = ClickHouseDecimal.Parse(text, CultureInfo.CurrentCulture);
+```
+
+A `string` value of a `Decimal` parameter follows the same rule: the client reads it in the invariant form, and other text throws `FormatException`.
+
+`InsertBinaryAsync` reads a `string` value for a `Decimal`, `Float32`, `Float64` or `BFloat16` column, in rows and in POCO properties, with the same rule. `Convert.ToDecimal` and `Convert.ToDouble` read `,` at any position, so `"1,5"` was stored as `15`; it now throws, and the insert reports a `ClickHouseBulkCopySerializationException` with the `FormatException` as its `InnerException`. Float columns also read `NaN`, `Infinity` and numbers too large or too small for the type, as before. To insert text of a culture, read it first with `ClickHouseDecimal.Parse(text, culture)` or `double.Parse(text, culture)`, and insert the number.
+
+---
+
 ### Query ID {#query-id}
 
 Every query is assigned a unique `query_id` that can be used to fetch data from the `system.query_log` table or cancel long-running queries. You can specify a custom query ID via `QueryOptions`:
@@ -2017,9 +2045,9 @@ When you write a `ClickHouseDecimal` to an `Int8`, `UInt8`, `Int16`, `UInt16`, `
 
 | ClickHouse Type | Accepted .NET Types | Notes |
 |-----------------|---------------------|-------|
-| Float32 | `float`, any `Convert.ToSingle()` compatible |  |
-| Float64 | `double`, any `Convert.ToDouble()` compatible | |
-| BFloat16 | `float`, any `Convert.ToSingle()` compatible | Truncates to 16-bit brain float format |
+| Float32 | `float`, any `Convert.ToSingle()` compatible, except a `string`, which must be in the [invariant form](#culture-and-number-formats) (`"1,5"` throws) |  |
+| Float64 | `double`, any `Convert.ToDouble()` compatible, except a `string`, which must be in the [invariant form](#culture-and-number-formats) (`"1,5"` throws) | |
+| BFloat16 | `float`, any `Convert.ToSingle()` compatible, except a `string`, which must be in the [invariant form](#culture-and-number-formats) (`"1,5"` throws) | Truncates to 16-bit brain float format |
 
 ---
 
@@ -2118,11 +2146,11 @@ command.AddParameter("dt", myDateTime);
 
 | ClickHouse Type | Accepted .NET Types | Notes |
 |-----------------|---------------------|-------|
-| Decimal(P,S) | `decimal`, `ClickHouseDecimal`, any `Convert.ToDecimal()` compatible | Throws `OverflowException` if exceeds precision |
-| Decimal32 | `decimal`, `ClickHouseDecimal`, any `Convert.ToDecimal()` compatible | Max precision 9 |
-| Decimal64 | `decimal`, `ClickHouseDecimal`, any `Convert.ToDecimal()` compatible | Max precision 18 |
-| Decimal128 | `decimal`, `ClickHouseDecimal`, any `Convert.ToDecimal()` compatible | Max precision 38 |
-| Decimal256 | `decimal`, `ClickHouseDecimal`, any `Convert.ToDecimal()` compatible | Max precision 76 |
+| Decimal(P,S) | `decimal`, `ClickHouseDecimal`, any `Convert.ToDecimal()` compatible, except a `string`, which must be in the [invariant form](#culture-and-number-formats) (`"1,5"` throws) | Throws `OverflowException` if exceeds precision |
+| Decimal32 | `decimal`, `ClickHouseDecimal`, any `Convert.ToDecimal()` compatible, except a `string`, which must be in the [invariant form](#culture-and-number-formats) (`"1,5"` throws) | Max precision 9 |
+| Decimal64 | `decimal`, `ClickHouseDecimal`, any `Convert.ToDecimal()` compatible, except a `string`, which must be in the [invariant form](#culture-and-number-formats) (`"1,5"` throws) | Max precision 18 |
+| Decimal128 | `decimal`, `ClickHouseDecimal`, any `Convert.ToDecimal()` compatible, except a `string`, which must be in the [invariant form](#culture-and-number-formats) (`"1,5"` throws) | Max precision 38 |
+| Decimal256 | `decimal`, `ClickHouseDecimal`, any `Convert.ToDecimal()` compatible, except a `string`, which must be in the [invariant form](#culture-and-number-formats) (`"1,5"` throws) | Max precision 76 |
 
 <Note>
 When you write a scalar `decimal` or `ClickHouseDecimal` to a `Dynamic` column, or to a `JSON` path without a type hint in `JsonWriteMode.Binary`, the driver selects the type from the value. It uses the narrowest of `Decimal32`, `Decimal64`, `Decimal128` and `Decimal256` that holds the integer digits and the scale of the value, with the largest scale that this width permits. The numeric value does not change, but the stored scale can be larger than the scale of the input: `1.2m`, `1.23m` and `1.2345m` are all stored as `Decimal(9, 8)`, and `12.34m` as `Decimal(9, 7)`. A value that needs more than 76 digits cannot be written.
