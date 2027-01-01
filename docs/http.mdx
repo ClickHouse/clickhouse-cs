@@ -556,7 +556,7 @@ holds the remaining elements. The same works for a one-dimensional or jagged arr
 `T[][]`) and for a tuple nested in another tuple:
 
 ```csharp
-var reader = await client.ExecuteReaderAsync(@"
+using var reader = await client.ExecuteReaderAsync(@"
     SELECT customer_id,
            groupArray(tuple(order_id, product_id, store_id, quantity, price_cents,
                             created_at, shipped_at, status, priority))
@@ -588,7 +588,9 @@ and its message names the element, for example `Item2[].Item9` for the ninth ele
 the array that is the second element of the column's tuple.
 
 An empty array is checked against the element type it was read with, so a wrong target throws even
-when there is no data. The check passes when some value of that element type would convert: a
+when there is no data. For example, reading `Array(Tuple(Array(Dynamic), Int32))` as `(string[], int)[]`
+fails at `[].Item1` because the inner array is an `object[]`. Use `(object[], int)[]` instead.
+The check passes when some value of that element type would convert: a
 `Nullable(T)` element can be NULL, so it passes for any target that holds null. Two cases are checked
 less closely, because the element's .NET type does not carry the information:
 

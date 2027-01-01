@@ -410,6 +410,10 @@ public class TupleFieldValueTests : AbstractConnectionTestFixture
             (Func<ClickHouseDataReader, object>)(r => r.GetFieldValue<(long, string)[]>(0)))
             .SetArgDisplayNames("ElementTypeDiffers");
         yield return new TestCaseData(
+            "SELECT arrayFilter(x -> 0, [tuple([1::Dynamic], toInt32(1))])",
+            (Func<ClickHouseDataReader, object>)(r => r.GetFieldValue<(string[], int)[]>(0)))
+            .SetArgDisplayNames("DynamicArrayAsStringArray");
+        yield return new TestCaseData(
             "SELECT arrayFilter(x -> 0, [tuple(toInt32(1), 'a')])",
             (Func<ClickHouseDataReader, object>)(r => r.GetFieldValue<(int, string, int)[]>(0)))
             .SetArgDisplayNames("ElementCountDiffers");
@@ -524,6 +528,26 @@ public class TupleFieldValueTests : AbstractConnectionTestFixture
             (Func<ClickHouseDataReader, object>)(r => r.GetFieldValue<(long, string)[]>(0)),
             "[].Item1: ")
             .SetArgDisplayNames("ElementOfAnArray");
+        yield return new TestCaseData(
+            "SELECT arrayFilter(x -> 0, [tuple(toInt32(1), 'a')])",
+            (Func<ClickHouseDataReader, object>)(r => r.GetFieldValue<(long, string)[]>(0)),
+            "[].Item1: ")
+            .SetArgDisplayNames("ElementOfAnEmptyArray");
+        yield return new TestCaseData(
+            "SELECT tuple('k', [tuple(toInt32(1), 'a')])",
+            (Func<ClickHouseDataReader, object>)(r => r.GetFieldValue<(string, (long, string)[])>(0)),
+            "Item2[].Item1: ")
+            .SetArgDisplayNames("FirstElementOfANestedArray");
+        yield return new TestCaseData(
+            "SELECT tuple('k', arrayFilter(x -> 0, [tuple(toInt32(1), 'a')]))",
+            (Func<ClickHouseDataReader, object>)(r => r.GetFieldValue<(string, (long, string)[])>(0)),
+            "Item2[].Item1: ")
+            .SetArgDisplayNames("FirstElementOfAnEmptyNestedArray");
+        yield return new TestCaseData(
+            "SELECT arrayFilter(x -> 0, [[tuple(toInt32(1), 'a')]])",
+            (Func<ClickHouseDataReader, object>)(r => r.GetFieldValue<(int, int)[][]>(0)),
+            "[][].Item2: ")
+            .SetArgDisplayNames("ElementOfAnEmptyJaggedArray");
     }
 
     [TestCaseSource(nameof(MisplacedElements))]
@@ -555,6 +579,32 @@ public class TupleFieldValueTests : AbstractConnectionTestFixture
     {
         // A NULL element converts to null for a reference-type target, so an empty array of them passes too.
         var value = await ReadFieldAsync<((int, int)[], int)[]>("SELECT arrayFilter(x -> 0, [tuple(NULL, toInt32(1))])");
+        Assert.That(value, Is.Empty);
+    }
+
+    [Test]
+    public async Task GetFieldValue_DynamicArrayInTuple_ReadsEmptyAndNonEmptyArraysAsObjectArrays()
+    {
+        using var reader = await client.ExecuteReaderAsync(
+            "SELECT arrayFilter(x -> number = 1, [tuple(arrayFilter(y -> 0, [1::Dynamic]), toInt32(1))]) " +
+            "FROM numbers(2) ORDER BY number");
+        Assert.That(reader.Read(), Is.True);
+        Assert.That(reader.GetFieldValue<(object[], int)[]>(0), Is.Empty);
+
+        Assert.That(reader.Read(), Is.True);
+        var value = reader.GetFieldValue<(object[], int)[]>(0);
+        Assert.That(value, Has.Length.EqualTo(1));
+        Assert.That(value[0].Item1, Is.Empty);
+        Assert.That(value[0].Item2, Is.EqualTo(1));
+        var ex = Assert.Throws<InvalidCastException>(() => reader.GetFieldValue<(string[], int)[]>(0));
+        Assert.That(ex.Message, Does.Contain("[].Item1: "));
+    }
+
+    [Test]
+    public async Task GetFieldValue_EmptyJaggedArrayWithDynamicTupleElement_AcceptsStringTarget()
+    {
+        var value = await ReadFieldAsync<(int, string)[][]>(
+            "SELECT arrayFilter(x -> 0, [[tuple(toInt32(1), 'a'::Dynamic)]])");
         Assert.That(value, Is.Empty);
     }
 

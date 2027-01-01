@@ -64,8 +64,8 @@ internal static class TupleFieldConverter
     private static readonly MethodInfo ConvertArrayMethod =
         typeof(TupleFieldConverter).GetMethod(nameof(ConvertArray), BindingFlags.NonPublic | BindingFlags.Static);
 
-    // Whether an empty source array with a given element type may convert to a given target element type.
-    private static readonly ConcurrentDictionary<(Type Source, Type Target), bool> EmptyArrayCompatibility = new();
+    // Paths are relative to the array element so the same types can occur at different positions.
+    private static readonly ConcurrentDictionary<(Type Source, Type Target), string> EmptyArrayMismatchPaths = new();
 
     /// <summary>
     /// True when <paramref name="type"/> contains a <see cref="ValueTuple"/> (of any arity, the empty one included) or a
@@ -336,10 +336,12 @@ internal static class TupleFieldConverter
         if (list.Count == 0)
         {
             var sourceElementType = GetListElementType(list.GetType());
-            if (!EmptyArrayCompatibility.GetOrAdd((sourceElementType, typeof(T)), static key => IsCompatible(key.Source, key.Target)))
+            var mismatch = EmptyArrayMismatchPaths.GetOrAdd(
+                (sourceElementType, typeof(T)), static key => FindMismatchPath(key.Source, key.Target));
+            if (mismatch != null)
             {
                 throw new InvalidCastException(
-                    $"{At(path)}An empty array of '{sourceElementType}' cannot be converted to '{typeof(T[])}'.");
+                    $"{path}[]{mismatch}: An empty array of '{sourceElementType}' cannot be converted to '{typeof(T[])}'.");
             }
             return Array.Empty<T>();
         }
@@ -364,53 +366,55 @@ internal static class TupleFieldConverter
     }
 
     /// <summary>
-    /// Whether some value of static type <paramref name="source"/> converts to <paramref name="target"/>. Answers
-    /// "no" only when no value of that type can, so an unknown shape (<see cref="object"/>, <c>LargeTuple</c>) passes.
+    /// Returns null if a conversion may succeed, an empty string for a mismatch at this level, or the path
+    /// to the first incompatible element. Unknown shapes (<see cref="object"/>, <c>LargeTuple</c>) pass.
     /// The target is known to be constructible: <see cref="BuildConverter{T}"/> rejects it otherwise.
     /// </summary>
-    private static bool IsCompatible(Type source, Type target)
+    private static string FindMismatchPath(Type source, Type target)
     {
         // NULL converts to null for a target that holds null. Nullable(Nothing) reads as DBNull and only ever holds
         // NULL; a Nullable(T) element may hold it as well as a T.
         if (source == typeof(DBNull))
-            return CanHoldNull(target);
+            return CanHoldNull(target) ? null : string.Empty;
 
         if (Nullable.GetUnderlyingType(source) != null && CanHoldNull(target))
-            return true;
+            return null;
 
         if (!RequiresConversion(target))
-            return IsCastCompatible(source, target);
+            return IsCastCompatible(source, target) ? null : string.Empty;
 
         if (source == typeof(object))
-            return true;
+            return null;
 
         if (IsSingleDimensionalArray(target))
         {
             if (!typeof(IList).IsAssignableFrom(source))
-                return false;
+                return string.Empty;
 
-            return IsCompatible(GetListElementType(source), target.GetElementType());
+            var mismatch = FindMismatchPath(GetListElementType(source), target.GetElementType());
+            return mismatch == null ? null : "[]" + mismatch;
         }
 
         if (!typeof(ITuple).IsAssignableFrom(source))
-            return false;
+            return string.Empty;
 
         // Only a System.Tuple records its element types; the reader never produces a Tuple`8.
         if (!source.IsGenericType || !IsSystemTupleDefinition(source.GetGenericTypeDefinition()))
-            return true;
+            return null;
 
         var sourceElements = source.GetGenericArguments();
         var targetElements = new List<Type>();
         FlattenTupleElements(target, targetElements);
         if (sourceElements.Length != targetElements.Count)
-            return false;
+            return string.Empty;
 
         for (var i = 0; i < sourceElements.Length; i++)
         {
-            if (!IsCompatible(sourceElements[i], targetElements[i]))
-                return false;
+            var mismatch = FindMismatchPath(sourceElements[i], targetElements[i]);
+            if (mismatch != null)
+                return $".Item{i + 1}{mismatch}";
         }
-        return true;
+        return null;
     }
 
     private static bool CanHoldNull(Type type) => !type.IsValueType || Nullable.GetUnderlyingType(type) != null;
@@ -445,7 +449,8 @@ internal static class TupleFieldConverter
     {
         // A boxed value is never a Nullable<T>: a Nullable<T> source boxes as its T, which is what the cast sees.
         source = Nullable.GetUnderlyingType(source) ?? source;
-        if (target.IsAssignableFrom(source) || source.IsAssignableFrom(target))
+        // ArrayType materializes the exact array type, so an object[] cannot turn out to be a string[].
+        if (target.IsAssignableFrom(source) || (!source.IsArray && source.IsAssignableFrom(target)))
             return true;
 
         // Unboxing into Nullable<T> needs T exactly; unboxing into a plain value type also lets an enum and its
