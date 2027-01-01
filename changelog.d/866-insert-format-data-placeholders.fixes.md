@@ -1,0 +1,1 @@
+* Fixed the inline data of `INSERT ... FORMAT <name>` statements with bound parameters: the HTTP client no longer rewrites `@name` text in the data (`bob@t.example` was stored as `bob{t:Identifier}.example`), and both clients no longer read `{name:Type}` text in the data as a type hint. ([#866](https://github.com/ClickHouse/clickhouse-cs/issues/866))

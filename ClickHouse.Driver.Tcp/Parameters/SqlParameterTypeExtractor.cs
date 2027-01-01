@@ -5,7 +5,7 @@ namespace ClickHouse.Driver.Tcp.Parameters;
 
 /// <summary>
 /// Extracts ClickHouse-native <c>{name:Type}</c> hints while ignoring SQL strings, quoted identifiers,
-/// heredocs and comments.
+/// heredocs, comments and the inline data of <c>INSERT ... FORMAT</c>.
 /// </summary>
 /// <remarks>
 /// Ported from the HTTP scanner because the TCP assembly cannot reference it. Keep the two aligned.
@@ -29,7 +29,10 @@ internal static class SqlParameterTypeExtractor
 
         int i = 0;
 
-        while (i < sql.Length)
+        // The server does not substitute parameters in the inline data of INSERT ... FORMAT.
+        int end = FindInsertFormatDataStart(sql);
+
+        while (i < end)
         {
             char c = sql[i];
 
@@ -90,6 +93,264 @@ internal static class SqlParameterTypeExtractor
 
         return result;
     }
+
+    /// <summary>
+    /// Finds where the inline data of an <c>INSERT ... FORMAT &lt;name&gt;</c> statement starts. The server reads
+    /// everything after the format name as data and does not substitute parameters there.
+    /// </summary>
+    /// <param name="sql">The SQL query.</param>
+    /// <returns>
+    /// The index where the data starts, or the SQL length when the statement has no such data: it is not an
+    /// INSERT, it is an INSERT ... VALUES or INSERT ... SELECT, or its format is Values (whose rows are parsed
+    /// as SQL expressions, like those of VALUES).
+    /// </returns>
+    private static int FindInsertFormatDataStart(string sql)
+    {
+        int i = SkipWhitespaceAndComments(sql, 0);
+        int wordEnd = ReadWord(sql, i);
+        if (!IsKeyword(sql, i, wordEnd, "INSERT"))
+        {
+            return sql.Length;
+        }
+
+        // The token before the current one decides whether a FORMAT word is the keyword or a name:
+        // in INSERT INTO format, INSERT INTO TABLE format and INSERT INTO db.format it is the table name.
+        bool previousCanPrecedeTableName = true;
+        int depth = 0;
+        i = wordEnd;
+
+        while (i < sql.Length)
+        {
+            char c = sql[i];
+
+            if (char.IsWhiteSpace(c) || StartsComment(sql, i))
+            {
+                i = SkipWhitespaceAndComments(sql, i);
+                continue;
+            }
+
+            if (c is '\'' or '"' or '`')
+            {
+                i = SkipQuotedToken(sql, i);
+                previousCanPrecedeTableName = false;
+            }
+            else if (c == '$')
+            {
+                i = TrySkipHeredoc(sql, i, out int afterHeredoc) ? afterHeredoc : i + 1;
+                previousCanPrecedeTableName = false;
+            }
+            else if (c == '{')
+            {
+                // A {name:Type} parameter is one token: a keyword such as {from:Identifier} inside it is a name.
+                i = SkipParameter(sql, i);
+                previousCanPrecedeTableName = false;
+            }
+            else if (c == '@')
+            {
+                // Skipped as one token so that HTTP and TCP find the same data start: as in the HTTP copy,
+                // @format in INSERT INTO @format FORMAT Values is not the FORMAT keyword.
+                i = ReadWord(sql, i + 1);
+                previousCanPrecedeTableName = false;
+            }
+            else if (c is '(' or ')')
+            {
+                depth += c == '(' ? 1 : -1;
+                i++;
+                previousCanPrecedeTableName = false;
+            }
+            else if (IsWordStart(c))
+            {
+                wordEnd = ReadWord(sql, i);
+                if (depth == 0)
+                {
+                    // After these keywords the data is SQL expressions (VALUES) in which parameters are valid,
+                    // or the statement has no data after a FORMAT clause (except a SELECT that reads input(),
+                    // which is not handled).
+                    if (IsKeyword(sql, i, wordEnd, "VALUES") || IsKeyword(sql, i, wordEnd, "SELECT") || IsKeyword(sql, i, wordEnd, "WITH"))
+                    {
+                        return sql.Length;
+                    }
+
+                    if (IsKeyword(sql, i, wordEnd, "FROM"))
+                    {
+                        // INSERT INTO t FROM INFILE has no inline data; INSERT INTO t FROM s starts a SELECT.
+                        int next = SkipWhitespaceAndComments(sql, wordEnd);
+                        if (!IsKeyword(sql, next, ReadWord(sql, next), "INFILE"))
+                        {
+                            return sql.Length;
+                        }
+                    }
+
+                    if (!previousCanPrecedeTableName && IsKeyword(sql, i, wordEnd, "FORMAT"))
+                    {
+                        int dataStart = TryGetDataStartAfterFormat(sql, wordEnd);
+                        if (dataStart >= 0)
+                        {
+                            return dataStart;
+                        }
+                    }
+                }
+
+                previousCanPrecedeTableName = IsKeyword(sql, i, wordEnd, "INTO")
+                    || IsKeyword(sql, i, wordEnd, "TABLE")
+                    || IsKeyword(sql, i, wordEnd, "FUNCTION");
+                i = wordEnd;
+            }
+            else
+            {
+                previousCanPrecedeTableName = c == '.';
+                i++;
+            }
+        }
+
+        return sql.Length;
+    }
+
+    /// <summary>
+    /// Reads the format name after a FORMAT keyword. Like the server, it skips the spaces, tabs and form feeds
+    /// after the name and then one line break.
+    /// </summary>
+    /// <param name="sql">The SQL query.</param>
+    /// <param name="startIndex">The index after the FORMAT keyword.</param>
+    /// <returns>
+    /// The index where the data starts, the SQL length for the Values format, or -1 when no format name follows
+    /// (the word is then not the FORMAT clause, as in PARTITION BY format SELECT ...).
+    /// </returns>
+    private static int TryGetDataStartAfterFormat(string sql, int startIndex)
+    {
+        int nameStart = SkipWhitespaceAndComments(sql, startIndex);
+        if (nameStart >= sql.Length)
+        {
+            return -1;
+        }
+
+        int nameEnd;
+        if (sql[nameStart] is '`' or '"')
+        {
+            nameEnd = SkipQuotedToken(sql, nameStart);
+            if (nameEnd - nameStart == 8 && IsKeyword(sql, nameStart + 1, nameEnd - 1, "Values"))
+            {
+                return sql.Length;
+            }
+        }
+        else if (IsWordStart(sql[nameStart]))
+        {
+            nameEnd = ReadWord(sql, nameStart);
+            if (IsKeyword(sql, nameStart, nameEnd, "Values"))
+            {
+                return sql.Length;
+            }
+
+            if (IsKeyword(sql, nameStart, nameEnd, "SELECT") || IsKeyword(sql, nameStart, nameEnd, "WITH") || IsKeyword(sql, nameStart, nameEnd, "FROM"))
+            {
+                return -1;
+            }
+        }
+        else
+        {
+            return -1;
+        }
+
+        int i = nameEnd;
+        while (i < sql.Length && sql[i] is ' ' or '\t' or '\f')
+        {
+            i++;
+        }
+
+        if (i < sql.Length && sql[i] == '\r')
+        {
+            i++;
+        }
+
+        if (i < sql.Length && sql[i] == '\n')
+        {
+            i++;
+        }
+
+        return i;
+    }
+
+    /// <summary>
+    /// Skips a <c>{name:Type}</c> parameter starting at the opening brace. Quoted text in the type, such as an Enum
+    /// label, can hold a closing brace.
+    /// </summary>
+    /// <param name="sql">The SQL query.</param>
+    /// <param name="startIndex">The index of the opening brace.</param>
+    /// <returns>The index after the closing brace, or the end of the SQL.</returns>
+    private static int SkipParameter(string sql, int startIndex)
+    {
+        int i = startIndex + 1;
+        while (i < sql.Length && sql[i] != '}')
+        {
+            i = sql[i] is '\'' or '"' or '`' ? SkipQuotedToken(sql, i) : i + 1;
+        }
+
+        return i < sql.Length ? i + 1 : sql.Length;
+    }
+
+    /// <summary>Returns the index of the first character that is not whitespace or part of a comment.</summary>
+    /// <param name="sql">The SQL query.</param>
+    /// <param name="startIndex">The index to scan from.</param>
+    /// <returns>The index of the next token, or the end of the SQL.</returns>
+    private static int SkipWhitespaceAndComments(string sql, int startIndex)
+    {
+        int i = startIndex;
+        while (i < sql.Length)
+        {
+            if (char.IsWhiteSpace(sql[i]))
+            {
+                i++;
+            }
+            else if (sql[i] == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+            {
+                i = SkipBlockComment(sql, i + 2);
+            }
+            else if (StartsComment(sql, i))
+            {
+                i = SkipToEndOfLine(sql, i + 2);
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return i;
+    }
+
+    /// <summary>Reports whether a comment starts at the index: --, //, "# ", "#!" or /*.</summary>
+    /// <param name="sql">The SQL query.</param>
+    /// <param name="i">The index.</param>
+    /// <returns>True when a comment starts at the index.</returns>
+    private static bool StartsComment(string sql, int i)
+    {
+        if (i + 1 >= sql.Length)
+        {
+            return false;
+        }
+
+        char c = sql[i];
+        char next = sql[i + 1];
+        return (c == '-' && next == '-')
+            || (c == '/' && next is '/' or '*')
+            || (c == '#' && next is ' ' or '!');
+    }
+
+    private static bool IsWordStart(char c) => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or '_';
+
+    private static int ReadWord(string sql, int startIndex)
+    {
+        int i = startIndex;
+        while (i < sql.Length && IsTokenChar(sql[i]))
+        {
+            i++;
+        }
+
+        return i;
+    }
+
+    private static bool IsKeyword(string sql, int start, int end, string keyword) =>
+        end - start == keyword.Length && string.Compare(sql, start, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0;
 
     /// <summary>Extracts a parameter at the given position, or returns null values when it is invalid.</summary>
     /// <param name="sql">The SQL query.</param>
