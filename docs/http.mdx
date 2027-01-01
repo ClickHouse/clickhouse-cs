@@ -1958,10 +1958,10 @@ Both representations are accepted on the write path in either mode — see [writ
 | SimpleAggregateFunction | Same as underlying type |
 | Nested(...) | `Tuple[]` |
 | Variant(T1, T2, ...) | See note |
-| QBit(T, dimension) | `T[]` |
+| QBit(T, dimension[, stride]) | `T[]` |
 
 <Note>
-The Dynamic and Variant types will be converted to the corresponding type for the actual underlying type in each row.
+The Dynamic and Variant types will be converted to the corresponding type for the actual underlying type in each row. QBit(T, N, stride) values inside Dynamic, directly or inside an Array, read as the corresponding T[] / T[][] arrays, like a plain strided QBit column.
 </Note>
 
 ---
