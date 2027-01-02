@@ -179,7 +179,7 @@ internal class TupleType : ParameterizedType
                 throw new ArgumentException("Wrong number of elements in Tuple", nameof(value));
             for (var i = 0; i < tuple.Length; i++)
             {
-                UnderlyingTypes[i].Write(writer, tuple[i]);
+                writer.WriteValue(UnderlyingTypes[i], tuple[i]);
             }
             return;
         }
@@ -190,9 +190,11 @@ internal class TupleType : ParameterizedType
                 throw new ArgumentException("Wrong number of elements in Tuple", nameof(value));
             for (var i = 0; i < list.Count; i++)
             {
-                UnderlyingTypes[i].Write(writer, list[i]);
+                writer.WriteValue(UnderlyingTypes[i], list[i]);
             }
             return;
         }
+
+        throw new ArgumentException($"Expected an ITuple or IList for {this}, got {value?.GetType().Name ?? "null"}.", nameof(value));
     }
 }

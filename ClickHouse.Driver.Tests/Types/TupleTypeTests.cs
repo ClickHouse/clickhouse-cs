@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO;
+using ClickHouse.Driver.Copy;
 using ClickHouse.Driver.Numerics;
 using ClickHouse.Driver.Tests.Attributes;
 using ClickHouse.Driver.Types;
@@ -16,6 +17,39 @@ namespace ClickHouse.Driver.Tests.Types;
 
 public class TupleTypeTests : AbstractConnectionTestFixture
 {
+    [TestCase("Tuple(UInt64, String)")]
+    [TestCase("Point")]
+    [TestCase("Ring")]
+    public async Task InsertBinaryAsync_InvalidTupleShape_ReportsRowAndDoesNotCommit(string type)
+    {
+        var table = CreateTableName();
+        await client.ExecuteNonQueryAsync($"CREATE TABLE {table} (v {type}) ENGINE = Memory");
+        object valid = type switch
+        {
+            "Point" => new System.Drawing.Point(1, 2),
+            "Ring" => new[] { (1.0, 2.0) },
+            _ => (1UL, "ok"),
+        };
+        object invalid = type == "Ring" ? new[] { 1 } : 1;
+        object[][] rows = [[valid], [invalid]];
+        var error = Assert.CatchAsync<ClickHouseBulkCopySerializationException>(() => client.InsertBinaryAsync(table, ["v"], rows));
+        Assert.That(error.RowIndex, Is.EqualTo(1));
+        Assert.That(error.InnerException, Is.TypeOf<ArgumentException>());
+        Assert.That(error.InnerException.Message, Does.Contain("ITuple").And.Contain("IList"));
+        Assert.That(await client.ExecuteScalarAsync($"SELECT count() FROM {table}"), Is.Zero);
+    }
+
+    [Test]
+    public async Task InsertBinaryAsync_SupportedPointShapes_PreservesCoordinates()
+    {
+        var table = CreateTableName();
+        await client.ExecuteNonQueryAsync($"CREATE TABLE {table} (p Point) ENGINE = Memory");
+        object[][] rows = [[new System.Drawing.Point(1, 2)], [(3.0, 4.0)], [new double[] { 5, 6 }]];
+        await client.InsertBinaryAsync(table, ["p"], rows);
+        using var result = await client.ExecuteRawResultAsync($"SELECT p.1, p.2 FROM {table} ORDER BY p.1 FORMAT TSV");
+        Assert.That(await result.ReadAsStringAsync(), Is.EqualTo("1\t2\n3\t4\n5\t6\n"));
+    }
+
     [Test]
     public async Task ShouldSelectTuple([Range(1, 24, 4)] int count)
     {

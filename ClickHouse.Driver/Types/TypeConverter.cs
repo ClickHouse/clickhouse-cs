@@ -245,6 +245,8 @@ internal static class TypeConverter
         return ParseClickHouseType(node, settings);
     }
 
+    internal static bool IsAlias(string name) => Aliases.ContainsKey(name.ToUpperInvariant());
+
     internal static string ExtractTypeName(SyntaxTreeNode node)
     {
         var typeName = node.Value.Trim().Trim('\'');
@@ -277,7 +279,9 @@ internal static class TypeConverter
         return typeName;
     }
 
-    internal static ClickHouseType ParseClickHouseType(SyntaxTreeNode node, TypeSettings settings)
+    // parseChild lets external-table schema parsing validate nested types and promote
+    // unqualified Enum to Enum16 before parent types (such as TupleType or MapType) capture them.
+    internal static ClickHouseType ParseClickHouseType(SyntaxTreeNode node, TypeSettings settings, Func<SyntaxTreeNode, ClickHouseType> parseChild = null)
     {
         var typeName = ExtractTypeName(node);
 
@@ -304,7 +308,7 @@ internal static class TypeConverter
 
         if (ParameterizedTypes.TryGetValue(typeName, out var value))
         {
-            return value.Parse(node, (n) => ParseClickHouseType(n, settings), settings);
+            return value.Parse(node, parseChild ?? (n => ParseClickHouseType(n, settings)), settings);
         }
 
         throw new ArgumentException("Unknown type: " + node.ToString());
