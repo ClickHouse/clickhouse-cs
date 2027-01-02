@@ -148,7 +148,7 @@ internal class ArrayType : ParameterizedType
         writer.Write7BitEncodedInt(collection.Count);
         for (var i = 0; i < collection.Count; i++)
         {
-            UnderlyingType.Write(writer, collection[i]);
+            writer.WriteValue(UnderlyingType, collection[i]);
         }
     }
 

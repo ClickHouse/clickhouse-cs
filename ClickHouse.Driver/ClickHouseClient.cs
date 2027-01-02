@@ -21,6 +21,7 @@ using ClickHouse.Driver.Compression;
 using ClickHouse.Driver.Copy;
 using ClickHouse.Driver.Copy.Serializer;
 using ClickHouse.Driver.Diagnostic;
+using ClickHouse.Driver.ExternalTables;
 using ClickHouse.Driver.Formats;
 using ClickHouse.Driver.Http;
 using ClickHouse.Driver.Json;
@@ -76,7 +77,7 @@ public sealed class ClickHouseClient : IClickHouseClient
     private readonly ILoggerFactory loggerFactory;
     private readonly UserAgentProvider userAgentProvider;
 
-    private static readonly RecyclableMemoryStreamManager CommonMemoryStreamManager = new(new RecyclableMemoryStreamManager.Options
+    internal static readonly RecyclableMemoryStreamManager CommonMemoryStreamManager = new(new RecyclableMemoryStreamManager.Options
     {
         MaximumLargePoolFreeBytes = DefaultMaxLargePoolFreeBytes,
         MaximumSmallPoolFreeBytes = DefaultMaxSmallPoolFreeBytes,
@@ -338,13 +339,22 @@ public sealed class ClickHouseClient : IClickHouseClient
             logger.LogDebug("Executing SQL query. QueryId: {QueryId}", uriBuilder.GetEffectiveQueryId());
         }
 
-        using var postMessage = Settings.UseFormDataParameters
-            ? BuildHttpRequestMessageWithFormData(
+        ExternalTableUpload upload = null;
+        if (options?.ExternalTables is { Count: > 0 } tables)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            upload = ExternalTableUpload.Prepare(tables, uriBuilder, sql, TypeSettings);
+        }
+
+        using var postMessage = Settings.UseFormDataParameters || upload != null
+            ? BuildMultipartHttpRequestMessage(
                 sql,
                 parameters,
                 uriBuilder,
                 options,
-                rawBody)
+                rawBody,
+                upload,
+                cancellationToken)
             : BuildHttpRequestMessageWithQueryParams(
                 sql,
                 parameters,
@@ -377,6 +387,16 @@ public sealed class ClickHouseClient : IClickHouseClient
             // Nothing is handed back to the caller on this path, so the response (and its pooled
             // connection) would otherwise stay alive until finalization.
             response?.Dispose();
+            if (upload?.SerializationError is { } serializationError)
+            {
+                // The inner exception can include the cell value. Only the caller should receive it.
+                var failure = serializationError.SourceException;
+                logger?.LogError("Query (QueryId: {QueryId}) failed. {Location} Error type: {ErrorType}",
+                    uriBuilder.GetEffectiveQueryId(), failure.Message, (failure.InnerException ?? failure).GetType().Name);
+                activity?.SetException(failure);
+                serializationError.Throw();
+            }
+
             logger?.LogError(ex, "Query (QueryId: {QueryId}) failed.", uriBuilder.GetEffectiveQueryId());
             activity?.SetException(ex);
             throw;
@@ -416,36 +436,50 @@ public sealed class ClickHouseClient : IClickHouseClient
         return postMessage;
     }
 
-    private HttpRequestMessage BuildHttpRequestMessageWithFormData(string sqlQuery, ClickHouseParameterCollection parameters, ClickHouseUriBuilder uriBuilder, QueryOptions queryOptions, bool rawBody)
+    private HttpRequestMessage BuildMultipartHttpRequestMessage(
+        string sqlQuery,
+        ClickHouseParameterCollection parameters,
+        ClickHouseUriBuilder uriBuilder,
+        QueryOptions queryOptions,
+        bool rawBody,
+        ExternalTableUpload upload,
+        CancellationToken token)
     {
         var content = new MultipartFormDataContent();
-
-        if (parameters != null)
+        HttpRequestMessage postMessage = null;
+        try
         {
-            var resolvedTypeNames = parameters.ResolveTypeNames(sqlQuery, queryOptions?.ParameterTypeResolver ?? Settings.ParameterTypeResolver);
-            var customFormatter = queryOptions?.ParameterFormatter ?? Settings.ParameterFormatter;
-            sqlQuery = parameters.ReplacePlaceholders(sqlQuery, resolvedTypeNames);
-
-            foreach (ClickHouseDbParameter parameter in parameters)
+            if (parameters != null)
             {
-                resolvedTypeNames.TryGetValue(parameter.ParameterName, out var resolvedTypeName);
-                content.Add(
-                    content: new StringContent(HttpParameterFormatter.Format(parameter, resolvedTypeName, TypeSettings, customFormatter)),
-                    name: $"param_{parameter.ParameterName}");
+                var resolvedTypeNames = parameters.ResolveTypeNames(sqlQuery, queryOptions?.ParameterTypeResolver ?? Settings.ParameterTypeResolver);
+                var customFormatter = queryOptions?.ParameterFormatter ?? Settings.ParameterFormatter;
+                sqlQuery = parameters.ReplacePlaceholders(sqlQuery, resolvedTypeNames);
+                foreach (ClickHouseDbParameter parameter in parameters)
+                {
+                    resolvedTypeNames.TryGetValue(parameter.ParameterName, out var resolvedTypeName);
+                    var value = HttpParameterFormatter.Format(parameter, resolvedTypeName, TypeSettings, customFormatter);
+                    if (Settings.UseFormDataParameters)
+                        content.Add(new StringContent(value), $"param_{parameter.ParameterName}");
+                    else
+                        uriBuilder.AddSqlQueryParameter(parameter.ParameterName, value);
+                }
             }
+
+            AddQueryFormFields(content, sqlQuery);
+            upload?.AddFiles(content, token);
+            postMessage = new HttpRequestMessage(HttpMethod.Post, uriBuilder.ToString());
+            AddDefaultHttpHeaders(postMessage.Headers, queryOptions, rawBody);
+            postMessage.Content = content;
+            return postMessage;
         }
-
-        AddQueryFormFields(content, sqlQuery);
-
-        var uri = uriBuilder.ToString();
-
-        var postMessage = new HttpRequestMessage(HttpMethod.Post, uri);
-
-        AddDefaultHttpHeaders(postMessage.Headers, queryOptions, rawBody);
-
-        postMessage.Content = content;
-
-        return postMessage;
+        catch (Exception ex)
+        {
+            content.Dispose();
+            postMessage?.Dispose();
+            if (upload != null && ex is UriFormatException)
+                throw new InvalidOperationException("The external table request URL is invalid or too long. Shorten the schema or use form data for SQL parameters.", ex);
+            throw;
+        }
     }
 
     /// <summary>
@@ -704,6 +738,7 @@ public sealed class ClickHouseClient : IClickHouseClient
     private async Task<InsertPlan> PrepareInsertAsync(
         string table, IEnumerable<string> columns, InsertOptions options)
     {
+        RejectExternalTables(options);
         options ??= new InsertOptions();
 
         if (options.BatchSize <= 0)
@@ -946,6 +981,7 @@ public sealed class ClickHouseClient : IClickHouseClient
         if (string.IsNullOrEmpty(format))
             throw new ArgumentException("Format cannot be null or empty", nameof(format));
 
+        RejectExternalTables(options);
         var columnList = columns != null ? $"({string.Join(", ", columns)})" : string.Empty;
         var query = $"INSERT INTO {table} {columnList} FORMAT {format}";
 
@@ -965,6 +1001,7 @@ public sealed class ClickHouseClient : IClickHouseClient
     /// <inheritdoc />
     public async Task<HttpResponseMessage> PostStreamAsync(string sql, Stream data, bool isCompressed, CancellationToken token, QueryOptions queryOptions = null)
     {
+        RejectExternalTables(queryOptions);
         var content = new StreamContent(data);
         return await PostStreamAsync(sql, content, isCompressed ? "gzip" : null, queryOptions, token).ConfigureAwait(false);
     }
@@ -975,8 +1012,17 @@ public sealed class ClickHouseClient : IClickHouseClient
 
     private Task<HttpResponseMessage> PostStreamAsync(string sql, Func<Stream, CancellationToken, Task> callback, string contentEncoding, QueryOptions queryOptions, CancellationToken token)
     {
+        RejectExternalTables(queryOptions);
         var content = new StreamCallbackContent(callback, token);
         return PostStreamAsync(sql, content, contentEncoding, queryOptions, token);
+    }
+
+    // Called at each incompatible entry point so requests fail before resolving table schemas,
+    // enumerating input rows, or wrapping caller streams in HttpContent.
+    private static void RejectExternalTables(QueryOptions options)
+    {
+        if (options?.ExternalTables is { Count: > 0 })
+            throw new NotSupportedException("External tables cannot share a request body with insert or stream data. Use ExecuteNonQueryAsync with INSERT INTO ... SELECT.");
     }
 
     private async Task<HttpResponseMessage> PostStreamAsync(string sql, HttpContent content, string contentEncoding, QueryOptions queryOptions, CancellationToken token)

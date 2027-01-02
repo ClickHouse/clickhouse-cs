@@ -276,7 +276,7 @@ internal class JsonType : ParameterizedType
         };
     }
 
-    private static bool IsJsonSetting(string value) =>
+    internal static bool IsJsonSetting(string value) =>
         IsAssignment(value, "max_dynamic_paths")
         || IsAssignment(value, "max_dynamic_types")
         || value.StartsWith("skip ", StringComparison.OrdinalIgnoreCase);
@@ -335,7 +335,7 @@ internal class JsonType : ParameterizedType
     {
         // Single-pass approach: write fields to temp buffer while counting, then copy to output
         using var tempStream = MemoryStreamManager.GetStream();
-        using var tempWriter = new ExtendedBinaryWriter(tempStream);
+        using var tempWriter = new ExtendedBinaryWriter(tempStream) { StrictValueValidation = writer.StrictValueValidation };
 
         // Track visited objects to detect circular references
         var visited = new HashSet<object>(ObjectReferenceEqualityComparer.Instance);
@@ -457,7 +457,7 @@ internal class JsonType : ParameterizedType
             return;
         }
 
-        hintedType.Write(writer, value);
+        writer.WriteValue(hintedType, value);
     }
 
     /// <summary>

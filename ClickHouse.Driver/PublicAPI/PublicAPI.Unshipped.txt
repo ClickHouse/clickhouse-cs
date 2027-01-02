@@ -1,0 +1,14 @@
+ClickHouse.Driver.ADO.ClickHouseCommand.ExternalTables.get -> System.Collections.Generic.IList<ClickHouse.Driver.ExternalTables.ClickHouseExternalTable>
+ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn
+ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn.Name.get -> string
+ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn.RowCount.get -> int
+ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn.TypeName.get -> string
+ClickHouse.Driver.ExternalTables.ClickHouseExternalTable
+ClickHouse.Driver.ExternalTables.ClickHouseExternalTable.ClickHouseExternalTable(string name, System.Collections.Generic.IReadOnlyList<ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn> columns) -> void
+ClickHouse.Driver.ExternalTables.ClickHouseExternalTable.Columns.get -> System.Collections.Generic.IReadOnlyList<ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn>
+ClickHouse.Driver.ExternalTables.ClickHouseExternalTable.Name.get -> string
+ClickHouse.Driver.QueryOptions.ExternalTables.get -> System.Collections.Generic.IReadOnlyList<ClickHouse.Driver.ExternalTables.ClickHouseExternalTable>?
+ClickHouse.Driver.QueryOptions.ExternalTables.init -> void
+static ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn.Create<T>(string name, string typeName, System.ArraySegment<T> values) -> ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn
+static ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn.Create<T>(string name, string typeName, System.Collections.Generic.IEnumerable<T> values) -> ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn
+static ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn.Create<T>(string name, string typeName, T[] values) -> ClickHouse.Driver.ExternalTables.ClickHouseExternalColumn

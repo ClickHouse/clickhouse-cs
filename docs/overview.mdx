@@ -18,6 +18,8 @@ Both clients ship in the `ClickHouse.Driver` NuGet package.
 
 The HTTP client provides the high-level, thread-safe `ClickHouseClient` API and the ADO.NET API
 used by ORMs. It targets .NET 6.0 and newer and is recommended for most applications.
+Both APIs can send [external tables](./http#external-tables) with a query to join or filter
+server data using rows from your application.
 
 Use the HTTP client when you need:
 

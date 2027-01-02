@@ -1,5 +1,6 @@
 ﻿using System.IO;
 using System.Text;
+using ClickHouse.Driver.Types;
 
 namespace ClickHouse.Driver.Formats;
 
@@ -22,6 +23,23 @@ public class ExtendedBinaryWriter : BinaryWriter
     /// block per value, which makes an insert scale with the value count rather than the byte count.
     /// </remarks>
     internal Stream RawStream => OutStream;
+
+    // External tables opt in. Binary inserts keep their existing null conversions and Nothing no-ops.
+    internal bool StrictValueValidation { get; init; }
+
+    internal void WriteValue(ClickHouseType type, object value)
+    {
+        if (StrictValueValidation && value is null or System.DBNull)
+            ValidateNull(type);
+
+        type.Write(this, value);
+    }
+
+    private static void ValidateNull(ClickHouseType type)
+    {
+        if (TransparentWrapper.Unwrap(type) is not (NullableType or DynamicType or VariantType))
+            throw new System.ArgumentException($"Cannot write null to {type}. Use a Nullable type for null values.");
+    }
 
     public new void Write7BitEncodedInt(int i) => base.Write7BitEncodedInt(i);
 }

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using ClickHouse.Driver.ADO;
 using ClickHouse.Driver.ADO.Parameters;
 using ClickHouse.Driver.ADO.Readers;
+using ClickHouse.Driver.ExternalTables;
 
 namespace ClickHouse.Driver;
 
@@ -28,6 +29,12 @@ public class QueryOptions
     /// Gets or sets the roles to use for this query, overriding the client default.
     /// </summary>
     public IReadOnlyList<string>? Roles { get; init; }
+
+    /// <summary>
+    /// Gets the tables to send with this SQL query. Requires a request without a session ID.
+    /// Keep the tables and their values unchanged until the query completes or the enumerator is disposed.
+    /// </summary>
+    public IReadOnlyList<ClickHouseExternalTable>? ExternalTables { get; init; }
 
     /// <summary>
     /// Gets or sets custom ClickHouse settings for this query (e.g., max_threads, max_memory_usage).
@@ -122,6 +129,7 @@ public class QueryOptions
             QueryId = queryId,
             Database = Database,
             Roles = Roles,
+            ExternalTables = ExternalTables,
             CustomSettings = CustomSettings,
             CustomHeaders = CustomHeaders,
             UseSession = UseSession,

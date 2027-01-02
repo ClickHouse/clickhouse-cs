@@ -211,8 +211,8 @@ internal class MapType : ParameterizedType
             writer.Write7BitEncodedInt(dict.Count);
             foreach (DictionaryEntry kvp in dict)
             {
-                KeyType.Write(writer, kvp.Key);
-                ValueType.Write(writer, kvp.Value);
+                writer.WriteValue(KeyType, kvp.Key);
+                writer.WriteValue(ValueType, kvp.Value);
             }
             return;
         }
@@ -223,8 +223,8 @@ internal class MapType : ParameterizedType
         writer.Write7BitEncodedInt(entries.Count);
         foreach (var entry in entries)
         {
-            KeyType.Write(writer, entry.Key);
-            ValueType.Write(writer, entry.Value);
+            writer.WriteValue(KeyType, entry.Key);
+            writer.WriteValue(ValueType, entry.Value);
         }
     }
 

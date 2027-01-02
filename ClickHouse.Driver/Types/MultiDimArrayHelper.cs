@@ -150,7 +150,7 @@ internal static class MultiDimArrayHelper
             for (var i = 0; i < length; i++)
             {
                 indices[dim] = lower + i;
-                leafType.Write(writer, array.GetValue(indices));
+                writer.WriteValue(leafType, array.GetValue(indices));
             }
             return;
         }

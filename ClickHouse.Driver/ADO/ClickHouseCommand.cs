@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ClickHouse.Driver.ADO.Parameters;
 using ClickHouse.Driver.ADO.Readers;
+using ClickHouse.Driver.ExternalTables;
 
 namespace ClickHouse.Driver.ADO;
 
@@ -19,6 +20,7 @@ public class ClickHouseCommand : DbCommand, IClickHouseCommand, IDisposable
     private readonly ClickHouseParameterCollection commandParameters = new ClickHouseParameterCollection();
     private Dictionary<string, object> customSettings;
     private List<string> roles;
+    private List<ClickHouseExternalTable> externalTables;
     private ClickHouseConnection connection;
 
     /// <summary>
@@ -97,6 +99,12 @@ public class ClickHouseCommand : DbCommand, IClickHouseCommand, IDisposable
     /// </summary>
     /// <remarks>Not thread-safe.</remarks>
     public IList<string> Roles => roles ??= new List<string>();
+
+    /// <summary>
+    /// Gets the tables to send with each execution of this command. Requires a connection without a session ID.
+    /// Keep the tables and their values unchanged until execution completes.
+    /// </summary>
+    public IList<ClickHouseExternalTable> ExternalTables => externalTables ??= new List<ClickHouseExternalTable>();
 
     /// <summary>
     /// Gets or sets the HTTP <c>Accept-Encoding</c> header value sent with this command's
@@ -235,6 +243,7 @@ public class ClickHouseCommand : DbCommand, IClickHouseCommand, IDisposable
             BearerToken = BearerToken,
             Database = connection?.Database,
             Roles = roles?.Count > 0 ? roles : null,
+            ExternalTables = externalTables?.Count > 0 ? externalTables : null,
             CustomSettings = settings,
             AcceptEncoding = AcceptEncoding,
             MaxExecutionTime = GetMaxExecutionTime(settings),

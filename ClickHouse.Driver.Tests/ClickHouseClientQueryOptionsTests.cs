@@ -11,6 +11,7 @@ using ClickHouse.Driver.ADO.Parameters;
 using ClickHouse.Driver.ADO.Readers;
 using ClickHouse.Driver.Compression;
 using ClickHouse.Driver.Copy;
+using ClickHouse.Driver.ExternalTables;
 using ClickHouse.Driver.Tests.Utilities;
 
 namespace ClickHouse.Driver.Tests;
@@ -933,6 +934,7 @@ public class ClickHouseClientQueryOptionsTests : AbstractConnectionTestFixture
     // was silently dropped.
     private static QueryOptions FullyPopulatedQueryOptions() => new()
     {
+        ExternalTables = [SampleExternalTable()],
         QueryId = "original-id",
         Database = "my_db",
         Roles = new[] { "role1", "role2" },
@@ -950,6 +952,7 @@ public class ClickHouseClientQueryOptionsTests : AbstractConnectionTestFixture
 
     private static InsertOptions FullyPopulatedInsertOptions() => new()
     {
+        ExternalTables = [SampleExternalTable()],
         QueryId = "original-id",
         Database = "my_db",
         Roles = new[] { "role1", "role2" },
@@ -971,6 +974,9 @@ public class ClickHouseClientQueryOptionsTests : AbstractConnectionTestFixture
         ColumnTypes = new Dictionary<string, string> { ["existing"] = "String" },
         UseSchemaCache = true,
     };
+
+    private static ClickHouseExternalTable SampleExternalTable() =>
+        new(TestUtilities.CreateTableName(database: null), [ClickHouseExternalColumn.Create("id", "UInt64", new ulong[] { 1 })]);
 
     // Verifies a "copy with a single override" method (WithQueryId / WithColumnTypes) carried every
     // property across and changed only the one it is meant to override. Reflection covers any property
